@@ -135,7 +135,7 @@ struct MediaJobs::Impl {
             auto bitmap=fetchImage(provider.Get(),job);
             {
                 std::lock_guard<std::mutex> lock(mutex);
-                if(token==version)ready.push_back({token,std::move(job),std::move(bitmap)});
+                if(token==version && active[lane]==job.path)ready.push_back({token,std::move(job),std::move(bitmap)});
                 active[lane].clear();
             }
         }
@@ -163,6 +163,7 @@ void MediaJobs::clearImages(){
     auto& p=*impl_;p.cache.clear();
     std::lock_guard<std::mutex> lock(p.mutex);
     ++p.version;p.ready.clear();
+    for(auto& path:p.active)path.clear();
     for(auto& lane:p.queue)lane.clear();
 }
 void MediaJobs::prioritize(const std::vector<ThumbnailJob>& viewport,const std::wstring& selected) {
@@ -186,7 +187,16 @@ HBITMAP MediaJobs::image(const std::wstring& path){
     it->second.lastUse=++p.use;
     return it->second.image.get();
 }
-void MediaJobs::retryImage(const std::wstring& path){impl_->cache.erase(path);}
+void MediaJobs::retryImage(const std::wstring& path){
+    // Discard old cache-only misses, including one still inside the shell
+    // when the provider finished making this file locally available.
+    auto& p=*impl_;p.cache.erase(path);
+    std::lock_guard<std::mutex> lock(p.mutex);
+    for(auto& active:p.active)if(active==path)active.clear();
+    p.ready.erase(std::remove_if(p.ready.begin(),p.ready.end(),[&](const auto& done){
+        return done.job.path==path;
+    }),p.ready.end());
+}
 bool MediaJobs::collect(std::vector<DownloadResult>& results){
     auto& p=*impl_;std::vector<Impl::Done> ready;
     {std::lock_guard<std::mutex> lock(p.mutex);p.downloads.swap(results);ready.swap(p.ready);}

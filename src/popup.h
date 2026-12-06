@@ -37,7 +37,7 @@ private:
     int indexAt(int y) const;
     HWND window{}, previous{};
     HFONT font{},captionFont{};
-    int dpi=96,width=0,height=0,hot=-1,offset=0,mouseX=-1;
+    int dpi=96,width=0,height=0,hot=-1,offset=0,mouseX=-1,pressed=-1;
     POINT anchor{};
     Items items;
     std::function<Items()> source;

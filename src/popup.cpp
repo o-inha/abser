@@ -9,7 +9,7 @@ using namespace ui;
 void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT smallFont, POINT origin,
                  int w, std::function<Items()> options, Action act) {
     close(false); previous=restore; dpi=scaleDpi; font=mainFont;captionFont=smallFont;
-    width=w;anchor=origin;offset=0;hot=-1;mouseX=-1;
+    width=w;anchor=origin;offset=0;hot=-1;mouseX=-1;pressed=-1;
     source=std::move(options);action=std::move(act);
     WNDCLASSW cls{};cls.lpfnWndProc=proc;cls.hInstance=GetModuleHandleW(nullptr);
     cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.lpszClassName=L"Abser.Popup";cls.style=CS_DROPSHADOW;
@@ -19,7 +19,7 @@ void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT 
     // Suppress Windows 11's automatic contrast-colour border.
     const COLORREF none=0xfffffffe;
     DwmSetWindowAttribute(window,34,&none,sizeof(none));
-    refresh();ShowWindow(window,SW_SHOW);SetFocus(window);
+    refresh();ShowWindow(window,SW_SHOW);SetFocus(window);UpdateWindow(window);
 }
 void Popup::close(bool focus) {
     if(!window)return;
@@ -147,9 +147,14 @@ LRESULT CALLBACK Popup::proc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
     case WM_MOUSEMOVE:{
         TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};TrackMouseEvent(&track);
         p->hot=p->indexAt(GET_Y_LPARAM(l));p->mouseX=GET_X_LPARAM(l);InvalidateRect(hwnd,nullptr,FALSE);return 0;}
-    case WM_MOUSELEAVE:p->hot=-1;InvalidateRect(hwnd,nullptr,FALSE);return 0;
+    case WM_MOUSELEAVE:p->hot=-1;p->pressed=-1;InvalidateRect(hwnd,nullptr,FALSE);return 0;
+    // The first click on a swatch opens this popup on button down. Its
+    // matching button up must not immediately select the first option.
+    case WM_LBUTTONDOWN:p->pressed=p->indexAt(GET_Y_LPARAM(l));return 0;
     case WM_LBUTTONUP:
         p->hot=p->indexAt(GET_Y_LPARAM(l));
+        if(p->hot!=p->pressed){p->pressed=-1;return 0;}
+        p->pressed=-1;
         p->choose(GET_X_LPARAM(l));return 0;
     case WM_MOUSEWHEEL:
         p->offset=std::clamp(p->offset-MulDiv(GET_WHEEL_DELTA_WPARAM(w),p->rowHeight()*3,WHEEL_DELTA),

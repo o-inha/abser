@@ -136,7 +136,9 @@ struct App {
     int listTop()const{return scale(store.settings.categories()?98:68);}
     void invalidateTransport(){
         RECT r{};GetClientRect(window,&r);
-        r.top=std::max(0L,store.settings.video?preview.top:r.bottom-scale(152));r.bottom-=scale(44);
+        // The Media Engine owns the video surface once its first frame is
+        // ready. Progress updates only need a small transport-sized bitmap.
+        r.top=std::max(0L,store.settings.video?(frame?preview.bottom:preview.top):r.bottom-scale(152));r.bottom-=scale(44);
         InvalidateRect(window,&r,FALSE);
     }
     void rememberWidths(){
@@ -236,13 +238,29 @@ struct App {
         else audio.pause();
         updateAudio();InvalidateRect(play,nullptr,FALSE);
     }
+    bool onlineOnly(int row) {
+        if(!cloud)return false;
+        auto& file=files[visible[row]];
+        // A provider can evict (or hydrate) data while this folder is open.
+        // Check the attributes again before handing the file to a decoder.
+        const DWORD flags=GetFileAttributesW(file.path.c_str());
+        if(flags!=INVALID_FILE_ATTRIBUTES){
+            auto availability=recallRequired(flags)?Availability::OnlineOnly:Availability::Synced;
+            if(availability!=file.availability){
+                file.availability=availability;
+                jobs.retryImage(file.path);priority(true);
+                InvalidateRect(browser(),nullptr,FALSE);
+            }
+        }
+        return file.availability==Availability::OnlineOnly;
+    }
     void playRow(int row,bool forceSync=false){
         const auto* f=entry(row);if(!f)return;
         const auto value=f->path;
         if(value!=current){previous=current;current=value;}
         selectionChanged=std::chrono::steady_clock::now();notice.clear();
         autoPlayWhenReady=false;awaiting.clear();
-        if(f->availability==Availability::OnlineOnly){
+        if(onlineOnly(row)){
             stop();awaiting=value;autoPlayWhenReady=forceSync||store.settings.autoSync;
             playback={value,L"",autoPlayWhenReady?AudioState::Loading:AudioState::Paused,-1,0};
             if(autoPlayWhenReady)jobs.download(value);
@@ -426,7 +444,7 @@ struct App {
     void clickRow(int row,Grid::Hit hit,POINT screen){
         auto file=entry(row);if(!file)return;
         if(hit==Grid::Hit::Cloud){
-            if(file->availability==Availability::OnlineOnly){jobs.download(file->path);InvalidateRect(browser(),nullptr,FALSE);}
+            if(onlineOnly(row)){jobs.download(file->path);InvalidateRect(browser(),nullptr,FALSE);}
             return;
         }
         if(hit==Grid::Hit::Category || hit==Grid::Hit::Menu){assignCategory(row,screen,hit==Grid::Hit::Menu);return;}
@@ -456,6 +474,7 @@ struct App {
                 bool rescale=store.settings.autoScale && std::abs(player.aspect()-aspect)>.0001;
                 aspect=player.aspect();frame=player.frameReady();
                 if(rescale)layout(*this);else positionVideo();
+                InvalidateRect(window,&preview,FALSE);
                 changed=true;
             }
             if(playback.durationSeconds>0 && playback.durationSeconds!=before.durationSeconds){
@@ -508,7 +527,10 @@ struct App {
             lastSpin=GetTickCount64();repaint=true;
             if(!awaiting.empty() && jobs.downloading(awaiting))invalidateTransport();
         }
-        if(repaint)InvalidateRect(browser(),nullptr,FALSE);
+        if(repaint){
+            InvalidateRect(browser(),nullptr,FALSE);
+            if(store.settings.video && !frame && !playback.path.empty())InvalidateRect(window,&preview,FALSE);
+        }
         priority();
     }
 

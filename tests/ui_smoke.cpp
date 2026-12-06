@@ -555,6 +555,7 @@ int run(const std::filesystem::path& executable) {
         PopupMenu menu{process.info.dwProcessId};
         waitFor([&] {EnumWindows(findPopupMenu,reinterpret_cast<LPARAM>(&menu));return menu.window!=nullptr;},"Dark popup not found",2500);
         require(!(GetWindowLongPtrW(menu.window,GWL_STYLE)&(WS_BORDER|WS_DLGFRAME)),"Popup has a native white border");
+        pumpFor(60);
         return menu.window;
     };
     auto dismiss=[&](HWND menu){
@@ -616,6 +617,33 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == kFixtureCount; },
             "Assigned and unassigned files did not restore together");
 
+    // After choosing red once, a plain click on another swatch must reuse
+    // red without changing the file being auditioned.
+    const int prior=static_cast<int>(SendMessageW(list,LVM_GETNEXTITEM,-1,LVNI_SELECTED));
+    RECT otherRow=remoteRect(process,list,LVM_GETITEMRECT,prior==1?2:1,{LVIR_BOUNDS,0,0,0});
+    POINT cat{MulDiv(16,dpi,96),(otherRow.top+otherRow.bottom)/2};ClientToScreen(list,&cat);
+    clickScreen(cat);pumpFor(80);
+    require(SendMessageW(list,LVM_GETNEXTITEM,-1,LVNI_SELECTED)==prior,"Tagging started a different file");
+    button(kFilter);
+    require(count()==2,"Left-click did not reuse the most recent category");
+    button(kFilter);
+    auto modifierClick=[&](WORD keyCode,HWND control){
+        RECT bounds{};GetWindowRect(control,&bounds);
+        INPUT keyEvent{};keyEvent.type=INPUT_KEYBOARD;keyEvent.ki.wVk=keyCode;
+        SendInput(1,&keyEvent,sizeof(keyEvent));
+        clickScreen({(bounds.left+bounds.right)/2,(bounds.top+bounds.bottom)/2});
+        keyEvent.ki.dwFlags=KEYEVENTF_KEYUP;SendInput(1,&keyEvent,sizeof(keyEvent));pumpFor(90);
+    };
+    button(kFilter+2);
+    const auto oldMask=query(5);
+    for(WORD modifier : {VK_CONTROL,VK_SHIFT,VK_MENU}){
+        modifierClick(modifier,childControl(process.window,kFilter+1));
+        require(count()==2&&query(5)==2,"Modifier click did not solo the chosen colour");
+        modifierClick(modifier,childControl(process.window,kFilter+1));
+        require(count()==kFixtureCount&&query(5)==oldMask,"Ending solo did not restore the previous filters");
+    }
+    button(kFilter+2);
+
     HWND vertical = nullptr;
     waitFor([&] { vertical = childControl(process.window, kVerticalRail); return vertical && IsWindowVisible(vertical); },
             "Custom vertical scrollbar is missing");
@@ -644,6 +672,8 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(header, WM_LBUTTONUP, 0, MAKELPARAM(x, 8));
     SendMessageW(list, LVM_SETCOLUMNWIDTH, 1, 177);
     require(SendMessageW(list, LVM_GETCOLUMNWIDTH, 1, 0) == 177, "Filename column is not resizable");
+    SendMessageW(header,WM_LBUTTONDOWN,MK_LBUTTON|MK_CONTROL,MAKELPARAM(x,8));
+    SendMessageW(header,WM_LBUTTONUP,MK_CONTROL,MAKELPARAM(x,8));
     const int desiredWidth = MulDiv(310, dpi, 96);
     SetWindowPos(process.window, nullptr, windowRect.left, windowRect.top, desiredWidth, windowRect.bottom - windowRect.top, SWP_NOZORDER | SWP_NOACTIVATE);
     GetWindowRect(process.window, &windowRect);
@@ -700,7 +730,7 @@ int run(const std::filesystem::path& executable) {
     require(std::abs(int(query(2))-center)<=1,"Resizing jumped back to an offscreen selection");
     captureWindow(process.window,L"ui-smoke-grid.bmp");
     button(111);settings=getPopup();
-    menuClick(settings,7);menuClick(settings,8);menuClick(settings,11,65);
+    menuClick(settings,8);menuClick(settings,9);menuClick(settings,11,65);
     require(query(1)==2,"Fixed thumbnail count was not applied");
     captureWindow(process.window,L"ui-smoke-wrapped.bmp");
     menuClick(settings,4,20);
@@ -710,6 +740,25 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window,L"ui-smoke-video-details.bmp");
     waitFor([&]{return query(4,1)!=0;},"Windows did not supply a thumbnail for local MP4",5000);
     button(108);waitFor([&]{return IsWindowVisible(list)&&count()==0 && !IsWindowVisible(surface);},"Audio mode did not hide video");
+    // NTFS can represent an offline placeholder even on a runner with no
+    // provider credentials. Test discovery, cache-only browsing and routing
+    // status clicks independently from a live provider transfer.
+    auto online=root/L"Offline test";
+    std::filesystem::create_directory(online);
+    auto placeholder=online/L"offline.wav";makeWave(placeholder);
+    require(SetFileAttributesW(placeholder.c_str(),FILE_ATTRIBUTE_OFFLINE)!=FALSE,"Could not mark test file offline");
+    openByEnter(process,path,list,online,1);
+    require(SendMessageW(header,HDM_GETITEMCOUNT,0,0)==5,"Status column did not appear for an offline file");
+    RECT status=remoteRect(process,list,LVM_GETSUBITEMRECT,0,{LVIR_BOUNDS,2,0,0});
+    require(status.right>status.left,"Could not locate Status cell");
+    captureWindow(process.window,L"ui-smoke-cloud.bmp");
+    POINT statusPoint{(status.left+status.right)/2,(status.top+status.bottom)/2};
+    ClientToScreen(list,&statusPoint);
+    clickScreen(statusPoint);pumpFor(120);
+    require(SendMessageW(list,LVM_GETNEXTITEM,-1,LVNI_SELECTED)==-1,"Status click selected the file");
+    SetFileAttributesW(placeholder.c_str(),FILE_ATTRIBUTE_NORMAL);
+    openByEnter(process,path,list,empty,0);
+    require(SendMessageW(header,HDM_GETITEMCOUNT,0,0)==4,"Cloud Status column remained in a local folder");
     std::cout<<"Saved locations, immediate search, settings, columns, MP4 grid, preview, focus pause and resize anchors passed.\n";
     PostMessageW(process.window, WM_CLOSE, 0, 0);
     require(WaitForSingleObject(process.info.hProcess, 8000) == WAIT_OBJECT_0, "App did not exit cleanly");
@@ -721,6 +770,7 @@ int run(const std::filesystem::path& executable) {
     require(saved.find("S saved ")!=std::string::npos && saved.find("S recent ")!=std::string::npos,"Saved or recent locations not persisted");
     require(saved.find("S folder ") != std::string::npos, "Last folder was not remembered");
     require(saved.find("S col1 ") != std::string::npos, "Column width was not remembered");
+    require(saved.find("S alignNameRight 1")!=std::string::npos,"Modified heading click did not persist right alignment");
     require(saved.find("S ascending 0") != std::string::npos, "Header click did not reverse the filename sort");
     require(saved.find("C 1 ") != std::string::npos, "Red file category was not persisted");
     const auto volumeStart = saved.find("S volume ");
