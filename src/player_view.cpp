@@ -47,12 +47,9 @@ void PlayerView::hide() {
     fraction = 0;
 }
 void PlayerView::toggle() {
-    if (expanded)
+    wantsLarge = !wantsLarge;
+    if (!wantsLarge)
         collapse();
-    else if (overflow) {
-        expanded = true;
-        SetParent(clipWindow, overflow);
-    }
     relayout();
     SetFocus(browser());
 }
@@ -74,6 +71,10 @@ RECT PlayerView::enlargedBounds(RECT picture, int maxHeight) const {
 void PlayerView::place(RECT box, RECT clip, RECT picture, bool docked, bool synced, int maxHeight, UINT newDpi) {
     dpi = newDpi;
     sticky = docked;
+    if (wantsLarge && !expanded && overflow) {
+        SetParent(clipWindow, overflow);
+        expanded = GetParent(clipWindow) == overflow;
+    }
     if (expanded) {
         const RECT r = enlargedBounds(picture, maxHeight);
         box = clip = picture = {0, 0, r.right - r.left, r.bottom - r.top};

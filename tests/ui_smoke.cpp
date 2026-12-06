@@ -887,6 +887,10 @@ int run(const std::filesystem::path& executable) {
     require(IsWindowVisible(bar), "Docked seek bar missing");
     clickControl(surface);
     require(query(13), "Docked video did not enlarge");
+    key(grid,VK_SPACE);
+    waitFor([&]{return !query(8)&&!IsWindowVisible(surface);},"Paused enlarged player did not hide");
+    key(grid,VK_SPACE);
+    waitFor([&]{return query(8)&&query(13)&&IsWindowVisible(surface);},"Resume forgot enlarged player size");
     clickControl(surface);
     require(!query(13), "Docked video did not collapse");
     const auto dockTime = query(9);
@@ -909,9 +913,21 @@ int run(const std::filesystem::path& executable) {
     waitAudioState(process, 4, "Space failed to pause video");
     key(grid, VK_SPACE);
     waitAudioState(process, 3, "Space failed to resume video");
+    GetWindowRect(surface,&picture);
+    SetCursorPos(picture.right-18,picture.bottom-22);
+    waitFor([&]{return IsWindowVisible(zoom);},"Missing zoom after docking");
+    clickControl(zoom);
+    require(query(13),"Zoom did not engage");
+    key(grid,VK_ESCAPE);
+    waitFor([&]{return !IsWindowVisible(surface);},"Stop did not hide enlarged player");
+    key(grid,VK_SPACE);
+    waitFor([&]{return query(13)&&query(3)&&IsWindowVisible(surface);},"Restart forgot enlarged player size");
     key(grid, VK_DOWN);
     waitFor([&] { return SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == 1 && query(3); },
             "Video arrow navigation failed");
+    require(query(13),"Switching clips forgot enlarged player size");
+    clickControl(surface);
+    require(!query(13),"Cannot restore normal size on a new video");
     RECT contained{};
     waitFor(
         [&] {
@@ -932,10 +948,10 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(8) && audioState(process) == 3; }, "Missing dock on resume");
     button(111);
     settings = getPopup();
-    menuClick(settings, 8);
+    menuClick(settings, 7);
     HWND heightField = GetDlgItem(settings, 301);
     require(heightField && IsWindowVisible(heightField) && query(10) == 320, "Missing maximum-height field or default");
-    menuClick(settings, 10, 13);
+    menuClick(settings, 9, 13);
     require(query(10) < 260, "Height slider did not jump to the clicked position");
     auto setHeight = [&](const wchar_t* value, int expected) {
         focusControl(settings, heightField);
@@ -957,7 +973,7 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-portrait.bmp");
     button(111);
     settings = getPopup();
-    menuClick(settings, 8);
+    menuClick(settings, 7);
     dismiss(settings);
     wheel(8);
     require(!query(8), "Visible portrait video stayed docked");
@@ -976,14 +992,14 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-grid.bmp");
     button(111);
     settings = getPopup();
+    menuClick(settings, 12);
     menuClick(settings, 13);
-    menuClick(settings, 14);
-    menuClick(settings, 16, 85);
+    menuClick(settings, 15, 85);
     require(query(1) == 3, "Three thumbnails per row setting failed");
-    menuClick(settings, 16, 50);
+    menuClick(settings, 15, 50);
     require(query(1) == 2, "Fixed thumbnail count was not applied");
     captureWindow(process.window, L"ui-smoke-wrapped.bmp");
-    menuClick(settings, 7, 20);
+    menuClick(settings, 6, 20);
     require(!IsWindowVisible(grid) && IsWindowVisible(list) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 5,
             "Video Details needs five columns in a local folder");
     dismiss(settings);
@@ -1034,16 +1050,43 @@ int run(const std::filesystem::path& executable) {
     std::filesystem::create_directories(nested / L"Another");
     makeWave(nested / L"2024-04-28 13.41.03.wav");
     makeWave(nested / L"Child" / L"Grandchild" / L"20260417_183312.wav");
+    for(int i=0;i<32;++i){
+        makeWave(nested/L"Child"/L"Grandchild"/(L"Sound "+std::to_wstring(i)+L".wav"));
+        makeWave(nested/L"Another"/(L"Audio "+std::to_wstring(i)+L".wav"));
+    }
     openByEnter(process, path, list, nested, 1);
     button(111);
     settings = getPopup();
     menuClick(settings, 2);
     waitFor([&] { return count() == 3; }, "Show subfolders failed");
-    menuClick(settings, 3);
-    waitFor([&] { return count() == 2 && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 5; },
-            "Scan did not override Show");
     dismiss(settings);
-    captureWindow(process.window, L"ui-smoke-recursive.bmp");
+    require(SendMessageW(header,HDM_GETITEMCOUNT,0,0)==4,"Removed Path column is still visible");
+    auto folderClick=[&](int row){
+        auto r=remoteRect(process,list,LVM_GETITEMRECT,row,{LVIR_BOUNDS,0,0,0});
+        POINT pt{MulDiv(41,dpi,96),(r.top+r.bottom)/2};
+        ClientToScreen(list,&pt);
+        clickScreen(pt);
+        pumpFor(80);
+    };
+    folderClick(0);
+    waitFor([&]{return count()==4;},"Opening Child did not reveal Grandchild");
+    folderClick(1);
+    waitFor([&]{return count()==37 && query(15)==1;},"Nested folder did not expand under its parent");
+    SendMessageW(list,WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(-3*WHEEL_DELTA)),0);
+    pumpFor(230);
+    require(query(15)==1 && SendMessageW(list,LVM_GETTOPINDEX,0,0)>2,"Details headings did not stick");
+    captureWindow(process.window,L"ui-smoke-pinned-details.bmp");
+    HWND headers=childControl(process.window,119);
+    RECT fixed{};
+    GetWindowRect(headers,&fixed);
+    clickScreen({fixed.left+40, fixed.top+(fixed.bottom-fixed.top)*3/4});
+    waitFor([&]{return count()==4;},"Pinned nested heading did not collapse");
+    folderClick(1);
+    waitFor([&]{return count()==37;},"Nested folder did not reopen");
+    wchar_t unchanged[32768]{};
+    SendMessageW(path,WM_GETTEXT,32768,reinterpret_cast<LPARAM>(unchanged));
+    require(nested.wstring()==unchanged,"Expanding sections changed the address");
+    captureWindow(process.window,L"ui-smoke-folder-details.bmp");
     auto openCalendar = [&] {
         button(102);
         HWND calendar{};
@@ -1069,32 +1112,44 @@ int run(const std::filesystem::path& executable) {
     pumpFor(60);
     captureWindow(calendar, L"ui-smoke-calendar.bmp");
     calendarClick(calendar, 220, 360);
-    waitFor([&] { return count() == 1; }, "Daily filename time filter failed");
+    waitFor([&] { return count() == 4; }, "Daily filename time filter failed");
     calendar = openCalendar();
     calendarClick(calendar, 60, 360);
-    waitFor([&] { return count() == 2; }, "Clear date filter failed");
+    waitFor([&] { return count() == 37; }, "Clear date filter failed");
     std::filesystem::create_directories(videos / L"Subvideos");
     std::filesystem::create_directories(videos / L"Empty");
-    makeVideo(videos / L"Subvideos" / L"Nested movie.mp4", false);
+    for(int i=0;i<24;++i)makeVideo(videos/L"Subvideos"/(L"Movie "+std::to_wstring(i)+L".mp4"),false);
+    makeVideo(videos/L"Empty"/L"Second folder.mp4",false);
     button(109);
-    waitFor([&] { return count() == 15; }, "Did not find the nested video");
+    waitFor([&]{return count()==16;},"Video folders should start collapsed");
     button(111);
-    settings = getPopup();
-    menuClick(settings, 7, 80);
-    menuClick(settings, 16, 85);
+    settings=getPopup();
+    menuClick(settings,6,80);
+    menuClick(settings,15,85);
     dismiss(settings);
-    captureWindow(process.window, L"ui-smoke-nested-videos.bmp");
-    button(111);
-    settings = getPopup();
-    menuClick(settings, 3);
-    dismiss(settings);
-    waitFor([&] { return count() == 16 && query(1) == 3; }, "Video folders missing from grid");
-    captureWindow(process.window, L"ui-smoke-folder-grid.bmp");
-    GetWindowRect(grid, &viewport);
-    clickScreen({viewport.left + MulDiv(33, dpi, 96), viewport.top + MulDiv(18, dpi, 96)});
-    waitFor([&] { return count() == 1; }, "Click did not open first folder in descending order");
-    key(grid, VK_BACK);
-    waitFor([&] { return count() == 16; }, "Backspace did not return to the parent");
+    waitFor([&]{return IsWindowVisible(grid) && query(1)==3;},"Thumbnails should have three columns");
+    captureWindow(process.window,L"ui-smoke-folder-grid.bmp");
+    GetWindowRect(grid,&viewport);
+    auto gridHeading=[&](int y){
+        clickScreen({viewport.right-MulDiv(23,dpi,96),viewport.top+MulDiv(y,dpi,96)});
+        pumpFor(100);
+    };
+    gridHeading(48);
+    waitFor([&]{return count()==17;},"Second video folder should occupy its own row");
+    gridHeading(16);
+    waitFor([&]{return count()==41;},"Multiple folders did not stay expanded");
+    wheel(-3);
+    require(query(15)==0 && query(16)==MulDiv(32,dpi,96),"Video folder did not stick");
+    captureWindow(process.window,L"ui-smoke-pinned-grid.bmp");
+    wheel(-24);
+    require(query(15)==-1,"Sticky heading extended into the root files");
+    wheel(24);
+    wheel(24);
+    waitFor([&]{return query(15)==0;},"Sticky heading missing when returning");
+    gridHeading(16);
+    waitFor([&]{return count()==17;},"Pinned grid heading did not collapse its own section");
+    gridHeading(48);
+    waitFor([&]{return count()==16;},"Second grid heading did not collapse");
     auto remoteClip = videos / L"Online only video.mp4";
     makeVideo(remoteClip, false);
     require(SetFileAttributesW(remoteClip.c_str(), FILE_ATTRIBUTE_OFFLINE), "Cannot mark video offline");

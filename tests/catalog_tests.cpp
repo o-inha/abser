@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "browser.h"
+#include "sections.h"
 #include "dates.h"
 #ifdef _WIN32
 #include "cloud.h"
@@ -107,7 +108,7 @@ void testMetadataRoundtrip(const fs::path& root) {
     metadata.settings.volume = 0.37f;
     metadata.settings.windowX = -600;
     metadata.settings.windowWidth = 320;
-    metadata.settings.columnWidths = {{34, 220, 60, 115, 56, 46, 140}};
+    metadata.settings.columnWidths = {{34, 220, 60, 115, 56, 46}};
     metadata.settings.lastFolder = asWide(root) + L"/日本語/äänet";
     metadata.settings.sortColumn = SortColumn::Modified;
     metadata.settings.ascending = false;
@@ -212,20 +213,54 @@ void testFoldersAndDates(const fs::path& root) {
     writeText(dir / "Alpha" / "inside" / "clip.mp4", "x");
     MetadataStore db(root / "folders.txt");
     auto& s = db.settings;
-    require(!s.scanFolders && !s.showFolders && s.separatePaths, "Wrong folder defaults");
+    require(!s.showFolders && s.separatePaths, "Wrong folder defaults");
     s.showFolders = true;
     s.ascending = false;
     auto result = scanDirectory(asWide(dir), db);
     require(result.files.size() == 3 && result.files[0].name == L"Zulu" && result.files[1].directory &&
                 !result.files[2].directory,
             "Folders-first descending sort failed");
-    s.scanFolders = true;
-    result = scanDirectory(asWide(dir), db, true);
-    require(result.files.size() == 1 && result.files[0].subdir == asWide(fs::path("Alpha") / "inside"),
-            "Relative video path failed");
-    result = scanDirectory(asWide(dir), db);
-    require(result.files.size() == 2 && !result.files[0].directory && !result.files[1].directory,
-            "Scan did not override Show");
+    auto& files=result.files;
+    FolderSections sections;
+    for(auto& f:files)sections.attach(f,0);
+    std::vector<size_t> view;
+    auto refresh=[&]{
+        sortFiles(files,SortColumn::Name,false);
+        sections.index(files);
+        sections.flatten(files,view,[](const FileEntry&){return true;});
+    };
+    auto expand=[&](int row){
+        auto id=files[view[row]].section;
+        sections.nodes[id].expanded=true;
+        auto found=scanDirectory(files[view[row]].path,db);
+        for(auto& child:found.files){
+            sections.attach(child,id);
+            files.push_back(std::move(child));
+        }
+        refresh();
+    };
+    refresh();
+    expand(1);
+    require(view.size()==4 && files[view[2]].name==L"inside","Folder children were not grouped");
+    expand(2);
+    require(view.size()==5 && files[view[3]].name==L"song.wav" && files[view[4]].name==L"track.wav","Nested folder order failed");
+    auto pinsAt=[&](int offset){
+        return sections.pins(files,view,20,200,[&](int y){return (y+offset)/20;},[&](int i){return i*20-offset;});
+    };
+    auto pins=pinsAt(47);
+    require(pins.size()==2 && pins[0].row==1 && pins[1].row==2 && pins[1].height==13,"Nested heading push-off failed");
+    pins=pinsAt(70);
+    require(pins.size()==1 && pins[0].height==10 && pins[0].offset==-10,"Heading escaped the section end");
+    require(pinsAt(80).empty(),"Heading obscured root files");
+    auto id=files[view[1]].section;
+    sections.nodes[id].expanded=false;
+    refresh();
+    require(view.size()==3 && files[view[2]].name==L"track.wav","Collapsed folder leaked children");
+    sections.nodes[id].expanded=true;
+    refresh();
+    require(view.size()==5,"Nested state did not survive a collapse");
+    sections.flatten(files,view,[](const auto& f){return f.name==L"song.wav";});
+    require(view.size()==3 && files[view[0]].name==L"Alpha","Search lost ancestor headings");
     require(scanDirectory(asWide(dir), db, false, [] { return true; }).files.empty(), "Scan cancellation failed");
     s.remember(asWide(dir));
     s.video = true;
@@ -233,7 +268,7 @@ void testFoldersAndDates(const fs::path& root) {
     s.muted = true;
     MetadataStore saved(db.dataFile());
     require(db.save() && saved.load() && saved.settings.pathFor(false) == asWide(dir) &&
-                saved.settings.pathFor(true) == asWide(dir / "Alpha") && saved.settings.scanFolders &&
+                saved.settings.pathFor(true) == asWide(dir / "Alpha") &&
                 saved.settings.showFolders && saved.settings.muted,
             "Mode state persistence failed");
     s.separatePaths = false;

@@ -174,7 +174,7 @@ template<class T> bool readNumber(std::istringstream& line, T& value) {
     return true;
 }
 
-constexpr std::pair<const char*, bool Settings::*> toggles[] = {{"scanFolders", &Settings::scanFolders},
+constexpr std::pair<const char*, bool Settings::*> toggles[] = {
                                                                 {"showFolders", &Settings::showFolders},
                                                                 {"separatePaths", &Settings::separatePaths},
                                                                 {"muted", &Settings::muted},
@@ -201,7 +201,7 @@ void readSetting(std::istringstream& line, Settings& settings) {
         }
     } else if (name == "columns") {
         if (readNumber(line, n) && n >= 0 && n <= 127)
-            settings.columns = n | 2;
+            settings.columns = (n & 63) | 2;
     } else if (name == "audioFolder" || name == "videoFolder") {
         std::string path;
         if ((line >> std::quoted(path)) && onlyWhitespace(line))
@@ -227,13 +227,13 @@ void readSetting(std::istringstream& line, Settings& settings) {
     } else if (name == "height") {
         if (readNumber(line, n) && n >= 200 && n <= 16384) settings.windowHeight = n;
     } else if (name == "sort") {
-        if (readNumber(line, n) && n >= 0 && n <= 6)
+        if (readNumber(line, n) && n >= 0 && n <= 5)
             settings.sortColumn = static_cast<SortColumn>(n);
     } else if (name == "ascending") {
         if (readNumber(line, n) && (n == 0 || n == 1)) settings.ascending = n != 0;
     } else if (name == "mask") {
         if (readNumber(line, n) && n >= 0 && n <= kAllCategories) settings.categoryMask = static_cast<uint16_t>(n);
-    } else if (name.size() == 4 && name.compare(0, 3, "col") == 0 && name[3] >= '0' && name[3] <= '6') {
+    } else if (name.size() == 4 && name.compare(0, 3, "col") == 0 && name[3] >= '0' && name[3] <= '5') {
         if (readNumber(line, n) && n >= 16 && n <= 16384) settings.columnWidths[name[3] - '0'] = n;
     } else {
         for (auto [key, field] : toggles)
@@ -303,9 +303,8 @@ bool MetadataStore::load(std::wstring* error) {
         setError(error, L"Could not finish reading saved categories.");
         return false;
     }
-    // Pre-0.5 metadata did not have a Path column or mode-specific locations.
+    // Pre-0.5 metadata did not have mode-specific locations.
     if (loadedSettings.audioFolder.empty() && loadedSettings.videoFolder.empty()) {
-        loadedSettings.columns |= 64;
         loadedSettings.remember(loadedSettings.lastFolder);
     }
     settings = std::move(loadedSettings);
@@ -479,133 +478,110 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
     }
     try {
         const auto& settings = metadata.settings;
-        // Iterative traversal keeps deep trees off the call stack. Only enumerate
-        // attributes here. In particular, never open a file to identify its type.
-        std::vector<std::wstring> pending{L""};
-        const auto root = pathFromWide(result.folder);
-        while (!pending.empty()) {
+        // A folder becomes a scan request only when the user opens it.
+        if (cancelled && cancelled()) return {};
+        const auto dir = pathFromWide(result.folder);
+#ifdef _WIN32
+        auto nativeFolder = dir.wstring();
+        if (nativeFolder.compare(0, 4, L"\\\\?\\") != 0)
+            nativeFolder = nativeFolder.rfind(L"\\\\", 0) == 0 ? L"\\\\?\\UNC\\" + nativeFolder.substr(2)
+                                                               : L"\\\\?\\" + nativeFolder;
+        const DWORD attributes = GetFileAttributesW(nativeFolder.c_str());
+        if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+            result.error = L"Folder not found or unavailable.";
+            return result;
+        }
+        bool synced = cloudAttributes(attributes, 0) || isSyncRootPath(dir.wstring());
+        if (nativeFolder.back() != L'\\')
+            nativeFolder += L'\\';
+        WIN32_FIND_DATAW found{};
+        HANDLE search = FindFirstFileExW((nativeFolder + L"*").c_str(),
+                                         FindExInfoBasic,
+                                         &found,
+                                         FindExSearchNameMatch,
+                                         nullptr,
+                                         FIND_FIRST_EX_LARGE_FETCH);
+        if (search == INVALID_HANDLE_VALUE) {
+            if (GetLastError() != ERROR_FILE_NOT_FOUND)
+                result.error = L"Could not read this folder.";
+            return result;
+        }
+        struct CloseSearch {
+            HANDLE h;
+            ~CloseSearch() { FindClose(h); }
+        } guard{search};
+        size_t start = result.files.size();
+        do {
             if (cancelled && cancelled())
                 return {};
-            auto relative = std::move(pending.back());
-            pending.pop_back();
-            const auto dir = relative.empty() ? root : root / pathFromWide(relative);
-#ifdef _WIN32
-            auto nativeFolder = dir.wstring();
-            if (nativeFolder.compare(0, 4, L"\\\\?\\") != 0)
-                nativeFolder = nativeFolder.rfind(L"\\\\", 0) == 0 ? L"\\\\?\\UNC\\" + nativeFolder.substr(2)
-                                                                   : L"\\\\?\\" + nativeFolder;
-            const DWORD attributes = GetFileAttributesW(nativeFolder.c_str());
-            if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-                if (relative.empty())
-                    result.error = L"Folder not found or unavailable.";
+            const bool folder = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+            if (folder && (!wcscmp(found.cFileName, L".") || !wcscmp(found.cFileName, L"..")))
                 continue;
-            }
-            bool synced = cloudAttributes(attributes, 0) || isSyncRootPath(dir.wstring());
-            if (nativeFolder.back() != L'\\')
-                nativeFolder += L'\\';
-            WIN32_FIND_DATAW found{};
-            HANDLE search = FindFirstFileExW((nativeFolder + L"*").c_str(),
-                                             FindExInfoBasic,
-                                             &found,
-                                             FindExSearchNameMatch,
-                                             nullptr,
-                                             FIND_FIRST_EX_LARGE_FETCH);
-            if (search == INVALID_HANDLE_VALUE) {
-                if (relative.empty() && GetLastError() != ERROR_FILE_NOT_FOUND)
-                    result.error = L"Could not read this folder.";
+            if (folder ? !settings.showFolders : !accepts(found.cFileName))
                 continue;
+            FileEntry entry;
+            entry.directory = folder;
+            entry.name = found.cFileName;
+            if (!folder && cloudAttributes(found.dwFileAttributes, found.dwReserved0))
+                synced = true;
+            if (!folder && recallRequired(found.dwFileAttributes))
+                entry.availability = Availability::OnlineOnly;
+            entry.path = (dir / entry.name).wstring();
+            auto seconds = [](FILETIME ft) {
+                auto ticks = (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+                return int64_t(ticks / 10000000) - 11644473600LL;
+            };
+            entry.modified = seconds(found.ftLastWriteTime);
+            entry.created = seconds(found.ftCreationTime);
+            entry.searchName = lowercase(entry.name);
+            if (!folder)
+                entry.category = metadata.category(entry.path);
+            result.files.push_back(std::move(entry));
+        } while (FindNextFileW(search, &found));
+        if (GetLastError() != ERROR_NO_MORE_FILES)
+            result.error = L"Some files could not be read from this folder.";
+        if (synced) {
+            result.cloud = true;
+            for (size_t i = start; i < result.files.size(); ++i) {
+                auto& f = result.files[i];
+                if (!f.directory && f.availability == Availability::Local)
+                    f.availability = Availability::Synced;
             }
-            struct CloseSearch {
-                HANDLE h;
-                ~CloseSearch() { FindClose(h); }
-            } guard{search};
-            size_t start = result.files.size();
-            do {
-                if (cancelled && cancelled())
-                    return {};
-                const bool folder = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
-                if (folder && (!wcscmp(found.cFileName, L".") || !wcscmp(found.cFileName, L"..")))
-                    continue;
-                if (folder && settings.scanFolders) {
-                    // Skip name-surrogate reparse points (junctions, symlinks).
-                    if (!(found.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || !(found.dwReserved0 & 0x20000000))
-                        pending.push_back(relative.empty() ? std::wstring(found.cFileName)
-                                                           : relative + L"\\" + found.cFileName);
-                    continue;
-                }
-                if (folder ? !settings.showFolders : !accepts(found.cFileName))
-                    continue;
-                FileEntry entry;
-                entry.directory = folder;
-                entry.name = found.cFileName;
-                entry.subdir = relative;
-                if (!folder && cloudAttributes(found.dwFileAttributes, found.dwReserved0))
-                    synced = true;
-                if (!folder && recallRequired(found.dwFileAttributes))
-                    entry.availability = Availability::OnlineOnly;
-                entry.path = (dir / entry.name).wstring();
-                auto seconds = [](FILETIME ft) {
-                    auto ticks = (uint64_t(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
-                    return int64_t(ticks / 10000000) - 11644473600LL;
-                };
-                entry.modified = seconds(found.ftLastWriteTime);
-                entry.created = seconds(found.ftCreationTime);
-                entry.searchName = lowercase(entry.name);
-                if (!folder)
-                    entry.category = metadata.category(entry.path);
-                result.files.push_back(std::move(entry));
-            } while (FindNextFileW(search, &found));
-            if (GetLastError() != ERROR_NO_MORE_FILES && relative.empty())
-                result.error = L"Some files could not be read from this folder.";
-            if (synced) {
-                result.cloud = true;
-                for (size_t i = start; i < result.files.size(); ++i) {
-                    auto& f = result.files[i];
-                    if (!f.directory && f.availability == Availability::Local)
-                        f.availability = Availability::Synced;
-                }
-            }
-#else
-            std::error_code ec;
-            std::filesystem::directory_iterator it(dir, ec), end;
-            if (ec && relative.empty()) {
-                result.error = L"Could not read this folder.";
-                return result;
-            }
-            for (; it != end; it.increment(ec)) {
-                if (cancelled && cancelled())
-                    return {};
-                if (ec)
-                    break;
-                const auto& file = *it;
-                bool folder = file.is_directory(ec);
-                if (folder && settings.scanFolders) {
-                    if (!file.is_symlink(ec))
-                        pending.push_back(pathToWide(file.path().lexically_relative(root)));
-                    continue;
-                }
-                auto name = pathToWide(file.path().filename());
-                if (folder ? !settings.showFolders : (!accepts(name) || !file.is_regular_file(ec)))
-                    continue;
-                FileEntry entry;
-                entry.directory = folder;
-                entry.name = name;
-                entry.subdir = relative;
-                entry.path = pathToWide(file.path());
-                entry.searchName = lowercase(name);
-                if (!folder)
-                    entry.category = metadata.category(entry.path);
-                const auto modified = file.last_write_time(ec);
-                if (!ec) {
-                    const auto systemTime = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-                        modified - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
-                    entry.modified =
-                        std::chrono::duration_cast<std::chrono::seconds>(systemTime.time_since_epoch()).count();
-                }
-                result.files.push_back(std::move(entry));
-            }
-#endif
         }
+#else
+        std::error_code ec;
+        std::filesystem::directory_iterator it(dir, ec), end;
+        if (ec) {
+            result.error = L"Could not read this folder.";
+            return result;
+        }
+        for (; it != end; it.increment(ec)) {
+            if (cancelled && cancelled())
+                return {};
+            if (ec)
+                break;
+            const auto& file = *it;
+            bool folder = file.is_directory(ec);
+            auto name = pathToWide(file.path().filename());
+            if (folder ? !settings.showFolders : (!accepts(name) || !file.is_regular_file(ec)))
+                continue;
+            FileEntry entry;
+            entry.directory = folder;
+            entry.name = name;
+            entry.path = pathToWide(file.path());
+            entry.searchName = lowercase(name);
+            if (!folder)
+                entry.category = metadata.category(entry.path);
+            const auto modified = file.last_write_time(ec);
+            if (!ec) {
+                const auto systemTime = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+                    modified - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
+                entry.modified =
+                    std::chrono::duration_cast<std::chrono::seconds>(systemTime.time_since_epoch()).count();
+            }
+            result.files.push_back(std::move(entry));
+        }
+#endif
         sortFiles(result.files, metadata.settings.sortColumn, metadata.settings.ascending);
     } catch (const std::exception&) { result.error = L"Could not read this folder."; }
     return result;
@@ -673,9 +649,6 @@ void sortFiles(std::vector<FileEntry>& files, SortColumn column, bool ascending)
             break;
         case SortColumn::Status:
             compare = static_cast<int>(a.availability) - static_cast<int>(b.availability);
-            break;
-        case SortColumn::Subdir:
-            compare = naturalCompare(a.subdir, b.subdir);
             break;
         case SortColumn::Preview:
         case SortColumn::Name:

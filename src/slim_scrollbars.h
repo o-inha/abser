@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 #include <memory>
+#include <functional>
 
 namespace abser {
 
@@ -34,6 +35,10 @@ public:
     void refresh();
     void detach();
     HWND host() const;
+    void onScroll(std::function<void()> callback);
+    double topRow() const;
+    int bodyOffset() const;
+    int itemHeight() const;
 
 private:
     struct Impl;

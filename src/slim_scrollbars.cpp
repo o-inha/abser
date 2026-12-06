@@ -70,6 +70,7 @@ struct SlimScrollbars::Impl {
     unsigned dpi = 96;
     int width = 0, height = 0, bodyTop = 0;
     bool refreshing = false, refreshPosted = false, scrolling = false;
+    std::function<void()> changed;
     bool animating = false;
     ULONGLONG animationStarted = 0;
     double animationFrom = 0, animationTo = 0, animationShift = 0;
@@ -205,6 +206,7 @@ struct SlimScrollbars::Impl {
             queryRail(vertical);queryRail(horizontal);geometry(vertical);geometry(horizontal);
         }
         refreshing=false;
+        if(changed)changed();
     }
     void scrollTo(Rail& rail,int requested) {
         if(!IsWindow(list))return;
@@ -295,7 +297,7 @@ struct SlimScrollbars::Impl {
     void animationTick() {
         if(!animating)return;
         if(GetTickCount64()-animationStarted>=120){cancelAnimation();refresh();return;}
-        InvalidateRect(overlay,nullptr,FALSE);geometry(vertical);
+        InvalidateRect(overlay,nullptr,FALSE);geometry(vertical);if(changed)changed();
     }
     void railPaint(Rail& rail,HDC dc) {
         RECT full{};GetClientRect(rail.window,&full);
@@ -420,5 +422,9 @@ bool SlimScrollbars::attach(HWND list,HWND parent){return impl_->attach(list,par
 void SlimScrollbars::layout(const RECT& area,unsigned dpi){impl_->layout(area,dpi);}
 void SlimScrollbars::refresh(){impl_->refresh();}
 void SlimScrollbars::detach(){impl_->detach();}
+void SlimScrollbars::onScroll(std::function<void()> callback){impl_->changed=std::move(callback);}
+double SlimScrollbars::topRow()const{return impl_->animating?impl_->visualPosition():ListView_GetTopIndex(impl_->list);}
+int SlimScrollbars::bodyOffset()const{return impl_->bodyTop;}
+int SlimScrollbars::itemHeight()const{return impl_->rowHeight();}
 HWND SlimScrollbars::host()const{return impl_->clip;}
 } // namespace abser

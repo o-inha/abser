@@ -19,9 +19,17 @@ class Grid {
     std::function<void(HDC, RECT)> empty;
     std::function<void()> scrolled;
     void create(HWND owner, int id);
-    void layout(RECT area, int dpi, HFONT font, const Settings& settings, int count, bool cloud, bool reset = false);
+    void layout(RECT area, int dpi, HFONT font, const Settings& settings, int count, bool cloud, bool reset = false,
+                bool preserve = false);
     std::pair<int, int> range() const;
-    void ensure(int index);
+    void ensure(int index, int reserved = 0);
+    int indexAt(int y) const { return firstIn(rowAt(offset + y)); }
+    int itemTop(int i) const { return topOf(i >= items ? rows : rowFor(i)) - offset; }
+    int headerHeight() const { return scale(32); }
+    void restoreTop(int index, int y) {
+        if (index >= 0 && index < items)
+            scroll(topOf(rowFor(index)) - y, false);
+    }
     void setViewportHeight(int pixels);
     Tile tile(int index) const;
     int columns() const { return across; }
@@ -34,9 +42,9 @@ class Grid {
     int scale(int v) const { return MulDiv(v, dpi, 96); }
     int maxOffset() const;
     int rowAt(int y) const;
-    int folders = 0, folderRows = 0;
-    int firstIn(int row) const { return row < folderRows ? row * 2 : folders + (row - folderRows) * across; }
-    int rowFor(int i) const { return i < folders ? i / 2 : folderRows + (i - folders) / across; }
+    std::vector<int> starts, rowIds;
+    int firstIn(int row) const { return starts.empty() ? row * across : starts[row]; }
+    int rowFor(int i) const { return rowIds.empty() ? i / across : rowIds[i]; }
     int topOf(int row) const;
     int anchor() const;
     void scroll(int to, bool animate, bool notify = true);

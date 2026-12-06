@@ -17,7 +17,7 @@ constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 1u;
 constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
 using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
-enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5, Subdir = 6 };
+enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5 };
 
 enum class Availability { Local, Synced, OnlineOnly };
 
@@ -29,7 +29,7 @@ struct FileEntry {
     int64_t modified = 0;   // Unix seconds, for local display.
     Availability availability = Availability::Local;
     bool directory = false;
-    std::wstring subdir;
+    size_t parent = 0, section = 0; // Stable IDs within the open folder tree.
     int64_t created = 0;
     std::wstring searchName; // folded once, never rebuilt on each keystroke
 };
@@ -40,9 +40,9 @@ struct Settings {
     int windowY = 100;
     int windowWidth = 380;
     int windowHeight = 760;
-    std::array<int, 7> columnWidths{{34, 135, 56, 114, 56, 46, 115}};
-    unsigned columns = 127; // Stable SortColumn IDs, independent of visible order.
-    bool showFolders = false, scanFolders = false, separatePaths = true, muted = false;
+    std::array<int, 6> columnWidths{{34, 135, 56, 114, 56, 46}};
+    unsigned columns = 63; // Stable SortColumn IDs, independent of visible order.
+    bool showFolders = false, separatePaths = true, muted = false;
     std::wstring audioFolder, videoFolder;
     void remember(const std::wstring& path) {
         lastFolder = path;

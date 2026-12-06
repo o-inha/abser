@@ -30,12 +30,9 @@ inline std::vector<SortColumn> visibleColumns(const Settings& s, bool cloud) {
     for (auto c : {SortColumn::Category,
                    SortColumn::Preview,
                    SortColumn::Name,
-                   SortColumn::Subdir,
                    SortColumn::Status,
                    SortColumn::Duration,
                    SortColumn::Modified}) {
-        if (c == SortColumn::Subdir && !s.scanFolders)
-            continue;
         if (c == SortColumn::Preview && (!s.video || s.grid))
             continue;
         if (c == SortColumn::Status && !cloud)

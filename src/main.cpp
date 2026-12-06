@@ -30,6 +30,8 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include "browser.h"
+#include "sections.h"
+#include <deque>
 #include "calendar.h"
 #include "cloud.h"
 #include "grid.h"
@@ -52,7 +54,7 @@ constexpr UINT TIMER_UI = 1, TIMER_SAVE = 2, TIMER_CHECK = 3;
 constexpr int ID_PATH = 101, ID_CALENDAR = 102, ID_LIST = 103, ID_VOLUME = 104, ID_PLAY = 105, ID_FILTER = 200;
 constexpr int ID_MUTE = 106, ID_LOCATIONS = 107, ID_AUDIO = 108, ID_VIDEO = 109, ID_SEARCH = 110, ID_SETTINGS = 111,
               ID_GRID = 112, ID_NAME_SORT = 114, ID_DATE_SORT = 115;
-constexpr const wchar_t* names[] = {L"Cat", L"Filename", L"Duration", L"Date modified", L"Preview", L"Status", L"Path"};
+constexpr const wchar_t* names[] = {L"Cat", L"Filename", L"Duration", L"Date modified", L"Preview", L"Status"};
 struct App;
 void layout(App& a);
 void drawTile(App& a, HDC dc, int index, const Grid::Tile& tile);
@@ -70,6 +72,7 @@ std::wstring contents(HWND edit) {
 struct ScanMessage {
     uint64_t generation;
     ScanResult result;
+    size_t section = 0;
 };
 struct DurationMessage {
     uint64_t generation;
@@ -90,13 +93,18 @@ class FolderWorker {
     }
     uint64_t request(std::wstring path, const MetadataStore& store) {
         std::lock_guard<std::mutex> lock(mutex_);
-        path_ = std::move(path);
+        requests_.clear();
+        requests_.push_back({0, std::move(path)});
         store_ = store;
-        pending_ = true;
         durations_ = needsDuration(store.settings);
         auto result = ++generation_;
         cv_.notify_one();
         return result;
+    }
+    void expand(size_t section, const std::wstring& path) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        requests_.push_back({section, path});
+        cv_.notify_one();
     }
     void setView(const Settings& s) {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -118,57 +126,65 @@ class FolderWorker {
             }
         } apartment;
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
-        for (;;) {
+        // New folder requests take priority over duration probes. Opening a
+        // section leaves other scans and the current media source intact.
+        struct Probe {
             std::wstring path;
-            MetadataStore store;
-            uint64_t generation;
+            Availability availability;
+        };
+        std::deque<Probe> probes;
+        uint64_t generation = 0;
+        MetadataStore store;
+        for (;;) {
+            std::pair<size_t, std::wstring> request;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                cv_.wait(lock, [this] { return quit_ || pending_; });
+                cv_.wait(lock, [&] { return quit_ || !requests_.empty() || (durations_ && !probes.empty()); });
                 if (quit_)
                     return;
-                pending_ = false;
-                path = path_;
-                store = store_;
-                generation = generation_.load();
+                if (!requests_.empty()) {
+                    request = std::move(requests_.front());
+                    requests_.pop_front();
+                    if (!request.first) {
+                        generation = generation_.load();
+                        store = store_;
+                        probes.clear();
+                    }
+                }
             }
-            auto scan = std::make_unique<ScanMessage>();
-            scan->generation = generation;
-            scan->result =
-                scanDirectory(path, store, store.settings.video, [&] { return generation_.load() != generation; });
-            std::vector<FileEntry> files = scan->result.files;
-            if (generation_.load() != generation)
+            if (!request.second.empty()) {
+                auto scan = std::make_unique<ScanMessage>();
+                scan->generation = generation;
+                scan->section = request.first;
+                scan->result = scanDirectory(
+                    request.second, store, store.settings.video, [&] { return generation_.load() != generation; });
+                if (generation_.load() != generation)
+                    continue;
+                for (const auto& file : scan->result.files)
+                    if (!file.directory && file.availability != Availability::OnlineOnly)
+                        probes.push_back({file.path, file.availability});
+                if (PostMessageW(window_, WM_SCAN, 0, reinterpret_cast<LPARAM>(scan.get())))
+                    scan.release();
                 continue;
-            if (PostMessageW(window_, WM_SCAN, 0, reinterpret_cast<LPARAM>(scan.get())))
-                scan.release();
+            }
             auto batch = std::make_unique<DurationMessage>();
             batch->generation = generation;
-            auto lastPost = std::chrono::steady_clock::now();
-            for (const auto& file : files) {
-                // The thumbnail grid has no duration label. Do not open
-                // every local video for metadata while browsing in it.
-                if (!durations_) {
-                    std::unique_lock<std::mutex> lock(mutex_);
-                    cv_.wait(lock, [&] { return durations_ || generation_.load() != generation; });
+            const auto start = std::chrono::steady_clock::now();
+            while (!probes.empty() && durations_ && generation_.load() == generation) {
+                {
+                    std::lock_guard<std::mutex> lock(mutex_);
+                    if (!requests_.empty() || quit_)
+                        break;
                 }
-                if (generation_.load() != generation)
-                    break;
-                if (file.directory || file.availability == Availability::OnlineOnly ||
-                    (file.availability == Availability::Synced &&
-                     recallRequired(GetFileAttributesW(file.path.c_str()))))
+                auto file = std::move(probes.front());
+                probes.pop_front();
+                if (file.availability == Availability::Synced && recallRequired(GetFileAttributesW(file.path.c_str())))
                     continue;
                 const double duration = store.settings.video ? videoDuration(file.path) : probeDuration(file.path);
-                if (generation_.load() != generation)
-                    break;
-                batch->values.emplace_back(file.path, duration);
+                batch->values.emplace_back(std::move(file.path), duration);
                 if (batch->values.size() >= 16 ||
-                    std::chrono::steady_clock::now() - lastPost > std::chrono::milliseconds(140)) {
-                    if (PostMessageW(window_, WM_DURATION, 0, reinterpret_cast<LPARAM>(batch.get())))
-                        batch.release();
-                    batch = std::make_unique<DurationMessage>();
-                    batch->generation = generation;
-                    lastPost = std::chrono::steady_clock::now();
-                }
+                    std::chrono::steady_clock::now() - start > std::chrono::milliseconds(140))
+                    break;
             }
             if (!batch->values.empty() && generation_.load() == generation &&
                 PostMessageW(window_, WM_DURATION, 0, reinterpret_cast<LPARAM>(batch.get())))
@@ -178,10 +194,10 @@ class FolderWorker {
     HWND window_;
     std::mutex mutex_;
     std::condition_variable cv_;
-    bool quit_ = false, pending_ = false;
+    bool quit_ = false;
     std::atomic<uint64_t> generation_{0};
     std::atomic<bool> durations_{true};
-    std::wstring path_;
+    std::deque<std::pair<size_t, std::wstring>> requests_;
     MetadataStore store_;
     std::thread thread_;
 };
@@ -200,6 +216,11 @@ struct App {
     bool audioReady = false, audioStarting = true, smokeTest = false, queuedPaused = false;
     std::wstring queuedPlay;
     std::vector<FileEntry> files;
+    FolderSections sections;
+    std::vector<FolderSections::Pin> pins;
+    HWND pinned{};
+    int pinnedHeight = 0;
+    bool updatingRows = false;
     std::vector<size_t> visible;
     std::unordered_map<std::wstring, size_t> fileIndex;
     uint64_t generation = 0;
@@ -379,14 +400,88 @@ struct App {
                 add(i);
         jobs.prioritize(requests, entry(row) ? entry(row)->path : std::wstring{});
     }
-    void rebuild(bool sort = true, bool reset = false) {
+    void updatePins() {
+        if (!pinned || !ready || closing || updatingRows)
+            return;
+        if (sections.nodes.size() == 1 && pins.empty())
+            return;
+        const bool tiles = thumbnails();
+        int inset = tiles ? 0 : scrollbars.bodyOffset();
+        const int h = tiles ? grid.headerHeight() : scrollbars.itemHeight();
+        const double first = tiles ? 0. : scrollbars.topRow();
+        pins = sections.pins(
+            files,
+            visible,
+            h,
+            int(view.bottom - view.top) - inset,
+            [&](int y) { return tiles ? grid.indexAt(y) : int(std::floor(first + double(y) / h)); },
+            [&](int i) { return tiles ? grid.itemTop(i) : int(std::lround((i - first) * h)); });
+        pinnedHeight = pins.empty() ? 0 : pins.back().top + pins.back().height;
+        if (!pinnedHeight) {
+            if (IsWindowVisible(pinned))
+                ShowWindow(pinned, SW_HIDE);
+            return;
+        }
+        SetWindowPos(pinned,
+                     HWND_TOP,
+                     view.left,
+                     view.top + inset,
+                     view.right - view.left - scale(8),
+                     pinnedHeight,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        InvalidateRect(pinned, nullptr, FALSE);
+    }
+    void ensureRow(int row) {
+        const auto* f = entry(row);
+        if (!f)
+            return;
+        int depth = sections.nodes[f->parent].depth;
+        int h = thumbnails() ? grid.headerHeight() : scrollbars.itemHeight();
+        int slots =
+            std::min(depth, int(view.bottom - view.top - (thumbnails() ? 0 : scrollbars.bodyOffset())) / (2 * h));
+        if (thumbnails())
+            grid.ensure(row, slots * h);
+        else {
+            ListView_EnsureVisible(list, row, FALSE);
+            int top = ListView_GetTopIndex(list);
+            if (slots && row < top + slots)
+                ListView_Scroll(list, 0, (row - top - slots) * h);
+        }
+    }
+    void toggleFolder(int row) {
+        auto* f = entry(row);
+        if (!f || !f->directory || loading)
+            return;
+        SetFocus(browser());
+        auto& n = sections.nodes[f->section];
+        n.expanded = !n.expanded;
+        if (n.expanded && !n.loaded && !n.loading) {
+            n.loading = true;
+            n.error.clear();
+            worker->expand(f->section, f->path);
+        }
+        int anchor = -1;
+        for (auto pin : pins)
+            if (pin.row == row)
+                anchor = pin.top;
+        rebuild(false, false, true);
+        if (anchor >= 0) {
+            if (thumbnails())
+                grid.restoreTop(row, anchor);
+            else
+                ListView_Scroll(list, 0, (row - ListView_GetTopIndex(list)) * scrollbars.itemHeight() - anchor);
+        }
+        updatePins();
+    }
+    void rebuild(bool sort = true, bool reset = false, bool preserve = false) {
         std::wstring selectedPath;
         if (auto f = entry(selected()))
             selectedPath = f->path;
-        else if (thumbnails() && frame)
+        else if (!playback.path.empty())
             selectedPath = playback.path;
         else if (reset)
             selectedPath = savedSelection;
+        updatingRows = true;
         suppressSelection = true;
         ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
         if (sort) {
@@ -395,32 +490,31 @@ struct App {
             fileIndex.reserve(files.size());
             for (size_t i = 0; i < files.size(); ++i)
                 fileIndex.emplace(files[i].path, i);
+            sections.index(files);
         }
-        visible.clear();
-        visible.reserve(files.size());
-        int restore = -1;
-        for (size_t i = 0; i < files.size(); ++i)
-            if (matches(files[i], store.settings, query) && dates.matches(files[i])) {
-                if (files[i].path == selectedPath)
-                    restore = static_cast<int>(visible.size());
-                visible.push_back(i);
-            }
+        sections.flatten(
+            files, visible, [&](const auto& f) { return matches(f, store.settings, query) && dates.matches(f); });
+        const auto found = fileIndex.find(selectedPath);
+        int restore = found == fileIndex.end() ? -1 : sections.positions[found->second];
         ListView_SetItemCountEx(list, static_cast<int>(visible.size()), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
         if (restore >= 0) {
             ListView_SetItemState(list, restore, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-            if (!thumbnails())
-                ListView_EnsureVisible(list, restore, FALSE);
+            if (!thumbnails() && !preserve)
+                ensureRow(restore);
         } else if (!visible.empty() && reset)
             ListView_EnsureVisible(list, 0, FALSE);
         suppressSelection = false;
         if (thumbnails()) {
-            grid.layout(view, dpi, font, store.settings, static_cast<int>(visible.size()), cloud, reset);
+            grid.layout(view, dpi, font, store.settings, static_cast<int>(visible.size()), cloud, reset, preserve);
             if (reset && restore >= 0)
-                grid.ensure(restore);
-            positionVideo();
+                ensureRow(restore);
         }
+        updatingRows = false;
         headerSort();
         scrollbars.refresh();
+        updatePins();
+        if (thumbnails())
+            positionVideo();
         InvalidateRect(browser(), nullptr, FALSE);
         InvalidateRect(window, nullptr, FALSE);
         priority(true);
@@ -531,10 +625,7 @@ struct App {
         int row = selected();
         row = row < 0 ? (step < 0 ? int(visible.size()) - 1 : 0) : std::clamp(row + step, 0, int(visible.size()) - 1);
         selectRow(row);
-        if (thumbnails())
-            grid.ensure(row);
-        else
-            ListView_EnsureVisible(list, row, FALSE);
+        ensureRow(row);
         SetFocus(browser());
     }
     void togglePlay() {
@@ -593,6 +684,7 @@ struct App {
         previous.clear();
         visible.clear();
         files.clear();
+        sections = {};
         fileIndex.clear();
         jobs.clearImages();
         if (!video && store.settings.sortColumn == SortColumn::Preview)
@@ -789,7 +881,6 @@ struct App {
                 return Popup::Items{{Option::Toggle, L"Pause when switching apps", 1, s.pauseOnBlur},
                                     {Option::Toggle, L"Display categories", 2, s.categories()},
                                     {Option::Toggle, L"Show subfolders", 11, s.showFolders},
-                                    {Option::Toggle, L"Scan subfolders", 12, s.scanFolders},
                                     {Option::Toggle, L"Separate audio/video paths", 13, s.separatePaths},
                                     {Option::Title, L"VIDEO BROWSING VIEW"},
                                     {Option::Toggle, L"Auto-sync on select", 3, s.autoSync},
@@ -835,13 +926,7 @@ struct App {
                     s.perRow = value == 0 ? 0 : value + 1;
                     break;
                 case 11:
-                case 12:
-                    if (item.id == 11)
-                        s.showFolders = value != 0;
-                    else
-                        s.scanFolders = value != 0;
-                    if (!s.scanFolders && s.sortColumn == SortColumn::Subdir)
-                        s.sortColumn = SortColumn::Name;
+                    s.showFolders = value != 0;
                     setColumns();
                     dirty();
                     if (!folder.empty())
@@ -887,9 +972,7 @@ struct App {
             scale(168),
             [this] {
                 Popup::Items items;
-                for (int i : {0, 4, 1, 6, 5, 2, 3}) {
-                    if (i == 6 && !store.settings.scanFolders)
-                        continue;
+                for (int i : {0, 4, 1, 5, 2, 3}) {
                     if (i == 4 && (!store.settings.video || thumbnails()))
                         continue;
                     items.push_back(
@@ -965,11 +1048,8 @@ struct App {
         if (!file)
             return;
         if (file->directory) {
-            if (hit != Grid::Hit::Menu) {
-                const auto target = file->path;
-                SetWindowTextW(path, target.c_str());
-                load(target);
-            }
+            if (hit != Grid::Hit::Menu)
+                toggleFolder(row);
             return;
         }
         if (hit == Grid::Hit::Cloud && (!thumbnails() || file->availability != Availability::Local)) {
@@ -1106,10 +1186,9 @@ struct App {
         const auto file = fileIndex.find(playback.path);
         if (file == fileIndex.end())
             return false;
-        const auto it = std::lower_bound(visible.begin(), visible.end(), file->second);
-        if (it == visible.end() || *it != file->second)
+        const int row = sections.positions[file->second];
+        if (row < 0)
             return false;
-        const int row = static_cast<int>(it - visible.begin());
         auto [first, last] = grid.range();
         if (row < first || row >= last)
             return false;
@@ -1117,7 +1196,9 @@ struct App {
         OffsetRect(&tile, view.left, view.top);
         const RECT picture = fitted(tile);
         RECT visiblePicture{};
-        return IntersectRect(&visiblePicture, &picture, &view) && IntersectRect(&clip, &tile, &view);
+        RECT available = view;
+        available.top += pinnedHeight;
+        return IntersectRect(&visiblePicture, &picture, &available) && IntersectRect(&clip, &tile, &available);
     }
     void positionVideo(bool heightChanged = false) {
         if (!store.settings.video || !frame) {
@@ -1474,6 +1555,14 @@ LRESULT CALLBACK ListProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam,
         LVHITTESTINFO hit{};
         hit.pt = {GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         ListView_SubItemHitTest(hwnd, &hit);
+        int y = hit.pt.y - app->scrollbars.bodyOffset();
+        if (y >= 0 && app->store.settings.showFolders) {
+            int row = ListView_GetTopIndex(hwnd) + y / app->scrollbars.itemHeight();
+            if (auto f = app->entry(row); f && f->directory) {
+                app->toggleFolder(row);
+                return 0;
+            }
+        }
         if (hit.iItem >= 0 && hit.iSubItem >= 0 && hit.iSubItem < int(app->columns.size())) {
             auto col = app->columns[hit.iSubItem];
             POINT screen = hit.pt;
@@ -1520,6 +1609,84 @@ void paintEmpty(App& a, HDC dc, RECT r) {
     SelectObject(dc, a.font);
     textDraw(dc, msg, r, MUTED, DT_CENTER | DT_TOP | DT_WORDBREAK);
 }
+void drawFolder(App& a, HDC dc, RECT r, int row) {
+    const auto* f = a.entry(row);
+    if (!f || !f->directory)
+        return;
+    const auto& n = a.sections.nodes[f->section];
+    fill(dc, r, row == a.selected() ? SELECTED : SURFACE);
+    line(dc, r.left, r.bottom - 1, r.right, r.bottom - 1, BG);
+    int indent = std::min(a.scale(12 * (n.depth - 1)), int(r.right - r.left) / 4);
+    RECT label = r;
+    label.left += indent;
+    icon(dc, {label.left, label.top, label.left + a.scale(33), label.bottom}, Icon::Folder, ACCENT, a.scale(17));
+    label.left += a.scale(32);
+    label.right -= a.scale(35);
+    SelectObject(dc, a.font);
+    if (n.expanded) {
+        std::wstring status = n.loading                        ? L"Loading…"
+                              : !n.error.empty()               ? L"Unavailable"
+                              : n.loaded && n.children.empty() ? L"Empty"
+                                                               : L"";
+        if (!status.empty()) {
+            SelectObject(dc, a.smallFont);
+            textDraw(dc, status, label, MUTED, DT_SINGLELINE | DT_RIGHT | DT_VCENTER);
+            label.right -= measure(dc, status) + a.scale(8);
+            SelectObject(dc, a.font);
+        }
+    }
+    textDraw(dc, f->name, label, TEXT);
+    const int x = r.right - a.scale(21), y = (r.top + r.bottom) / 2, d = a.scale(4), w = std::max(1, a.scale(2));
+    if (n.expanded) {
+        line(dc, x - d, y - d / 2, x, y + d / 2, ACCENT, w);
+        line(dc, x, y + d / 2, x + d, y - d / 2, ACCENT, w);
+    } else {
+        line(dc, x - d / 2, y - d, x + d / 2, y, MUTED, w);
+        line(dc, x + d / 2, y, x - d / 2, y + d, MUTED, w);
+    }
+}
+LRESULT CALLBACK PinnedProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    App& a = *app;
+    switch (msg) {
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PRINTCLIENT:
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC dc = msg == WM_PAINT ? BeginPaint(hwnd, &ps) : reinterpret_cast<HDC>(w);
+        RECT area{};
+        GetClientRect(hwnd, &area);
+        bufferedPaint(dc, area, [&](HDC memory) {
+            fill(memory, area, PANEL);
+            for (const auto& pin : a.pins) {
+                int state = SaveDC(memory);
+                IntersectClipRect(memory, 0, pin.top, area.right, pin.top + pin.height);
+                drawFolder(
+                    a, memory, {0, pin.top + pin.offset, area.right + a.scale(8), pin.top + pin.height}, pin.row);
+                RestoreDC(memory, state);
+            }
+        });
+        if (msg == WM_PAINT)
+            EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_SETCURSOR:
+        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+        return TRUE;
+    case WM_MOUSEWHEEL:
+        return SendMessageW(a.browser(), msg, w, l);
+    case WM_LBUTTONDOWN: {
+        const int y = GET_Y_LPARAM(l);
+        for (auto pin : a.pins)
+            if (y >= pin.top && y < pin.top + pin.height) {
+                a.toggleFolder(pin.row);
+                return 0;
+            }
+        return 0;
+    }
+    }
+    return DefSubclassProc(hwnd, msg, w, l);
+}
 void drawStatus(App& a, HDC dc, RECT box, const FileEntry& f) {
     if (f.availability == Availability::Local)
         return;
@@ -1540,14 +1707,7 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
     bool active = index == a.selected(), last = e->path == a.previous;
     fill(dc, t.cell, active ? SELECTED : last ? PREVIOUS : PANEL);
     if (e->directory) {
-        if (!active)
-            fill(dc, t.cell, SURFACE);
-        RECT label = t.cell;
-        icon(dc, {label.left, label.top, label.left + a.scale(30), label.bottom}, Icon::Folder, ACCENT, a.scale(17));
-        label.left += a.scale(30);
-        label.right -= a.scale(6);
-        SelectObject(dc, a.font);
-        textDraw(dc, e->name, label, TEXT);
+        drawFolder(a, dc, t.cell, index);
         return;
     }
     fill(dc, t.image, RGB(17, 19, 21));
@@ -1566,11 +1726,6 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
         drawStatus(a, dc, t.status, *e);
     }
     auto label = t.label;
-    if (!e->subdir.empty()) {
-        SelectObject(dc, a.smallFont);
-        textDraw(dc, e->subdir, label, MUTED, DT_TOP | DT_SINGLELINE | DT_PATH_ELLIPSIS);
-        label.top += a.scale(16);
-    }
     if (s.showName) {
         SelectObject(dc, a.font);
         if (s.truncate) {
@@ -1605,14 +1760,6 @@ void drawCell(App& a, NMLVCUSTOMDRAW* cd) {
     fill(dc, r, selected ? SELECTED : e->path == a.previous ? PREVIOUS : PANEL);
     const int saved = SaveDC(dc);
     IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
-    if (e->directory && col != SortColumn::Name && col != SortColumn::Modified) {
-        RestoreDC(dc, saved);
-        return;
-    }
-    if (e->directory && col == SortColumn::Name) {
-        icon(dc, {r.left, r.top, r.left + a.scale(26), r.bottom}, Icon::Folder, ACCENT, a.scale(16));
-        r.left += a.scale(17);
-    }
     if (col == SortColumn::Category) {
         int size = a.scale(11);
         RECT s{r.left + (r.right - r.left - size) / 2, r.top + (r.bottom - r.top - size) / 2, 0, 0};
@@ -1629,11 +1776,9 @@ void drawCell(App& a, NMLVCUSTOMDRAW* cd) {
         r.right -= a.scale(7);
         SelectObject(dc, a.font);
         std::wstring value = col == SortColumn::Name       ? e->name
-                             : col == SortColumn::Subdir   ? e->subdir
                              : col == SortColumn::Duration ? durationText(e->duration)
                                                            : modifiedText(e->modified);
-        bool right = col == SortColumn::Duration ||
-                     (col == SortColumn::Name && a.store.settings.alignNameRight) ||
+        bool right = col == SortColumn::Duration || (col == SortColumn::Name && a.store.settings.alignNameRight) ||
                      (col == SortColumn::Modified && a.store.settings.alignDateRight);
         textDraw(dc,
                  value,
@@ -1716,6 +1861,7 @@ void layout(App& a) {
         a.grid.layout(a.view, a.dpi, a.font, s, static_cast<int>(a.visible.size()), a.cloud);
     else
         a.scrollbars.layout(a.view, a.dpi);
+    a.updatePins();
     a.positionVideo();
     MoveWindow(a.play, p, h - a.scale(88), a.scale(26), a.scale(30), TRUE);
     MoveWindow(
@@ -1917,7 +2063,6 @@ void paint(App& a, HDC dc) {
              DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
 }
 
-// Let the tile underneath keep its click, drag, context menu and wheel handling.
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     App* a = app;
     switch (message) {
@@ -1986,8 +2131,21 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             InvalidateRect(a->grid.window, nullptr, FALSE);
         };
         a->videoView.browser = [a] { return a->browser(); };
+        a->pinned = CreateWindowW(L"STATIC",
+                                  L"Folder headers",
+                                  WS_CHILD | SS_NOTIFY | WS_CLIPSIBLINGS,
+                                  0,
+                                  0,
+                                  1,
+                                  1,
+                                  hwnd,
+                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(119)),
+                                  nullptr,
+                                  nullptr);
+        SetWindowSubclass(a->pinned, PinnedProc, 1, 0);
         a->grid.create(hwnd, ID_GRID);
         a->grid.scrolled = [a] {
+            a->updatePins();
             if (a->frame)
                 a->positionVideo();
         };
@@ -2098,6 +2256,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         tooltip(hwnd, a->search, L"Filter filenames (Ctrl+F)");
         setFonts(*a);
         a->scrollbars.attach(a->list, hwnd);
+        a->scrollbars.onScroll([a] {
+            if (!a->thumbnails())
+                a->updatePins();
+        });
         a->setColumns();
         layout(*a);
         a->headerSort();
@@ -2123,10 +2285,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         return 0;
     }
     case WM_ACTIVATEAPP:
-        if (!wParam && a->videoView.enlarged()) {
-            a->videoView.collapse();
-            a->positionVideo();
-        }
         if (!wParam && a->ready && !a->closing && a->store.settings.pauseOnBlur)
             a->pause();
         break;
@@ -2246,9 +2404,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                 case SortColumn::Name:
                     text = e->name;
                     break;
-                case SortColumn::Subdir:
-                    text = e->subdir;
-                    break;
                 case SortColumn::Category:
                     text = a->categoryLabels[e->category];
                     break;
@@ -2310,8 +2465,19 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                     paintEmpty(*a, cd->nmcd.hdc, r);
                 }
                 return CDRF_DODEFAULT;
-            case CDDS_ITEMPREPAINT:
+            case CDDS_ITEMPREPAINT: {
+                const int row = int(cd->nmcd.dwItemSpec);
+                if (auto file = a->entry(row); file && file->directory) {
+                    RECT r{}, client{};
+                    GetClientRect(a->list, &client);
+                    ListView_GetItemRect(a->list, row, &r, LVIR_BOUNDS);
+                    r.left = 0;
+                    r.right = client.right;
+                    drawFolder(*a, cd->nmcd.hdc, r, row);
+                    return CDRF_SKIPDEFAULT;
+                }
                 return CDRF_NOTIFYSUBITEMDRAW;
+            }
             case CDDS_ITEMPREPAINT | CDDS_SUBITEM:
                 drawCell(*a, cd);
                 return CDRF_SKIPDEFAULT;
@@ -2363,6 +2529,29 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         std::unique_ptr<ScanMessage> result(reinterpret_cast<ScanMessage*>(lParam));
         if (result->generation != a->generation)
             return 0;
+        if (result->section) {
+            size_t section = result->section;
+            if (section >= a->sections.nodes.size())
+                return 0;
+            auto& n = a->sections.nodes[section];
+            n.loading = false;
+            n.error = result->result.error;
+            n.loaded = n.error.empty();
+            if (n.loaded) {
+                for (auto& item : result->result.files) {
+                    a->sections.attach(item, section);
+                    if (!item.directory)
+                        item.category = a->store.category(item.path);
+                    a->files.push_back(std::move(item));
+                }
+                if (!a->cloud && result->result.cloud) {
+                    a->cloud = true;
+                    a->setColumns();
+                }
+            }
+            a->rebuild(true, false, true);
+            return 0;
+        }
         a->loading = false;
         if (!result->result.error.empty()) {
             a->notice = result->result.error;
@@ -2392,8 +2581,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         }
         a->cloud = result->result.cloud;
         a->files = std::move(result->result.files);
-        for (auto& file : a->files)
-            file.category = a->store.category(file.path);
+        a->sections = {};
+        for (auto& file : a->files) {
+            a->sections.attach(file, 0);
+            if (!file.directory)
+                file.category = a->store.category(file.path);
+        }
         a->jobs.clearImages();
         a->setColumns();
         a->rebuild(true, true);
@@ -2437,6 +2630,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             auto row = a->entry(static_cast<int>(lParam));
             return row && a->jobs.image(row->path) != nullptr;
         }
+        if (wParam == 15)
+            return a->pins.empty() ? -1 : a->pins.back().row;
+        if (wParam == 16)
+            return a->pinnedHeight;
         if (wParam == 14)
             return a->loading;
         if (wParam == 12)
@@ -2683,7 +2880,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                     if (msg.wParam == VK_RETURN) {
                         auto item = a.entry(a.selected());
                         if (item && item->directory)
-                            a.load(item->path);
+                            a.toggleFolder(a.selected());
                         continue;
                     }
                     const int step = a.thumbnails() ? a.grid.columns() : 1;
@@ -2691,7 +2888,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                         if (a.thumbnails()) {
                             int next = a.grid.verticalTarget(a.selected(), msg.wParam == VK_UP ? -1 : 1);
                             a.selectRow(next);
-                            a.grid.ensure(next);
+                            a.ensureRow(next);
                         } else
                             a.navigate(msg.wParam == VK_UP ? -step : step);
                         continue;
@@ -2704,7 +2901,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                         if (msg.wParam == VK_HOME || msg.wParam == VK_END) {
                             int row = msg.wParam == VK_HOME ? 0 : int(a.visible.size()) - 1;
                             a.selectRow(row);
-                            a.grid.ensure(row);
+                            a.ensureRow(row);
                             continue;
                         }
                         if (msg.wParam == VK_PRIOR || msg.wParam == VK_NEXT) {

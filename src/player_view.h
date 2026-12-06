@@ -10,7 +10,6 @@ class PlayerView {
   public:
     void create(HWND owner, VideoPlayer& player);
     void hide();
-    void collapse();
     void place(RECT box, RECT clip, RECT picture, bool docked, bool synced, int maxHeight, UINT dpi);
     void tick(const AudioSnapshot& state);
     bool enlarged() const { return expanded; }
@@ -26,6 +25,8 @@ class PlayerView {
     double duration = 0, fraction = 0;
     ULONGLONG lastSeek = 0;
     int scale(int n) const { return MulDiv(n, dpi, 96); }
+    bool wantsLarge = false; // Session preference, survives hiding and replacing the source.
+    void collapse();
     void toggle();
     void scrub(int x, bool precise);
     void updateHover();
