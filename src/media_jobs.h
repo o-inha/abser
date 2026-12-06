@@ -5,7 +5,7 @@
 #include <vector>
 
 namespace abser {
-struct ThumbnailJob {
+struct MediaRequest {
     std::wstring path;
     bool onlineOnly;
 };
@@ -15,21 +15,25 @@ struct DownloadResult {
     bool success;
 };
 
-// All public methods run on the UI thread. The three workers never call the
+// All public methods run on the UI thread. The workers never call the
 // UI and hold no locks while asking the shell or provider for file contents.
 class MediaJobs {
-public:
+  public:
     MediaJobs();
     ~MediaJobs();
     void clearImages();
-    void prioritize(const std::vector<ThumbnailJob>& viewport, const std::wstring& selected);
+    void prioritize(const std::vector<MediaRequest>& viewport, const std::wstring& selected);
     HBITMAP image(const std::wstring& path);
     bool collect(std::vector<DownloadResult>& results);
-    void download(const std::wstring& path);
+    void download(const std::wstring& path, bool forPlayback = false);
+    void cancelPreviewDownload();
+    void inspectVisible(std::vector<MediaRequest> viewport);
+    std::vector<MediaRequest> changedAvailability();
     bool busy() const;
     bool downloading(const std::wstring& path) const;
     void retryImage(const std::wstring& path);
-private:
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

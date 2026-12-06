@@ -16,17 +16,24 @@ namespace {
 // from a file that has already been replaced. Never block a decoder callback.
 class EngineEvents final : public IMFMediaEngineNotify {
     std::atomic<ULONG> refs{1};
-public:
+
+  public:
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void** out) override {
-        if (!out) return E_POINTER;
+        if (!out)
+            return E_POINTER;
         *out = nullptr;
-        if (id != IID_IUnknown && id != __uuidof(IMFMediaEngineNotify)) return E_NOINTERFACE;
+        if (id != IID_IUnknown && id != __uuidof(IMFMediaEngineNotify))
+            return E_NOINTERFACE;
         *out = static_cast<IMFMediaEngineNotify*>(this);
-        AddRef(); return S_OK;
+        AddRef();
+        return S_OK;
     }
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
     ULONG STDMETHODCALLTYPE Release() override {
-        auto count = --refs; if (!count) delete this; return count;
+        auto count = --refs;
+        if (!count)
+            delete this;
+        return count;
     }
     HRESULT STDMETHODCALLTYPE EventNotify(DWORD event, DWORD_PTR data, DWORD) override {
         if (event == MF_MEDIA_ENGINE_EVENT_NOTIFYSTABLESTATE && data)
@@ -34,7 +41,7 @@ public:
         return S_OK;
     }
 };
-}
+} // namespace
 
 struct VideoPlayer::Impl {
     ComPtr<IMFMediaEngine> engine;
@@ -43,127 +50,191 @@ struct VideoPlayer::Impl {
     HWND surface{};
     bool started = false, paused = false, frame = false;
     AudioSnapshot status;
-    double aspect = 16.0/9;
+    double aspect = 16.0 / 9;
     ~Impl() {
         close();
         if (started) {
-            auto shutdown = reinterpret_cast<decltype(&MFShutdown)>(GetProcAddress(platform,"MFShutdown"));
-            if (shutdown) shutdown();
+            auto shutdown = reinterpret_cast<decltype(&MFShutdown)>(GetProcAddress(platform, "MFShutdown"));
+            if (shutdown)
+                shutdown();
         }
-        if (platform) FreeLibrary(platform);
+        if (platform)
+            FreeLibrary(platform);
     }
     void close() {
-        if (engine) { engine->Pause(); engine->Shutdown(); }
-        extended.Reset(); engine.Reset();
-        status={}; frame=false; paused=false; aspect=16.0/9;
+        if (engine) {
+            engine->Pause();
+            engine->Shutdown();
+        }
+        extended.Reset();
+        engine.Reset();
+        status = {};
+        frame = false;
+        paused = false;
+        aspect = 16.0 / 9;
     }
     HRESULT initialize(HWND hwnd) {
-        if (engine) return S_OK;
+        if (engine)
+            return S_OK;
         surface = hwnd;
-        if (!platform) platform = LoadLibraryExW(L"mfplat.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!platform) return E_NOINTERFACE;
-        auto start = reinterpret_cast<decltype(&MFStartup)>(GetProcAddress(platform,"MFStartup"));
-        auto attributes = reinterpret_cast<decltype(&MFCreateAttributes)>(GetProcAddress(platform,"MFCreateAttributes"));
-        if (!start || !attributes) return E_NOINTERFACE;
+        if (!platform)
+            platform = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!platform)
+            return E_NOINTERFACE;
+        auto start = reinterpret_cast<decltype(&MFStartup)>(GetProcAddress(platform, "MFStartup"));
+        auto attributes =
+            reinterpret_cast<decltype(&MFCreateAttributes)>(GetProcAddress(platform, "MFCreateAttributes"));
+        if (!start || !attributes)
+            return E_NOINTERFACE;
         if (!started) {
-            if (FAILED(start(MF_VERSION,MFSTARTUP_FULL))) return E_FAIL;
-            started=true;
+            if (FAILED(start(MF_VERSION, MFSTARTUP_FULL)))
+                return E_FAIL;
+            started = true;
         }
         ComPtr<IMFAttributes> attrs;
         ComPtr<IMFMediaEngineClassFactory> factory;
         ComPtr<IMFMediaEngineNotify> events;
         events.Attach(new EngineEvents);
-        HRESULT hr = attributes(&attrs,2);
-        if (SUCCEEDED(hr)) hr = attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK,events.Get());
-        if (SUCCEEDED(hr)) hr = attrs->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND,reinterpret_cast<UINT_PTR>(hwnd));
-        if (SUCCEEDED(hr)) hr = CoCreateInstance(CLSID_MFMediaEngineClassFactory,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&factory));
-        if (SUCCEEDED(hr)) hr = factory->CreateInstance(0,attrs.Get(),&engine);
-        if (SUCCEEDED(hr)) { engine.As(&extended); engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC); }
+        HRESULT hr = attributes(&attrs, 2);
+        if (SUCCEEDED(hr))
+            hr = attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, events.Get());
+        if (SUCCEEDED(hr))
+            hr = attrs->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND, reinterpret_cast<UINT_PTR>(hwnd));
+        if (SUCCEEDED(hr))
+            hr = CoCreateInstance(
+                CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+        if (SUCCEEDED(hr))
+            hr = factory->CreateInstance(0, attrs.Get(), &engine);
+        if (SUCCEEDED(hr)) {
+            engine.As(&extended);
+            engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
+        }
         return hr;
     }
     void error(HRESULT hr, const wchar_t* reason) {
-        if (engine) engine->Pause();
-        wchar_t code[24]; swprintf(code,24,L" (0x%08X)",static_cast<unsigned>(hr));
-        status.state=AudioState::Error; status.error=std::wstring(reason)+code;
-        frame=false;
+        if (engine)
+            engine->Pause();
+        wchar_t code[24];
+        swprintf(code, 24, L" (0x%08X)", static_cast<unsigned>(hr));
+        status.state = AudioState::Error;
+        status.error = std::wstring(reason) + code;
+        frame = false;
     }
 };
 
-VideoPlayer::VideoPlayer() : impl_(std::make_unique<Impl>()) {}
+VideoPlayer::VideoPlayer() : impl_(std::make_unique<Impl>()) {
+}
 VideoPlayer::~VideoPlayer() = default;
 void VideoPlayer::play(HWND surface, const std::wstring& path, float volume) {
-    auto& p=*impl_;
-    if (p.engine) p.engine->Pause();
-    p.status={path,L"",AudioState::Loading,-1,0}; p.paused=false; p.frame=false;
-    HRESULT hr=p.initialize(surface);
-    if (FAILED(hr)) { p.error(hr,L"Windows media support unavailable");return; }
+    auto& p = *impl_;
+    if (p.engine)
+        p.engine->Pause();
+    p.status = {path, L"", AudioState::Loading, -1, 0};
+    p.paused = false;
+    p.frame = false;
+    HRESULT hr = p.initialize(surface);
+    if (FAILED(hr)) {
+        p.error(hr, L"Windows media support unavailable");
+        return;
+    }
     // Escapes literal '#', '%', spaces and UNC paths for SetSource.
-    DWORD length=static_cast<DWORD>(path.size()*4+32);
+    DWORD length = static_cast<DWORD>(path.size() * 4 + 32);
     std::vector<wchar_t> uri(length);
-    hr=UrlCreateFromPathW(path.c_str(),uri.data(),&length,0);
+    hr = UrlCreateFromPathW(path.c_str(), uri.data(), &length, 0);
     if (SUCCEEDED(hr)) {
-        BSTR url=SysAllocString(uri.data());
+        BSTR url = SysAllocString(uri.data());
         p.engine->SetVolume(volume);
-        hr=url?p.engine->SetSource(url):E_OUTOFMEMORY;
+        hr = url ? p.engine->SetSource(url) : E_OUTOFMEMORY;
         SysFreeString(url);
     }
-    if (SUCCEEDED(hr)) hr=p.engine->Play();
-    if (FAILED(hr)) p.error(hr,L"Could not open video");
+    if (SUCCEEDED(hr))
+        hr = p.engine->Play();
+    if (FAILED(hr))
+        p.error(hr, L"Could not open video");
 }
-void VideoPlayer::stop(){impl_->close();}
-void VideoPlayer::pause(){
-    auto& p=*impl_;
-    if (!p.engine || (p.status.state!=AudioState::Playing && p.status.state!=AudioState::Loading)) return;
-    p.paused=true; p.engine->Pause(); p.status.state=AudioState::Paused;
+void VideoPlayer::stop() {
+    impl_->close();
 }
-void VideoPlayer::togglePause(){
-    auto& p=*impl_;
-    if (!p.engine) return;
-    if (!p.paused) { pause(); return; }
-    p.paused=false;
-    const HRESULT hr=p.engine->Play();
-    if (FAILED(hr)) p.error(hr,L"Cannot resume video");
-    else p.status.state=AudioState::Loading;
+void VideoPlayer::pause() {
+    auto& p = *impl_;
+    if (!p.engine || (p.status.state != AudioState::Playing && p.status.state != AudioState::Loading))
+        return;
+    p.paused = true;
+    p.engine->Pause();
+    p.status.state = AudioState::Paused;
 }
-void VideoPlayer::setVolume(float value){if (impl_->engine) impl_->engine->SetVolume(value);}
-void VideoPlayer::resize(){
-    auto& p=*impl_;
+void VideoPlayer::togglePause() {
+    auto& p = *impl_;
+    if (!p.engine)
+        return;
+    if (!p.paused) {
+        pause();
+        return;
+    }
+    p.paused = false;
+    const HRESULT hr = p.engine->Play();
+    if (FAILED(hr))
+        p.error(hr, L"Cannot resume video");
+    else
+        p.status.state = AudioState::Loading;
+}
+void VideoPlayer::setVolume(float value) {
+    if (impl_->engine)
+        impl_->engine->SetVolume(value);
+}
+void VideoPlayer::resize() {
+    auto& p = *impl_;
     if (p.extended && p.surface) {
-        RECT size{};GetClientRect(p.surface,&size);
-        MFARGB black{0,0,0,255};
-        if (size.right>0 && size.bottom>0) p.extended->UpdateVideoStream(nullptr,&size,&black);
+        RECT size{};
+        GetClientRect(p.surface, &size);
+        MFARGB black{0, 0, 0, 255};
+        if (size.right > 0 && size.bottom > 0)
+            p.extended->UpdateVideoStream(nullptr, &size, &black);
     }
 }
 AudioSnapshot VideoPlayer::snapshot() {
-    auto& p=*impl_;
-    if (!p.engine || p.status.state==AudioState::Error) return p.status;
-    auto engine=p.engine.Get();
+    auto& p = *impl_;
+    if (!p.engine || p.status.state == AudioState::Error)
+        return p.status;
+    auto engine = p.engine.Get();
     ComPtr<IMFMediaError> error;
-    if (SUCCEEDED(engine->GetError(&error)) && error && error->GetErrorCode()!=0) {
-        p.error(error->GetExtendedErrorCode(),L"Windows cannot decode this video");
+    if (SUCCEEDED(engine->GetError(&error)) && error && error->GetErrorCode() != 0) {
+        p.error(error->GetExtendedErrorCode(), L"Windows cannot decode this video");
         return p.status;
     }
-    const auto ready=engine->GetReadyState();
-    if (ready>=MF_MEDIA_ENGINE_READY_HAVE_METADATA) {
-        const double duration=engine->GetDuration(), time=engine->GetCurrentTime();
-        if (std::isfinite(duration) && duration>0) p.status.durationSeconds=duration;
-        if (std::isfinite(time) && time>=0) p.status.positionSeconds=time;
-        DWORD x=0,y=0;
-        if ((FAILED(engine->GetVideoAspectRatio(&x,&y)) || !x || !y)) engine->GetNativeVideoSize(&x,&y);
-        if (x && y) p.aspect=static_cast<double>(x)/y;
+    const auto ready = engine->GetReadyState();
+    if (ready >= MF_MEDIA_ENGINE_READY_HAVE_METADATA) {
+        const double duration = engine->GetDuration(), time = engine->GetCurrentTime();
+        if (std::isfinite(duration) && duration > 0)
+            p.status.durationSeconds = duration;
+        if (std::isfinite(time) && time >= 0)
+            p.status.positionSeconds = time;
+        DWORD x = 0, y = 0;
+        if ((FAILED(engine->GetVideoAspectRatio(&x, &y)) || !x || !y))
+            engine->GetNativeVideoSize(&x, &y);
+        if (x && y)
+            p.aspect = static_cast<double>(x) / y;
     }
-    if (!p.frame && ready>=MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA && engine->HasVideo()) {
-        p.frame=true; resize();
+    if (!p.frame && ready >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA && engine->HasVideo()) {
+        p.frame = true;
+        resize();
     }
-    if (engine->IsEnded()) p.status.state=AudioState::Finished;
+    if (engine->IsEnded())
+        p.status.state = AudioState::Finished;
     else if (p.paused) {
-        if (!engine->IsPaused()) engine->Pause();
-        p.status.state=AudioState::Paused;
-    } else if (p.frame && !engine->IsPaused()) p.status.state=AudioState::Playing;
-    else if (ready>=MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA && !engine->HasVideo())
-        p.error(MF_E_INVALIDMEDIATYPE,L"No playable video track");
+        if (!engine->IsPaused())
+            engine->Pause();
+        p.status.state = AudioState::Paused;
+    } else if (p.frame && !engine->IsPaused())
+        p.status.state = AudioState::Playing;
+    else if (ready >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA && !engine->HasVideo())
+        p.error(MF_E_INVALIDMEDIATYPE, L"No playable video track");
     return p.status;
 }
-double VideoPlayer::aspect() const{return impl_->aspect;}
-bool VideoPlayer::frameReady() const{return impl_->frame;}
+double VideoPlayer::aspect() const {
+    return impl_->aspect;
+}
+bool VideoPlayer::frameReady() const {
+    return impl_->frame;
+}
 } // namespace abser

@@ -40,13 +40,13 @@ Extract the ZIP and launch **Abser.exe**. No installer or administrator access i
 
 In Windows sync folders, a cloud means online only and a tick means locally available. Click the status icon to download a file without selecting or playing it. This requests a local copy from the sync provider without permanently pinning it.
 
-**Auto-sync on select** is off by default. With it off, select an online-only item and press **Space** or Play to download and preview it. With it on, selection starts the download and the file plays when available if still selected. Scrolling only requests already cached images for online-only files. An uncached tile can stay blank until download. The sync provider must expose its status to Windows.
+**Auto-sync on select** is off by default. With it off, select an online-only item and press **Space** or Play to download and preview it. With it on, selection starts the download and the file plays when available if still selected. Moving to another selection cancels an outstanding preview request. Downloads you started with the cloud icon continue independently. Scrolling only requests already cached images for online-only files. An uncached tile can stay blank until download. Abser checks visible files for status changes using just their Windows attributes. The sync provider must expose its status to Windows.
 
 ## Data and performance
 
 Preferences, locations and colour tags are saved in **%LOCALAPPDATA%\Abser**. Abser never writes metadata into media folders. Copy this settings folder separately to move preferences to another computer.
 
-Audio streams directly without waiting for waveform generation. The video player opens independently of thumbnail requests. Thumbnails use the Windows cache, with separate workers for the selection and visible files. Duration is read in the background. A dash indicates unavailable metadata, including MP3 files without seek information.
+Audio streams directly without waiting for waveform generation. The video player opens independently of thumbnail requests. Thumbnails use the Windows cache, with separate workers for the selection and visible files. Abser reads durations in the background when the Details column or sort order needs them. A dash indicates unavailable metadata, including MP3 files without seek information.
 
 ## Build
 

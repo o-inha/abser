@@ -546,62 +546,79 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(unassigned, BM_CLICK, 0, 0);
     waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == kFixtureCount; }, "Unassigned filter did not restore files");
 
-    auto button=[&](int id) {
-        HWND handle=childControl(process.window,id);
-        require(handle!=nullptr,"Expected a toolbar button");
-        SendMessageW(handle,BM_CLICK,0,0);
+    auto button = [&](int id) {
+        HWND handle = childControl(process.window, id);
+        require(handle != nullptr, "Expected a toolbar button");
+        SendMessageW(handle, BM_CLICK, 0, 0);
     };
-    auto getPopup=[&] {
+    auto getPopup = [&] {
         PopupMenu menu{process.info.dwProcessId};
-        waitFor([&] {EnumWindows(findPopupMenu,reinterpret_cast<LPARAM>(&menu));return menu.window!=nullptr;},"Dark popup not found",2500);
-        require(!(GetWindowLongPtrW(menu.window,GWL_STYLE)&(WS_BORDER|WS_DLGFRAME)),"Popup has a native white border");
+        waitFor(
+            [&] {
+                EnumWindows(findPopupMenu, reinterpret_cast<LPARAM>(&menu));
+                return menu.window != nullptr;
+            },
+            "Dark popup not found",
+            2500);
+        require(!(GetWindowLongPtrW(menu.window, GWL_STYLE) & (WS_BORDER | WS_DLGFRAME)),
+                "Popup has a native white border");
         pumpFor(60);
         return menu.window;
     };
-    auto dismiss=[&](HWND menu){
-        key(menu,VK_ESCAPE);
-        waitFor([&]{return !IsWindow(menu);},"Popup did not dismiss");
+    auto dismiss = [&](HWND menu) {
+        key(menu, VK_ESCAPE);
+        waitFor([&] { return !IsWindow(menu); }, "Popup did not dismiss");
     };
-    auto menuClick=[&](HWND menu,int row,int pct=50){
-        RECT r{};GetWindowRect(menu,&r);
-        clickScreen({r.left+(r.right-r.left)*pct/100,r.top+MulDiv(row*28+14,dpi,96)});pumpFor(70);
+    auto menuClick = [&](HWND menu, int row, int pct = 50) {
+        RECT r{};
+        GetWindowRect(menu, &r);
+        clickScreen({r.left + (r.right - r.left) * pct / 100, r.top + MulDiv(row * 28 + 14, dpi, 96)});
+        pumpFor(70);
     };
-    auto count=[&]{return static_cast<int>(SendMessageW(list,LVM_GETITEMCOUNT,0,0));};
-    auto query=[&](int id,int index=0){return SendMessageW(process.window,WM_APP+5,id,index);};
-    HWND filter=childControl(process.window,110);
-    require(filter!=nullptr,"Search box missing");
-    SendMessageW(filter,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"x"));
-    require(count()==kFixtureCount,"One character should not filter");
-    SendMessageW(filter,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"KE63"));
-    require(count()==1,"Immediate case-insensitive search failed");
-    SendMessageW(filter,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L""));
-    require(count()==kFixtureCount,"Clearing search did not reset list");
-    button(106);button(107);
-    HWND locations=getPopup();RECT locationRect{},client{};
-    GetClientRect(locations,&locationRect);GetClientRect(process.window,&client);
-    require(locationRect.right==client.right,"Locations popup should span the app");
-    captureWindow(locations,L"ui-smoke-locations.bmp");
-    menuClick(locations,3,97);
-    require(IsWindow(locations),"Removing a recent location dismissed the popup");
+    auto count = [&] { return static_cast<int>(SendMessageW(list, LVM_GETITEMCOUNT, 0, 0)); };
+    auto query = [&](int id, int index = 0) { return SendMessageW(process.window, WM_APP + 5, id, index); };
+    HWND filter = childControl(process.window, 110);
+    require(filter != nullptr, "Search box missing");
+    SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"x"));
+    require(count() == kFixtureCount, "One character should not filter");
+    SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"KE63"));
+    require(count() == 1, "Immediate case-insensitive search failed");
+    SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L""));
+    require(count() == kFixtureCount, "Clearing search did not reset list");
+    button(106);
+    button(107);
+    HWND locations = getPopup();
+    RECT locationRect{}, client{};
+    GetClientRect(locations, &locationRect);
+    GetClientRect(process.window, &client);
+    require(locationRect.right == client.right, "Locations popup should span the app");
+    captureWindow(locations, L"ui-smoke-locations.bmp");
+    menuClick(locations, 3, 97);
+    require(IsWindow(locations), "Removing a recent location dismissed the popup");
     dismiss(locations);
     button(111);
-    HWND settings=getPopup();captureWindow(settings,L"ui-smoke-settings.bmp");
-    menuClick(settings,1);
-    require(!IsWindowVisible(unassigned)&&SendMessageW(header,HDM_GETITEMCOUNT,0,0)==3,"Settings failed to hide categories");
-    menuClick(settings,1);
-    require(IsWindowVisible(unassigned)&&SendMessageW(header,HDM_GETITEMCOUNT,0,0)==4,"Settings failed to restore categories");
+    HWND settings = getPopup();
+    captureWindow(settings, L"ui-smoke-settings.bmp");
+    menuClick(settings, 1);
+    require(!IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
+            "Settings failed to hide categories");
+    menuClick(settings, 1);
+    require(IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4,
+            "Settings failed to restore categories");
     dismiss(settings);
-    focusControl(process.window,list);key(list,VK_DOWN);
-    waitAudioState(process,3,"Down did not audition after filter changes");
-    SendMessageW(process.window,WM_ACTIVATEAPP,FALSE,0);
-    waitAudioState(process,4,"Switching apps did not pause the audio");
-    RECT firstRect=remoteRect(process,list,LVM_GETITEMRECT,0,{LVIR_BOUNDS,0,0,0});
-    POINT firstCat{MulDiv(16,dpi,96),(firstRect.top+firstRect.bottom)/2};
-    ClientToScreen(list,&firstCat);clickScreen(firstCat);
-    HWND popup=getPopup();
-    captureWindow(popup,L"ui-smoke-menu.bmp");
-    menuClick(popup,1);
-    waitFor([&]{return !IsWindow(popup);},"Category click did not dismiss menu");
+    focusControl(process.window, list);
+    key(list, VK_DOWN);
+    waitAudioState(process, 3, "Down did not audition after filter changes");
+    SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
+    waitAudioState(process, 4, "Switching apps did not pause the audio");
+    RECT firstRect = remoteRect(process, list, LVM_GETITEMRECT, 0, {LVIR_BOUNDS, 0, 0, 0});
+    POINT firstCat{MulDiv(16, dpi, 96), (firstRect.top + firstRect.bottom) / 2};
+    ClientToScreen(list, &firstCat);
+    clickScreen(firstCat);
+    HWND popup = getPopup();
+    captureWindow(popup, L"ui-smoke-menu.bmp");
+    menuClick(popup, 1);
+    waitFor([&] { return !IsWindow(popup); }, "Category click did not dismiss menu");
     SendMessageW(unassigned, BM_CLICK, 0, 0);
     try {
         waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 1; },
@@ -620,35 +637,48 @@ int run(const std::filesystem::path& executable) {
 
     // After choosing red once, a plain click on another swatch must reuse
     // red without changing the file being auditioned.
-    const int prior=static_cast<int>(SendMessageW(list,LVM_GETNEXTITEM,-1,LVNI_SELECTED));
-    RECT otherRow=remoteRect(process,list,LVM_GETITEMRECT,prior==1?2:1,{LVIR_BOUNDS,0,0,0});
-    POINT cat{MulDiv(16,dpi,96),(otherRow.top+otherRow.bottom)/2};ClientToScreen(list,&cat);
-    clickScreen(cat);pumpFor(80);
-    require(SendMessageW(list,LVM_GETNEXTITEM,-1,LVNI_SELECTED)==prior,"Tagging started a different file");
+    const int prior = static_cast<int>(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED));
+    RECT otherRow = remoteRect(process, list, LVM_GETITEMRECT, prior == 1 ? 2 : 1, {LVIR_BOUNDS, 0, 0, 0});
+    POINT cat{MulDiv(16, dpi, 96), (otherRow.top + otherRow.bottom) / 2};
+    ClientToScreen(list, &cat);
+    clickScreen(cat);
+    pumpFor(80);
+    require(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == prior, "Tagging started a different file");
     button(kFilter);
-    require(count()==2,"Left-click did not reuse the most recent category");
+    require(count() == 2, "Left-click did not reuse the most recent category");
     button(kFilter);
-    auto modifierClick=[&](WORD keyCode,HWND control){
-        RECT bounds{};GetWindowRect(control,&bounds);
-        INPUT keyEvent{};keyEvent.type=INPUT_KEYBOARD;keyEvent.ki.wVk=keyCode;
-        SendInput(1,&keyEvent,sizeof(keyEvent));
-        clickScreen({(bounds.left+bounds.right)/2,(bounds.top+bounds.bottom)/2});
-        keyEvent.ki.dwFlags=KEYEVENTF_KEYUP;SendInput(1,&keyEvent,sizeof(keyEvent));pumpFor(90);
+    auto modifierClick = [&](WORD keyCode, HWND control) {
+        RECT bounds{};
+        GetWindowRect(control, &bounds);
+        INPUT keyEvent{};
+        keyEvent.type = INPUT_KEYBOARD;
+        keyEvent.ki.wVk = keyCode;
+        SendInput(1, &keyEvent, sizeof(keyEvent));
+        clickScreen({(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2});
+        keyEvent.ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(1, &keyEvent, sizeof(keyEvent));
+        pumpFor(90);
     };
-    button(kFilter+2);
-    const auto oldMask=query(5);
-    for(WORD modifier : {VK_CONTROL,VK_SHIFT,VK_MENU}){
-        modifierClick(modifier,childControl(process.window,kFilter+1));
-        require(count()==2&&query(5)==2,"Modifier click did not solo the chosen colour");
-        modifierClick(modifier,childControl(process.window,kFilter+1));
-        if(query(5)!=oldMask)std::cerr<<"Modifier "<<modifier<<" mask "<<query(5)<<" expected "<<oldMask<<" count "<<count()<<"\n";
-        require(count()==kFixtureCount&&query(5)==oldMask,"Ending solo did not restore the previous filters");
+    button(kFilter + 2);
+    const auto oldMask = query(5);
+    for (WORD modifier : {VK_CONTROL, VK_SHIFT, VK_MENU}) {
+        modifierClick(modifier, childControl(process.window, kFilter + 1));
+        require(count() == 2 && query(5) == 2, "Modifier click did not solo the chosen colour");
+        modifierClick(modifier, childControl(process.window, kFilter + 1));
+        if (query(5) != oldMask)
+            std::cerr << "Modifier " << modifier << " mask " << query(5) << " expected " << oldMask << " count "
+                      << count() << "\n";
+        require(count() == kFixtureCount && query(5) == oldMask, "Ending solo did not restore the previous filters");
     }
-    button(kFilter+2);
+    button(kFilter + 2);
 
     HWND vertical = nullptr;
-    waitFor([&] { vertical = childControl(process.window, kVerticalRail); return vertical && IsWindowVisible(vertical); },
-            "Custom vertical scrollbar is missing");
+    waitFor(
+        [&] {
+            vertical = childControl(process.window, kVerticalRail);
+            return vertical && IsWindowVisible(vertical);
+        },
+        "Custom vertical scrollbar is missing");
     HWND smooth = childControl(process.window, 0x6A13);
     require(smooth != nullptr, "Smooth-scroll compositor is missing");
     SendMessageW(list, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)), 0);
@@ -656,11 +686,13 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-smooth-scroll.bmp");
     waitFor([&] { return !IsWindowVisible(smooth); }, "Smooth-scroll compositor did not settle", 2000);
     require(SendMessageW(list, LVM_GETTOPINDEX, 0, 0) > 0, "Wheel scroll did not change the file list position");
-    RECT verticalRect{}; GetWindowRect(vertical, &verticalRect);
+    RECT verticalRect{};
+    GetWindowRect(vertical, &verticalRect);
     require(verticalRect.right - verticalRect.left <= MulDiv(10, dpi, 96), "Vertical scrollbar is not slim");
     clickScreen({(verticalRect.left + verticalRect.right) / 2,
                  verticalRect.top + (verticalRect.bottom - verticalRect.top) * 4 / 5});
-    waitFor([&] { return SendMessageW(list, LVM_GETTOPINDEX, 0, 0) > 0; }, "Custom vertical scrollbar did not move the file list");
+    waitFor([&] { return SendMessageW(list, LVM_GETTOPINDEX, 0, 0) > 0; },
+            "Custom vertical scrollbar did not move the file list");
     captureWindow(process.window, L"ui-smoke-vertical-scroll.bmp");
     testFileDrag(process, list, audio / L"take1.wav", DROPEFFECT_COPY, {}, true);
     testFileDrag(process, list, audio / L"take1.wav");
@@ -674,19 +706,30 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(header, WM_LBUTTONUP, 0, MAKELPARAM(x, 8));
     SendMessageW(list, LVM_SETCOLUMNWIDTH, 1, 177);
     require(SendMessageW(list, LVM_GETCOLUMNWIDTH, 1, 0) == 177, "Filename column is not resizable");
-    SendMessageW(header,WM_LBUTTONDOWN,MK_LBUTTON|MK_CONTROL,MAKELPARAM(x,8));
-    SendMessageW(header,WM_LBUTTONUP,MK_CONTROL,MAKELPARAM(x,8));
+    SendMessageW(header, WM_LBUTTONDOWN, MK_LBUTTON | MK_CONTROL, MAKELPARAM(x, 8));
+    SendMessageW(header, WM_LBUTTONUP, MK_CONTROL, MAKELPARAM(x, 8));
     const int desiredWidth = MulDiv(310, dpi, 96);
-    SetWindowPos(process.window, nullptr, windowRect.left, windowRect.top, desiredWidth, windowRect.bottom - windowRect.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    SetWindowPos(process.window,
+                 nullptr,
+                 windowRect.left,
+                 windowRect.top,
+                 desiredWidth,
+                 windowRect.bottom - windowRect.top,
+                 SWP_NOZORDER | SWP_NOACTIVATE);
     GetWindowRect(process.window, &windowRect);
     require(windowRect.right - windowRect.left == desiredWidth, "Window cannot be resized to a narrow portrait width");
     require(process.alive(), "App exited during list interactions");
     RedrawWindow(process.window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
     captureWindow(process.window, L"ui-smoke-narrow.bmp");
     HWND horizontal = nullptr;
-    waitFor([&] { horizontal = childControl(process.window, kHorizontalRail); return horizontal && IsWindowVisible(horizontal); },
-            "Custom horizontal scrollbar is missing at narrow width");
-    RECT horizontalRect{}; GetWindowRect(horizontal, &horizontalRect);
+    waitFor(
+        [&] {
+            horizontal = childControl(process.window, kHorizontalRail);
+            return horizontal && IsWindowVisible(horizontal);
+        },
+        "Custom horizontal scrollbar is missing at narrow width");
+    RECT horizontalRect{};
+    GetWindowRect(horizontal, &horizontalRect);
     require(horizontalRect.bottom - horizontalRect.top <= MulDiv(10, dpi, 96), "Horizontal scrollbar is not slim");
     clickScreen({horizontalRect.left + (horizontalRect.right - horizontalRect.left) * 4 / 5,
                  (horizontalRect.top + horizontalRect.bottom) / 2});
@@ -695,99 +738,140 @@ int run(const std::filesystem::path& executable) {
 
     // The same virtual selection must drive thumbnails and Details, including
     // after the number of columns changes or a search temporarily hides it.
-    SendMessageW(header,WM_RBUTTONUP,0,MAKELPARAM(18,9));
-    HWND cols=getPopup();captureWindow(cols,L"ui-smoke-columns.bmp");
-    menuClick(cols,0);
-    require(!IsWindowVisible(unassigned) && SendMessageW(header,HDM_GETITEMCOUNT,0,0)==3,"Column menu did not hide Cat");
-    menuClick(cols,0);
+    SendMessageW(header, WM_RBUTTONUP, 0, MAKELPARAM(18, 9));
+    HWND cols = getPopup();
+    captureWindow(cols, L"ui-smoke-columns.bmp");
+    menuClick(cols, 0);
+    require(!IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
+            "Column menu did not hide Cat");
+    menuClick(cols, 0);
     dismiss(cols);
-    auto videos=root/L"Video files";
+    auto videos = root / L"Video files";
     std::filesystem::create_directories(videos);
-    for(int i=1;i<=14;++i)makeVideo(videos/(L"Example long video filename with a number "+std::to_wstring(i)+L".mp4"),i==13);
-    openByEnter(process,path,list,videos,0);
+    for (int i = 1; i <= 14; ++i)
+        makeVideo(videos / (L"Example long video filename with a number " + std::to_wstring(i) + L".mp4"), i == 13);
+    openByEnter(process, path, list, videos, 0);
     button(109);
-    HWND grid=childControl(process.window,112),surface=childControl(process.window,113);
-    waitFor([&]{return grid && IsWindowVisible(grid) && count()==14;},"Video grid did not load");
-    require(!IsWindowVisible(list) && query(1)==1,"Narrow thumbnail mode did not default to one per row");
-    focusControl(process.window,grid);key(grid,VK_DOWN);
-    waitFor([&]{return query(3) && audioState(process)==3;},"Selecting a video did not start native preview",6000);
-    waitFor([&]{return surface && IsWindowVisible(surface);},"Preview surface never became visible");
-    pumpFor(400);captureWindow(process.window,L"ui-smoke-video.bmp");
-    key(grid,VK_SPACE);waitAudioState(process,4,"Space failed to pause video");
-    key(grid,VK_SPACE);waitAudioState(process,3,"Space failed to resume video");
-    key(grid,VK_DOWN);
-    waitFor([&]{return SendMessageW(list,LVM_GETNEXTITEM,-1,LVNI_SELECTED)==1 && query(3);},"Video arrow navigation failed");
+    HWND grid = childControl(process.window, 112), surface = childControl(process.window, 113);
+    waitFor([&] { return grid && IsWindowVisible(grid) && count() == 14; }, "Video grid did not load");
+    require(!IsWindowVisible(list) && query(1) == 1, "Narrow thumbnail mode did not default to one per row");
+    focusControl(process.window, grid);
+    key(grid, VK_DOWN);
+    waitFor(
+        [&] { return query(3) && audioState(process) == 3; }, "Selecting a video did not start native preview", 6000);
+    waitFor([&] { return surface && IsWindowVisible(surface); }, "Preview surface never became visible");
+    pumpFor(400);
+    captureWindow(process.window, L"ui-smoke-video.bmp");
+    key(grid, VK_SPACE);
+    waitAudioState(process, 4, "Space failed to pause video");
+    key(grid, VK_SPACE);
+    waitAudioState(process, 3, "Space failed to resume video");
+    key(grid, VK_DOWN);
+    waitFor([&] { return SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == 1 && query(3); },
+            "Video arrow navigation failed");
     RECT contained{};
-    waitFor([&]{GetClientRect(surface,&contained);return contained.bottom>contained.right && contained.right>0;},
+    waitFor(
+        [&] {
+            GetClientRect(surface, &contained);
+            return contained.bottom > contained.right && contained.right > 0;
+        },
         "Portrait video did not fit inside the default preview");
-    SendMessageW(process.window,WM_ACTIVATEAPP,FALSE,0);waitAudioState(process,4,"Switching apps did not pause video");
-    button(111);settings=getPopup();menuClick(settings,5);dismiss(settings);
+    SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
+    waitAudioState(process, 4, "Switching apps did not pause video");
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 5);
+    dismiss(settings);
     RECT expanded{};
-    GetClientRect(surface,&expanded);GetClientRect(process.window,&client);
-    require(expanded.bottom>contained.bottom && expanded.right>=client.right-MulDiv(22,dpi,96)
-        && std::abs(expanded.right*4-expanded.bottom*3)<=4,"Auto-scale should expand a portrait video at its original aspect ratio");
-    captureWindow(process.window,L"ui-smoke-portrait.bmp");
-    button(111);settings=getPopup();menuClick(settings,5);dismiss(settings);
-    SendMessageW(process.window,WM_ENTERSIZEMOVE,0,0);
-    SetWindowPos(process.window,nullptr,20,20,MulDiv(640,dpi,96),MulDiv(740,dpi,96),SWP_NOZORDER);
-    SendMessageW(process.window,WM_EXITSIZEMOVE,0,0);
-    require(query(1)==2 && query(2)<4,"Grid resize lost the visible selection");
-    SendMessageW(grid,WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(-4*WHEEL_DELTA)),0);
+    GetClientRect(surface, &expanded);
+    GetClientRect(process.window, &client);
+    require(expanded.bottom > contained.bottom && expanded.right >= client.right - MulDiv(22, dpi, 96) &&
+                std::abs(expanded.right * 4 - expanded.bottom * 3) <= 4,
+            "Auto-scale should expand a portrait video at its original aspect ratio");
+    captureWindow(process.window, L"ui-smoke-portrait.bmp");
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 5);
+    dismiss(settings);
+    SendMessageW(process.window, WM_ENTERSIZEMOVE, 0, 0);
+    SetWindowPos(process.window, nullptr, 20, 20, MulDiv(640, dpi, 96), MulDiv(740, dpi, 96), SWP_NOZORDER);
+    SendMessageW(process.window, WM_EXITSIZEMOVE, 0, 0);
+    require(query(1) == 2 && query(2) < 4, "Grid resize lost the visible selection");
+    SendMessageW(grid, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-4 * WHEEL_DELTA)), 0);
     pumpFor(240);
-    int center=static_cast<int>(query(2));
-    require(center>3,"Grid scrolling did not move the viewport");
-    SendMessageW(process.window,WM_ENTERSIZEMOVE,0,0);
-    SetWindowPos(process.window,nullptr,20,20,MulDiv(420,dpi,96),MulDiv(720,dpi,96),SWP_NOZORDER);
-    SendMessageW(process.window,WM_EXITSIZEMOVE,0,0);
-    require(std::abs(int(query(2))-center)<=1,"Resizing jumped back to an offscreen selection");
-    captureWindow(process.window,L"ui-smoke-grid.bmp");
-    button(111);settings=getPopup();
-    menuClick(settings,8);menuClick(settings,9);menuClick(settings,11,65);
-    require(query(1)==2,"Fixed thumbnail count was not applied");
-    captureWindow(process.window,L"ui-smoke-wrapped.bmp");
-    menuClick(settings,4,20);
-    require(!IsWindowVisible(grid)&&IsWindowVisible(list)&&SendMessageW(header,HDM_GETITEMCOUNT,0,0)==5,
+    int center = static_cast<int>(query(2));
+    require(center > 3, "Grid scrolling did not move the viewport");
+    SendMessageW(process.window, WM_ENTERSIZEMOVE, 0, 0);
+    SetWindowPos(process.window, nullptr, 20, 20, MulDiv(420, dpi, 96), MulDiv(720, dpi, 96), SWP_NOZORDER);
+    SendMessageW(process.window, WM_EXITSIZEMOVE, 0, 0);
+    require(std::abs(int(query(2)) - center) <= 1, "Resizing jumped back to an offscreen selection");
+    captureWindow(process.window, L"ui-smoke-grid.bmp");
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 8);
+    menuClick(settings, 9);
+    menuClick(settings, 11, 65);
+    require(query(1) == 2, "Fixed thumbnail count was not applied");
+    captureWindow(process.window, L"ui-smoke-wrapped.bmp");
+    menuClick(settings, 4, 20);
+    require(!IsWindowVisible(grid) && IsWindowVisible(list) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 5,
             "Video Details needs five columns in a local folder");
     dismiss(settings);
-    captureWindow(process.window,L"ui-smoke-video-details.bmp");
-    waitFor([&]{return query(4,1)!=0;},"Windows did not supply a thumbnail for local MP4",5000);
-    button(108);waitFor([&]{return IsWindowVisible(list)&&count()==0 && !IsWindowVisible(surface);},"Audio mode did not hide video");
+    captureWindow(process.window, L"ui-smoke-video-details.bmp");
+    waitFor([&] { return query(4, 1) != 0; }, "Windows did not supply a thumbnail for local MP4", 5000);
+    button(108);
+    waitFor([&] { return IsWindowVisible(list) && count() == 0 && !IsWindowVisible(surface); },
+            "Audio mode did not hide video");
     // NTFS can represent an offline placeholder even on a runner with no
     // provider credentials. Test discovery, cache-only browsing and routing
     // status clicks independently from a live provider transfer.
-    auto online=root/L"Offline test";
+    auto online = root / L"Offline test";
     std::filesystem::create_directory(online);
-    auto placeholder=online/L"offline.wav";makeWave(placeholder);
-    require(SetFileAttributesW(placeholder.c_str(),FILE_ATTRIBUTE_OFFLINE)!=FALSE,"Could not mark test file offline");
-    openByEnter(process,path,list,online,1);
-    require(SendMessageW(header,HDM_GETITEMCOUNT,0,0)==5,"Status column did not appear for an offline file");
-    RECT status=remoteRect(process,list,LVM_GETSUBITEMRECT,0,{LVIR_BOUNDS,2,0,0});
-    require(status.right>status.left,"Could not locate Status cell");
-    captureWindow(process.window,L"ui-smoke-cloud.bmp");
-    POINT statusPoint{(status.left+status.right)/2,(status.top+status.bottom)/2};
-    ClientToScreen(list,&statusPoint);
-    clickScreen(statusPoint);pumpFor(120);
-    require(SendMessageW(list,LVM_GETNEXTITEM,-1,LVNI_SELECTED)==-1,"Status click selected the file");
-    SetFileAttributesW(placeholder.c_str(),FILE_ATTRIBUTE_NORMAL);
-    openByEnter(process,path,list,empty,0);
-    require(SendMessageW(header,HDM_GETITEMCOUNT,0,0)==4,"Cloud Status column remained in a local folder");
-    std::cout<<"Saved locations, immediate search, settings, columns, MP4 grid, preview, focus pause and resize anchors passed.\n";
+    auto placeholder = online / L"offline.wav";
+    makeWave(placeholder);
+    require(SetFileAttributesW(placeholder.c_str(), FILE_ATTRIBUTE_OFFLINE) != FALSE,
+            "Could not mark test file offline");
+    openByEnter(process, path, list, online, 1);
+    require(SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 5, "Status column did not appear for an offline file");
+    require(query(6), "Offline status was not recognized");
+    RECT status = remoteRect(process, list, LVM_GETSUBITEMRECT, 0, {LVIR_BOUNDS, 2, 0, 0});
+    require(status.right > status.left, "Could not locate Status cell");
+    captureWindow(process.window, L"ui-smoke-cloud.bmp");
+    POINT statusPoint{(status.left + status.right) / 2, (status.top + status.bottom) / 2};
+    ClientToScreen(list, &statusPoint);
+    clickScreen(statusPoint);
+    pumpFor(120);
+    require(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == -1, "Status click selected the file");
+    focusControl(process.window, list);
+    key(list, VK_DOWN);
+    waitFor([&] { return query(7) != 0; }, "Selecting a placeholder should wait for Play when auto-sync is off");
+    SetFileAttributesW(placeholder.c_str(), FILE_ATTRIBUTE_NORMAL);
+    waitFor([&] { return !query(6); }, "External change to local availability was missed", 4500);
+    captureWindow(process.window, L"ui-smoke-synced.bmp");
+    openByEnter(process, path, list, empty, 0);
+    require(SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4, "Cloud Status column remained in a local folder");
+    std::cout << "Saved locations, immediate search, settings, columns, MP4 grid, preview, focus pause and resize "
+                 "anchors passed.\n";
     PostMessageW(process.window, WM_CLOSE, 0, 0);
     require(WaitForSingleObject(process.info.hProcess, 8000) == WAIT_OBJECT_0, "App did not exit cleanly");
-    DWORD exitCode = 0; GetExitCodeProcess(process.info.hProcess, &exitCode);
+    DWORD exitCode = 0;
+    GetExitCodeProcess(process.info.hProcess, &exitCode);
     require(exitCode == 0, "App returned an error exit code");
     require(std::filesystem::is_regular_file(metadata), "Settings were not written to isolated AppData store");
     const std::string saved = readText(metadata);
     require(saved.find("ABSER 1") == 0, "Saved metadata format is invalid");
-    require(saved.find("S saved ")!=std::string::npos && saved.find("S recent ")!=std::string::npos,"Saved or recent locations not persisted");
+    require(saved.find("S saved ") != std::string::npos && saved.find("S recent ") != std::string::npos,
+            "Saved or recent locations not persisted");
     require(saved.find("S folder ") != std::string::npos, "Last folder was not remembered");
     require(saved.find("S col1 ") != std::string::npos, "Column width was not remembered");
-    require(saved.find("S alignNameRight 1")!=std::string::npos,"Modified heading click did not persist right alignment");
+    require(saved.find("S alignNameRight 1") != std::string::npos,
+            "Modified heading click did not persist right alignment");
     require(saved.find("S ascending 0") != std::string::npos, "Header click did not reverse the filename sort");
     require(saved.find("C 1 ") != std::string::npos, "Red file category was not persisted");
     const auto volumeStart = saved.find("S volume ");
     require(volumeStart != std::string::npos, "Volume setting was not saved");
-    std::istringstream volumeSetting(saved.substr(volumeStart + 9)); float savedVolume = 0;
+    std::istringstream volumeSetting(saved.substr(volumeStart + 9));
+    float savedVolume = 0;
     volumeSetting >> savedVolume;
     require(savedVolume >= 0.71f && savedVolume <= 0.79f, "Clicked volume position was not persisted");
     for (const auto& file : std::filesystem::directory_iterator(audio))

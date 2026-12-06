@@ -6,7 +6,7 @@ namespace abser {
 // A single asynchronous Windows playback engine, separate from the audio
 // audition device. No media libraries are loaded until video is requested.
 class VideoPlayer {
-public:
+  public:
     VideoPlayer();
     ~VideoPlayer();
     void play(HWND surface, const std::wstring& path, float volume);
@@ -18,7 +18,8 @@ public:
     AudioSnapshot snapshot();
     double aspect() const;
     bool frameReady() const;
-private:
+
+  private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

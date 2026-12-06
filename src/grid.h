@@ -6,38 +6,41 @@
 
 namespace abser {
 class Grid {
-public:
-    struct Tile {RECT cell, image, category, status, label;};
+  public:
+    struct Tile {
+        RECT cell, image, category, status, label;
+    };
     enum class Hit { File, Category, Menu, Cloud };
     HWND window{};
     std::function<const FileEntry*(int)> entry;
     std::function<int()> selected;
-    std::function<void(HDC,int,const Tile&)> render;
-    std::function<void(int,Hit,POINT)> click;
-    std::function<void(HDC,RECT)> empty;
-    void create(HWND owner,int id);
-    void layout(RECT area, int dpi, HFONT font, const Settings& settings, int count, bool cloud, bool reset=false);
-    std::pair<int,int> range() const;
+    std::function<void(HDC, int, const Tile&)> render;
+    std::function<void(int, Hit, POINT)> click;
+    std::function<void(HDC, RECT)> empty;
+    void create(HWND owner, int id);
+    void layout(RECT area, int dpi, HFONT font, const Settings& settings, int count, bool cloud, bool reset = false);
+    std::pair<int, int> range() const;
     void ensure(int index);
     Tile tile(int index) const;
-    int columns()const{return across;}
+    int columns() const { return across; }
     void startResize();
     void endResize();
     int centerIndex() const;
-private:
-    int scale(int v)const{return MulDiv(v,dpi,96);}
+
+  private:
+    int scale(int v) const { return MulDiv(v, dpi, 96); }
     int maxOffset() const;
     int rowAt(int y) const;
     int topOf(int row) const;
     int anchor() const;
-    void scroll(int to,bool animate);
+    void scroll(int to, bool animate);
     void paint(HDC dc);
     RECT thumb() const;
-    static LRESULT CALLBACK proc(HWND,UINT,WPARAM,LPARAM);
-    int width=0,height=0,dpi=96,items=0,across=1,rows=0,rowHeight=1,previewHeight=0;
-    int offset=0,goal=0,from=0,drag=-1,resizeAnchor=-1;
-    bool resizing=false,categories=false,cloud=false;
-    ULONGLONG started=0;
+    static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
+    int width = 0, height = 0, dpi = 96, items = 0, across = 1, rows = 0, rowHeight = 1, previewHeight = 0;
+    int offset = 0, goal = 0, from = 0, drag = -1, resizeAnchor = -1;
+    bool resizing = false, categories = false, cloud = false;
+    ULONGLONG started = 0;
     std::vector<int> tops;
 };
 } // namespace abser
