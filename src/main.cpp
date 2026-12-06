@@ -338,6 +338,8 @@ struct App {
         std::wstring selectedPath;
         if (auto f = entry(selected()))
             selectedPath = f->path;
+        else if (thumbnails() && frame)
+            selectedPath = playback.path;
         else if (reset)
             selectedPath = savedSelection;
         suppressSelection = true;
@@ -935,9 +937,12 @@ struct App {
             playback = player.snapshot();
             const bool showFrame = player.frameReady() && playback.state != AudioState::Finished;
             if (showFrame != frame || std::abs(player.aspect() - aspect) > .0001) {
+                const bool resizeDock = store.settings.autoScale && std::abs(player.aspect() - aspect) > .0001;
                 aspect = player.aspect();
                 frame = showFrame;
-                positionVideo();
+                positionVideo(resizeDock);
+                if (thumbnails())
+                    InvalidateRect(grid.window, nullptr, FALSE);
                 changed = true;
             }
             if (playback.durationSeconds > 0 && playback.durationSeconds != before.durationSeconds) {
@@ -1012,8 +1017,8 @@ struct App {
             return false;
         tile = grid.tile(row).image;
         OffsetRect(&tile, view.left, view.top);
-        RECT picture = fitted(tile), onScreen{};
-        return IntersectRect(&onScreen, &picture, &view) && IntersectRect(&clip, &tile, &view);
+        const RECT picture = fitted(tile);
+        return IntersectRect(&clip, &picture, &view) != FALSE;
     }
     void positionVideo(bool heightChanged = false) {
         if (!store.settings.video || !frame) {
@@ -1039,8 +1044,13 @@ struct App {
         }
         if (!frame || !store.settings.video)
             return;
-        if (!inGrid)
-            clip = box = preview;
+        if (!inGrid) {
+            box = preview;
+            clip = fitted(box);
+        }
+        // Leave the letterbox area to the dark grid or transport background.
+        if (heightChanged && inGrid)
+            InvalidateRect(grid.window, nullptr, FALSE);
         if (IsRectEmpty(&clip))
             return;
         const RECT picture = fitted(box);
@@ -1882,7 +1892,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         SetWindowSubclass(a->videoClip, VideoProc, 1, 0);
         SetWindowSubclass(a->surface, VideoProc, 1, 0);
         a->grid.create(hwnd, ID_GRID);
-        a->grid.scrolled = [a] { a->positionVideo(); };
+        a->grid.scrolled = [a] {
+            if (a->frame)
+                a->positionVideo();
+        };
         a->grid.entry = [a](int row) { return a->entry(row); };
         a->grid.selected = [a] { return a->selected(); };
         a->grid.click = [a](int row, Grid::Hit hit, POINT point) { a->clickRow(row, hit, point); };
@@ -2327,6 +2340,16 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return static_cast<LRESULT>(std::lround(a->player.snapshot().positionSeconds * 1000));
         if (wParam == 10)
             return a->store.settings.videoMaxHeight;
+        if (wParam == 11 && lParam >= 0 && lParam < int(kCategoryCount)) {
+            wchar_t text[512]{};
+            TOOLINFOW ti{sizeof(ti)};
+            ti.uFlags = TTF_IDISHWND;
+            ti.hwnd = hwnd;
+            ti.uId = reinterpret_cast<UINT_PTR>(a->filters[lParam]);
+            ti.lpszText = text;
+            SendMessageW(a->tooltip, TTM_GETTEXTW, 512, reinterpret_cast<LPARAM>(&ti));
+            return text[0] && a->categoryLabels[lParam] == text;
+        }
         if (wParam == 5)
             return a->store.settings.categoryMask;
         if (wParam == 6) {

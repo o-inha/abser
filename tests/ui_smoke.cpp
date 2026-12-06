@@ -610,10 +610,14 @@ int run(const std::filesystem::path& executable) {
     };
     rename(L"Favourites");
     require(redCaption() == L"Show Favourites category", "Right-click rename did not change the label");
+    require(query(11, 1), "Hover text did not use the new category name");
     rename(L"Cancelled", true);
     require(redCaption() == L"Show Favourites category", "Escape committed an unwanted rename");
     openByEnter(process, path, list, empty, 0);
     require(redCaption() == L"Show Red category", "Custom label leaked into a different folder");
+    rename(L"Temporary");
+    rename(L"");
+    require(redCaption() == L"Show Red category" && query(11, 1), "Clearing a name did not restore the default label");
     openByEnter(process, path, list, audio, kFixtureCount);
     require(redCaption() == L"Show Favourites category", "Custom label was not restored for this folder");
     button(106);
@@ -809,7 +813,14 @@ int run(const std::filesystem::path& executable) {
                 viewport.bottom == full.bottom,
             "Video did not play inside its thumbnail");
     const auto startTime = query(9);
-    wheel(-4);
+    wheel(-1);
+    RECT clipped{};
+    GetWindowRect(GetParent(surface), &clipped);
+    GetWindowRect(surface, &picture);
+    require(!query(8) && clipped.top == viewport.top && picture.top < clipped.top && picture.bottom > clipped.top,
+            "A partially visible video must move with its tile and clip below the toolbar");
+    captureWindow(process.window, L"ui-smoke-partial.bmp");
+    wheel(-3);
     GetWindowRect(surface, &picture);
     GetWindowRect(grid, &viewport);
     require(query(8) && picture.top >= viewport.bottom && viewport.bottom < full.bottom && IsWindowVisible(surface),
@@ -825,6 +836,11 @@ int run(const std::filesystem::path& executable) {
             "Returning to the thumbnail did not restore the viewport");
     require(query(9) > dockTime + 60 && audioState(process) == 3,
             "Playback restarted or stalled on return to thumbnail");
+    SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"absent"));
+    require(count() == 0 && query(8), "Filtering away the current file did not dock the video");
+    SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L""));
+    require(!query(8) && SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == 0 && query(9) > dockTime,
+            "Restoring the current file did not preserve playback and selection");
     key(grid, VK_SPACE);
     waitAudioState(process, 4, "Space failed to pause video");
     key(grid, VK_SPACE);
@@ -948,7 +964,7 @@ int run(const std::filesystem::path& executable) {
     require(saved.find("ABSER 1") == 0, "Saved metadata format is invalid");
     require(saved.find("S saved ") != std::string::npos && saved.find("S recent ") != std::string::npos,
             "Saved or recent locations not persisted");
-    require(saved.find("S videoMaxHeight 400")!=std::string::npos && saved.find("Favourites")!=std::string::npos,
+    require(saved.find("S videoMaxHeight 400") != std::string::npos && saved.find("Favourites") != std::string::npos,
             "Player height or custom label missing from AppData");
     require(saved.find("S folder ") != std::string::npos, "Last folder was not remembered");
     require(saved.find("S col1 ") != std::string::npos, "Column width was not remembered");

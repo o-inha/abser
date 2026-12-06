@@ -15,7 +15,7 @@ Extract the ZIP and launch **Abser.exe**. No installer or administrator access i
 ## Folders and search
 
 - Use the folder icon or paste a path and press **Enter**. Long paths show the end when the field is idle.
-- The star saves the current folder. A green tick confirms it, then the trash icon removes it from saved locations.
+- The star to the right of the path saves the current folder. A green tick confirms it, then the trash icon removes it from saved locations.
 - The stacked folders open saved locations and the last ten distinct folders. Hover a row and click its trash icon to remove only that entry. This never deletes a folder from disk.
 - The music and video camera buttons switch modes in the same directory. Search filters filenames in the current folder from the second character, ignoring case. It does not scan subdirectories.
 - **Ctrl+L** focuses the path, **Ctrl+O** opens the folder chooser, **Ctrl+F** focuses search and **F5** refreshes. You can also drop a folder or file onto the window.
@@ -24,7 +24,8 @@ Extract the ZIP and launch **Abser.exe**. No installer or administrator access i
 
 - Click a file or use **Up/Down** to start playback. In a grid, **Left/Right** step through individual files and **Up/Down** move by row. The previous selection stays faintly highlighted.
 - **Space** pauses, resumes or replays a finished file. **Escape** stops while browsing, or clears the active search field.
-- The waveform is generated after audio starts. Video replaces it with a 16∶9 preview. Enable **Auto-scale preview** in the gear menu to match the selected video's aspect ratio. Very tall previews are constrained to keep the browser and transport accessible.
+- The waveform is generated after audio starts. In **Thumbnails**, video plays in place. Scroll the picture out of view and the same player moves above the controls. Scroll back to return it to the grid. A paused video keeps its frame and position. Stopping or finishing a video releases the space.
+- **Details** uses the bottom player while a video is active. The bottom player uses a 16∶9 area by default. Enable **Auto-scale preview** to match the video's aspect ratio. In settings, drag **Video player max height** or type a value and press **Enter**. The default is 320 px, adjustable from 96 to 1080 px at 100% display scaling. The picture stays proportional and leaves room for browsing.
 - Click or drag on the volume bar. Audio and video share the volume setting.
 - Drag a file to Explorer or another app. Windows negotiates copy, move or link with the destination. Moving far enough to start a drag pauses the preview, even if the drop is cancelled. Switching apps also pauses playback by default. Turn that off in the gear menu.
 
@@ -32,9 +33,10 @@ Extract the ZIP and launch **Abser.exe**. No installer or administrator access i
 
 - Click a category square to apply the last used colour. The first click opens a picker with ten colours and an unassigned option. Right-click or press **C** to choose another colour.
 - Click the colour filters to toggle them. Hold **Alt**, **Ctrl** or **Shift** and click a colour to isolate it. Repeat to restore the previous combination.
+- Right-click a filter in the colour bar to name it for the current folder. Press **Enter** or click the tick to save, **Escape** to cancel, or clear the field and save to restore the colour name. Hover over a filter to see its name. Audio and video share names within the same folder.
 - Right-click a Details heading to show or hide columns. Filename stays visible. Hiding Cat also hides the filter row and temporarily bypasses category filters. Your tags and previous filters are preserved.
 - Click a heading to sort, click again to reverse, or drag its edge to resize. **Alt**, **Ctrl** or **Shift** plus a click on Filename or Date modified switches which end of the text stays visible.
-- In the gear menu, choose **Details** for compact video rows with a small Preview column, or **Thumbnails** for a responsive grid. Toggle filenames, dates and middle truncation independently. The grid can use one, two, three or automatically sized columns. Very wide windows add columns to keep thumbnails manageable.
+- In the gear menu, choose **Details** for compact video rows with a small Preview column, or **Thumbnails** for a responsive grid. Toggle filenames, dates and middle truncation independently. Choose **Auto**, **2** or **3** thumbnails per row. Auto starts at one column in a narrow window. Very wide windows add columns to keep thumbnails manageable.
 
 ## Cloud folders
 
