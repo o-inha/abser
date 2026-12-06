@@ -6,7 +6,7 @@
 
 namespace abser {
 struct Option {
-    enum Kind { Toggle, Title, Choice, Color, Location, Hint, Height, Rename };
+    enum Kind { Toggle, Title, Choice, Color, Location, Hint, Height, Rename, Command };
     Kind kind;
     std::wstring label;
     int id = 0;

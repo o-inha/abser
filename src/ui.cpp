@@ -3,6 +3,12 @@
 #include <gdiplus.h>
 #include <initializer_list>
 namespace abser::ui {
+void badge(HDC dc, RECT box) {
+    Gdiplus::Graphics g(dc);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::SolidBrush brush(Gdiplus::Color(235, 19, 22, 25));
+    g.FillEllipse(&brush, int(box.left), int(box.top), int(box.right - box.left), int(box.bottom - box.top));
+}
 void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
     using namespace Gdiplus;
     Graphics g(dc);
@@ -75,9 +81,43 @@ void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
         g.DrawBezier(&pen, 18, 10, 24, 10, 24, 18, 18, 18);
         stroke({{6, 18}, {18, 18}});
         break;
-    case Icon::Synced:
-        g.DrawEllipse(&pen, 3, 3, 18, 18);
-        stroke({{8, 12}, {11, 15}, {16, 9}});
+    case Icon::Synced: {
+        SolidBrush brush(tint);
+        g.FillEllipse(&brush, 1, 1, 22, 22);
+        pen.SetColor(Color(255, 18, 40, 26));
+        pen.SetWidth(2.6f);
+        stroke({{6, 12}, {10, 16}, {18, 8}});
+        break;
+    }
+    case Icon::Calendar:
+        g.DrawRectangle(&pen, 3, 5, 18, 16);
+        stroke({{3, 10}, {21, 10}});
+        stroke({{8, 3}, {8, 7}});
+        stroke({{16, 3}, {16, 7}});
+        stroke({{8, 15}, {10, 15}});
+        break;
+    case Icon::Speaker:
+    case Icon::Muted:
+        stroke({{2, 9}, {6, 9}, {11, 5}, {11, 19}, {6, 15}, {2, 15}, {2, 9}});
+        if (kind == Icon::Muted) {
+            stroke({{15, 9}, {21, 15}});
+            stroke({{15, 15}, {21, 9}});
+        } else {
+            g.DrawArc(&pen, 8, 7, 9, 10, -49.f, 98.f);
+            g.DrawArc(&pen, 4, 3, 18, 18, -48.f, 96.f);
+        }
+        break;
+    case Icon::Expand:
+        stroke({{4, 10}, {4, 4}, {10, 4}});
+        stroke({{14, 4}, {20, 4}, {20, 10}});
+        stroke({{20, 14}, {20, 20}, {14, 20}});
+        stroke({{10, 20}, {4, 20}, {4, 14}});
+        break;
+    case Icon::Shrink:
+        stroke({{4, 10}, {10, 10}, {10, 4}});
+        stroke({{14, 4}, {14, 10}, {20, 10}});
+        stroke({{20, 14}, {14, 14}, {14, 20}});
+        stroke({{10, 20}, {10, 14}, {4, 14}});
         break;
     case Icon::Spinner:
         g.DrawArc(&pen, 3, 3, 18, 18, static_cast<REAL>((GetTickCount64() % 900) * .4), 260.f);

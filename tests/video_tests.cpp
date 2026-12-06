@@ -46,6 +46,11 @@ void run(HWND surface, const std::filesystem::path& path) {
     auto second = player.snapshot();
     if (second.state != AudioState::Paused || std::abs(second.positionSeconds - first.positionSeconds) > .1)
         throw std::runtime_error("Paused video advanced");
+    player.seek(2.5);
+    pump(320);
+    second = player.snapshot();
+    if (second.state != AudioState::Paused || std::abs(second.positionSeconds - 2.5) > .15)
+        throw std::runtime_error("Paused seek did not keep the requested position");
     player.togglePause();
     player.setVolume(.2f);
     pump(250);

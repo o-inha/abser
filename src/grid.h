@@ -28,11 +28,15 @@ class Grid {
     void startResize();
     void endResize();
     int centerIndex() const;
+    int verticalTarget(int index, int direction) const;
 
   private:
     int scale(int v) const { return MulDiv(v, dpi, 96); }
     int maxOffset() const;
     int rowAt(int y) const;
+    int folders = 0, folderRows = 0;
+    int firstIn(int row) const { return row < folderRows ? row * 2 : folders + (row - folderRows) * across; }
+    int rowFor(int i) const { return i < folders ? i / 2 : folderRows + (i - folders) / across; }
     int topOf(int row) const;
     int anchor() const;
     void scroll(int to, bool animate, bool notify = true);

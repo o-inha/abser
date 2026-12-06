@@ -15,6 +15,7 @@ class VideoPlayer {
     void togglePause();
     void setVolume(float value);
     void resize();
+    void seek(double seconds);
     AudioSnapshot snapshot();
     double aspect() const;
     bool frameReady() const;

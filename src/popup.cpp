@@ -261,6 +261,17 @@ void Popup::paint(HDC dc) {
         SelectObject(dc, font);
         auto ink = item.disabled ? MUTED : TEXT;
         switch (item.kind) {
+        case Option::Command:
+            icon(dc,
+                 {p, top, p + scale(16), top + h},
+                 item.id == 2   ? Icon::Folder
+                 : item.id == 3 ? Icon::Star
+                                : Icon::Trash,
+                 ink,
+                 scale(16));
+            label.left += scale(23);
+            textDraw(dc, item.label, label, ink);
+            break;
         case Option::Title:
         case Option::Hint:
             SelectObject(dc, captionFont);

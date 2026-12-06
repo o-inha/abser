@@ -1,0 +1,218 @@
+#include "player_view.h"
+#include "ui.h"
+#include <commctrl.h>
+#include <windowsx.h>
+
+namespace abser {
+using namespace ui;
+void PlayerView::create(HWND main, VideoPlayer& engine) {
+    owner = main;
+    player = &engine;
+    auto make = [this](HWND parent, int id, DWORD style, DWORD extra = 0) {
+        HWND w = CreateWindowExW(extra,
+                                 L"STATIC",
+                                 L"",
+                                 style,
+                                 0,
+                                 0,
+                                 1,
+                                 1,
+                                 parent,
+                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                 nullptr,
+                                 nullptr);
+        SetWindowSubclass(w, proc, 1, reinterpret_cast<DWORD_PTR>(this));
+        return w;
+    };
+    overflow = make(owner, 0, WS_POPUP | WS_CLIPCHILDREN | SS_BLACKRECT, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE);
+    clipWindow = make(owner, 0, WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | SS_BLACKRECT | SS_NOTIFY);
+    surface = make(clipWindow, 113, WS_CHILD | WS_CLIPSIBLINGS | SS_BLACKRECT | SS_NOTIFY);
+    bar = make(clipWindow, 116, WS_CHILD | WS_CLIPSIBLINGS | SS_NOTIFY);
+    zoom = make(clipWindow, 117, WS_CHILD | WS_CLIPSIBLINGS | SS_NOTIFY);
+    status = make(clipWindow, 118, WS_CHILD | WS_CLIPSIBLINGS | SS_NOTIFY);
+}
+void PlayerView::collapse() {
+    if (!expanded)
+        return;
+    expanded = false;
+    SetParent(clipWindow, owner);
+    ShowWindow(overflow, SW_HIDE);
+}
+void PlayerView::hide() {
+    if (GetCapture() == bar)
+        ReleaseCapture();
+    collapse();
+    ShowWindow(clipWindow, SW_HIDE);
+    duration = 0;
+    fraction = 0;
+}
+void PlayerView::toggle() {
+    if (expanded)
+        collapse();
+    else if (overflow) {
+        expanded = true;
+        SetParent(clipWindow, overflow);
+    }
+    relayout();
+    SetFocus(browser());
+}
+RECT PlayerView::enlargedBounds(RECT picture, int maxHeight) const {
+    MapWindowPoints(owner, nullptr, reinterpret_cast<POINT*>(&picture), 2);
+    MONITORINFO info{sizeof(info)};
+    GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &info);
+    const RECT work = info.rcWork;
+    const double aspect = player->aspect();
+    const int h =
+        std::max(1, std::min({maxHeight, int(work.bottom - work.top), int((work.right - work.left) / aspect)}));
+    const int w = std::max(1, int(std::lround(h * aspect)));
+    const bool right = work.right - picture.right >= picture.left - work.left;
+    LONG x = std::clamp(right ? picture.left : picture.right - w, work.left, work.right - w);
+    LONG y =
+        std::clamp(sticky ? picture.bottom - h : (picture.top + picture.bottom - h) / 2, work.top, work.bottom - h);
+    return {x, y, x + w, y + h};
+}
+void PlayerView::place(RECT box, RECT clip, RECT picture, bool docked, bool synced, int maxHeight, UINT newDpi) {
+    dpi = newDpi;
+    sticky = docked;
+    if (expanded) {
+        const RECT r = enlargedBounds(picture, maxHeight);
+        box = clip = picture = {0, 0, r.right - r.left, r.bottom - r.top};
+        SetWindowPos(overflow, HWND_TOP, r.left, r.top, clip.right, clip.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+    const int w = picture.right - picture.left, h = picture.bottom - picture.top;
+    RECT old{};
+    GetClientRect(surface, &old);
+    SetWindowPos(clipWindow,
+                 HWND_TOP,
+                 clip.left,
+                 clip.top,
+                 clip.right - clip.left,
+                 clip.bottom - clip.top,
+                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    SetWindowPos(
+        surface, HWND_BOTTOM, picture.left - clip.left, picture.top - clip.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (old.right != w || old.bottom != h)
+        player->resize();
+    const int height = scale(5), size = scale(23), pad = scale(4);
+    auto placeControl = [](HWND control, int x, int y, int width, int height, bool show) {
+        SetWindowPos(control, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    };
+    placeControl(bar, picture.left - clip.left, picture.bottom - clip.top - height, w, height, true);
+    placeControl(zoom,
+                 box.right - clip.left - size - pad,
+                 box.bottom - clip.top - size - height - pad,
+                 size,
+                 size,
+                 hover && !sticky);
+    placeControl(status, box.right - clip.left - size - pad, box.top - clip.top + pad, size, size, synced && !sticky);
+    if (oldDpi != newDpi) {
+        oldDpi = newDpi;
+        for (HWND item : {zoom, status})
+            SetWindowRgn(item, CreateEllipticRgn(0, 0, size, size), TRUE);
+    }
+    updateHover();
+    InvalidateRect(zoom, nullptr, FALSE);
+    InvalidateRect(bar, nullptr, FALSE);
+}
+void PlayerView::updateHover() {
+    POINT pt{};
+    RECT box{};
+    GetCursorPos(&pt);
+    GetWindowRect(clipWindow, &box);
+    bool inside = !sticky && PtInRect(&box, pt);
+    if (inside != hover) {
+        hover = inside;
+        ShowWindow(zoom, hover ? SW_SHOWNA : SW_HIDE);
+    }
+}
+void PlayerView::tick(const AudioSnapshot& playback) {
+    if (!IsWindowVisible(clipWindow))
+        return;
+    updateHover();
+    duration = playback.durationSeconds;
+    if (!dragging && duration > 0) {
+        double next = std::clamp(playback.positionSeconds / duration, 0., 1.);
+        if (fraction != next) {
+            fraction = next;
+            InvalidateRect(bar, nullptr, FALSE);
+        }
+    }
+}
+void PlayerView::scrub(int x, bool precise) {
+    RECT client{};
+    GetClientRect(bar, &client);
+    fraction = std::clamp(double(x) / std::max(1L, client.right - 1), 0., 1.);
+    InvalidateRect(bar, nullptr, FALSE);
+    // Repaint the bar on every pointer event. Bound expensive decoder
+    // work during a drag and always send the exact release position.
+    const auto now = GetTickCount64();
+    if (duration > 0 && (precise || now - lastSeek >= 45)) {
+        player->seek(duration * fraction);
+        lastSeek = now;
+    }
+}
+LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
+    auto& a = *reinterpret_cast<PlayerView*>(data);
+    const bool body = window == a.surface || window == a.clipWindow;
+    if (msg == WM_MOUSEACTIVATE)
+        return MA_NOACTIVATE;
+    if (msg == WM_MOUSEWHEEL && a.browser)
+        return SendMessageW(a.browser(), msg, w, l);
+    if (msg == WM_NCHITTEST && body && !a.sticky && !a.expanded)
+        return HTTRANSPARENT;
+    if (window == a.bar) {
+        switch (msg) {
+        case WM_LBUTTONDOWN:
+            SetCapture(window);
+            a.dragging = true;
+            a.scrub(GET_X_LPARAM(l), true);
+            return 0;
+        case WM_MOUSEMOVE:
+            if (a.dragging)
+                a.scrub(GET_X_LPARAM(l), false);
+            return 0;
+        case WM_LBUTTONUP:
+            if (a.dragging) {
+                a.scrub(GET_X_LPARAM(l), true);
+                ReleaseCapture();
+            }
+            return 0;
+        case WM_CAPTURECHANGED:
+            a.dragging = false;
+            return 0;
+        }
+    }
+    bool clickable = window == a.zoom || (body && (a.sticky || a.expanded));
+    if (msg == WM_SETCURSOR && (clickable || window == a.bar)) {
+        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+        return TRUE;
+    }
+    if (clickable && msg == WM_LBUTTONDOWN)
+        return 0;
+    if (clickable && msg == WM_LBUTTONUP) {
+        a.toggle();
+        return 0;
+    }
+    if (window != a.surface && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {
+        PAINTSTRUCT ps{};
+        HDC dc = msg == WM_PAINT ? BeginPaint(window, &ps) : reinterpret_cast<HDC>(w);
+        RECT r{};
+        GetClientRect(window, &r);
+        if (window == a.bar) {
+            int pos = int(std::lround(r.right * a.fraction));
+            fill(dc, {0, 0, pos, r.bottom}, ACCENT);
+            fill(dc, {pos, 0, r.right, r.bottom}, RGB(70, 78, 85));
+        } else {
+            fill(dc, r, RGB(17, 19, 21));
+            if (window == a.zoom)
+                icon(dc, r, a.expanded ? Icon::Shrink : Icon::Expand, TEXT, a.scale(16));
+            if (window == a.status)
+                icon(dc, r, Icon::Synced, GREEN, a.scale(16));
+        }
+        if (msg == WM_PAINT)
+            EndPaint(window, &ps);
+        return 0;
+    }
+    return DefSubclassProc(window, msg, w, l);
+}
+} // namespace abser

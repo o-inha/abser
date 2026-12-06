@@ -23,7 +23,26 @@ inline constexpr const wchar_t* COLOR_NAMES[11] = {
     L"Unassigned", L"Red", L"Orange", L"Yellow", L"Lime", L"Green", L"Cyan", L"Blue", L"Violet", L"Pink", L"Sand"};
 inline constexpr COLORREF PREVIOUS = RGB(38, 46, 46), SURFACE = RGB(36, 40, 44), HOVER = RGB(48, 54, 59),
                           GREEN = RGB(111, 218, 155);
-enum class Icon { Folder, Star, Locations, Trash, Done, Music, Video, Gear, Search, Cloud, Synced, Spinner };
+enum class Icon {
+    Folder,
+    Star,
+    Locations,
+    Trash,
+    Done,
+    Music,
+    Video,
+    Gear,
+    Search,
+    Cloud,
+    Synced,
+    Spinner,
+    Calendar,
+    Speaker,
+    Muted,
+    Expand,
+    Shrink
+};
+void badge(HDC dc, RECT box);
 void icon(HDC dc, RECT rect, Icon kind, COLORREF color, int size);
 void bitmapFit(HDC dc, RECT target, HBITMAP bitmap);
 inline int measure(HDC dc, const std::wstring& value) {

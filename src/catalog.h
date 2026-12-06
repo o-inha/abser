@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -16,7 +17,7 @@ constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 1u;
 constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
 using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
-enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5 };
+enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5, Subdir = 6 };
 
 enum class Availability { Local, Synced, OnlineOnly };
 
@@ -25,8 +26,11 @@ struct FileEntry {
     std::wstring name;
     int category = 0;
     double duration = -1.0; // Unknown until the background metadata worker reads it.
-    int64_t modified = 0;  // Unix seconds, for local display.
+    int64_t modified = 0;   // Unix seconds, for local display.
     Availability availability = Availability::Local;
+    bool directory = false;
+    std::wstring subdir;
+    int64_t created = 0;
     std::wstring searchName; // folded once, never rebuilt on each keystroke
 };
 
@@ -36,8 +40,20 @@ struct Settings {
     int windowY = 100;
     int windowWidth = 380;
     int windowHeight = 760;
-    std::array<int, 6> columnWidths{{34, 135, 56, 114, 56, 46}};
-    unsigned columns = 63; // Stable SortColumn IDs, independent of visible order.
+    std::array<int, 7> columnWidths{{34, 135, 56, 114, 56, 46, 115}};
+    unsigned columns = 127; // Stable SortColumn IDs, independent of visible order.
+    bool showFolders = false, scanFolders = false, separatePaths = true, muted = false;
+    std::wstring audioFolder, videoFolder;
+    void remember(const std::wstring& path) {
+        lastFolder = path;
+        (video ? videoFolder : audioFolder) = path;
+        if (!separatePaths)
+            audioFolder = videoFolder = path;
+    }
+    std::wstring pathFor(bool mode) const {
+        const auto& own = mode ? videoFolder : audioFolder;
+        return separatePaths && !own.empty() ? own : lastFolder;
+    }
     bool alignNameRight = false, alignDateRight = false;
     bool pauseOnBlur = true, video = false, grid = true, autoSync = false, autoScale = false;
     bool showName = true, showDate = false, truncate = true;
@@ -55,7 +71,7 @@ struct Settings {
 };
 
 class MetadataStore {
-public:
+  public:
     // Defaults to %LOCALAPPDATA%\Abser\metadata.txt on Windows.
     MetadataStore();
     explicit MetadataStore(std::filesystem::path file);
@@ -69,7 +85,7 @@ public:
     const std::filesystem::path& dataFile() const { return file_; }
     Settings settings;
 
-private:
+  private:
     std::filesystem::path file_;
     std::unordered_map<std::wstring, int> categories_;
     std::map<std::wstring, CategoryLabels> labels_;
@@ -86,7 +102,8 @@ std::wstring normalizeDirectoryInput(const std::wstring& input);
 std::wstring foldName(const std::wstring& value);
 bool isVideoFile(const std::wstring& filename);
 bool isAudioFile(const std::wstring& filename);
-ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadata, bool video = false);
+ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadata, bool video = false,
+                         const std::function<bool()>& cancelled = {});
 // Natural filename order, including numeric segments (take2 before take10).
 int naturalCompare(const std::wstring& left, const std::wstring& right);
 void sortFiles(std::vector<FileEntry>& files, SortColumn column, bool ascending);

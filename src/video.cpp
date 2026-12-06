@@ -6,6 +6,7 @@
 #include <shlwapi.h>
 #include <wrl/client.h>
 #include <cmath>
+#include <algorithm>
 #include <atomic>
 #include <vector>
 
@@ -181,6 +182,12 @@ void VideoPlayer::togglePause() {
 void VideoPlayer::setVolume(float value) {
     if (impl_->engine)
         impl_->engine->SetVolume(value);
+}
+void VideoPlayer::seek(double seconds) {
+    auto& p = *impl_;
+    if (!p.engine || !p.frame || p.status.durationSeconds <= 0 || !std::isfinite(seconds))
+        return;
+    p.engine->SetCurrentTime(std::clamp(seconds, 0., std::max(0., p.status.durationSeconds - .001)));
 }
 void VideoPlayer::resize() {
     auto& p = *impl_;

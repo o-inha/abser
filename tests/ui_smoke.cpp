@@ -509,12 +509,14 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-default.bmp");
     RECT pathRect{}, playRect{}, volumeRect{};
     GetWindowRect(path, &pathRect);
-    RECT openRect{}, saveRect{}, locationsRect{};
-    GetWindowRect(childControl(process.window, 102), &openRect);
-    GetWindowRect(childControl(process.window, 106), &saveRect);
+    RECT modes{}, gear{}, locationsRect{}, searchRect{}, calendarRect{};
+    GetWindowRect(childControl(process.window, 109), &modes);
+    GetWindowRect(childControl(process.window, 111), &gear);
     GetWindowRect(childControl(process.window, 107), &locationsRect);
-    require(openRect.right <= pathRect.left && pathRect.right <= saveRect.left && saveRect.right <= locationsRect.left,
-            "Toolbar order must be folder, path, save, locations");
+    GetWindowRect(childControl(process.window, 110), &searchRect);
+    GetWindowRect(childControl(process.window, 102), &calendarRect);
+    require(modes.right <= pathRect.left && pathRect.right <= locationsRect.left && locationsRect.right <= gear.left &&
+            searchRect.top >= pathRect.bottom && searchRect.right <= calendarRect.left, "Unexpected toolbar order");
     require(pathRect.bottom - pathRect.top <= MulDiv(24, dpi, 96), "Address field is not compact");
     require((GetWindowLongPtrW(path, GWL_EXSTYLE) & WS_EX_CLIENTEDGE) == 0 &&
                 (GetWindowLongPtrW(path, GWL_STYLE) & WS_BORDER) == 0,
@@ -621,6 +623,11 @@ int run(const std::filesystem::path& executable) {
     openByEnter(process, path, list, audio, kFixtureCount);
     require(redCaption() == L"Show Favourites category", "Custom label was not restored for this folder");
     button(106);
+    require(query(12), "Mute failed");
+    button(106);
+    require(!query(12), "Unmute failed");
+    button(107);
+    menuClick(getPopup(), 1);
     button(107);
     HWND locations = getPopup();
     RECT locationRect{}, client{};
@@ -628,7 +635,7 @@ int run(const std::filesystem::path& executable) {
     GetClientRect(process.window, &client);
     require(locationRect.right == client.right, "Locations popup should span the app");
     captureWindow(locations, L"ui-smoke-locations.bmp");
-    menuClick(locations, 3, 97);
+    menuClick(locations, 6, 97);
     require(IsWindow(locations), "Removing a recent location dismissed the popup");
     dismiss(locations);
     button(111);
@@ -790,6 +797,11 @@ int run(const std::filesystem::path& executable) {
     HWND grid = childControl(process.window, 112), surface = childControl(process.window, 113);
     waitFor([&] { return grid && IsWindowVisible(grid) && count() == 14; }, "Video grid did not load");
     require(!IsWindowVisible(list) && query(1) == 1, "Narrow thumbnail mode did not default to one per row");
+    require(IsWindowVisible(childControl(process.window, 114)) && IsWindowVisible(childControl(process.window, 115)),
+            "Thumbnail sort controls missing");
+    button(115);
+    button(114);
+    button(114);
     RECT full{}, transport{}, picture{}, viewport{};
     GetWindowRect(grid, &full);
     GetWindowRect(play, &transport);
@@ -812,6 +824,24 @@ int run(const std::filesystem::path& executable) {
     require(!query(8) && picture.top >= viewport.top && picture.bottom < viewport.bottom &&
                 viewport.bottom == full.bottom,
             "Video did not play inside its thumbnail");
+    HWND bar=childControl(process.window,116), zoom=childControl(process.window,117);
+    require(bar && IsWindowVisible(bar), "Missing inline seek bar");
+    SetCursorPos(picture.right-18, picture.bottom-22);
+    waitFor([&]{return IsWindowVisible(zoom);},"Inline enlarge button missing on hover");
+    RECT original{}, large{}, after{};
+    GetWindowRect(process.window,&original);
+    SendMessageW(zoom,WM_LBUTTONUP,0,0);
+    GetWindowRect(surface,&large);
+    GetWindowRect(process.window,&after);
+    require(query(13) && EqualRect(&original,&after) && large.right-large.left>picture.right-picture.left &&
+            (large.right>original.right || large.left<original.left), "Enlarged video must overflow without resizing Abser");
+    SendMessageW(surface,WM_LBUTTONUP,0,0);
+    require(!query(13) && IsWindowVisible(surface), "Inline collapse failed");
+    RECT track{}; GetClientRect(bar,&track);
+    SendMessageW(bar,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(track.right/2,1));
+    SendMessageW(bar,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(track.right/3,1));
+    SendMessageW(bar,WM_LBUTTONUP,0,MAKELPARAM(track.right/5,1));
+    waitFor([&]{return query(9)>1050 && query(9)<2000;},"Scrub did not seek to the release position");
     const auto startTime = query(9);
     wheel(-1);
     RECT clipped{};
@@ -825,6 +855,11 @@ int run(const std::filesystem::path& executable) {
     GetWindowRect(grid, &viewport);
     require(query(8) && picture.top >= viewport.bottom && viewport.bottom < full.bottom && IsWindowVisible(surface),
             "Video did not dock when scrolled out of view");
+    require(IsWindowVisible(bar),"Docked seek bar missing");
+    SendMessageW(surface,WM_LBUTTONUP,0,0);
+    require(query(13),"Docked video did not enlarge");
+    SendMessageW(surface,WM_LBUTTONUP,0,0);
+    require(!query(13),"Docked video did not collapse");
     const auto dockTime = query(9);
     require(dockTime > startTime + 60 && audioState(process) == 3, "Playback restarted or stalled on docking");
     captureWindow(process.window, L"ui-smoke-docked.bmp");
@@ -858,13 +893,19 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
     waitAudioState(process, 4, "Switching apps did not pause video");
     wheel(-6);
-    require(query(8) && audioState(process) == 4, "Paused frame did not follow scrolling");
+    require(!query(8) && audioState(process) == 4 && !IsWindowVisible(surface), "Paused video kept an empty dock");
+    key(grid,VK_SPACE);
+    waitFor([&]{return query(8) && audioState(process)==3 && IsWindowVisible(surface);},"Resume did not restore the dock");
+    key(grid,VK_SPACE);
+    waitFor([&]{return !query(8) && !IsWindowVisible(surface);},"Pausing the dock should reclaim the space");
+    key(grid,VK_SPACE);
+    waitFor([&]{return query(8) && audioState(process)==3;},"Missing dock on resume");
     button(111);
     settings = getPopup();
-    menuClick(settings, 5);
+    menuClick(settings, 8);
     HWND heightField = GetDlgItem(settings, 301);
     require(heightField && IsWindowVisible(heightField) && query(10) == 320, "Missing maximum-height field or default");
-    menuClick(settings, 7, 13);
+    menuClick(settings, 10, 13);
     require(query(10) < 260, "Height slider did not jump to the clicked position");
     auto setHeight = [&](const wchar_t* value, int expected) {
         focusControl(settings, heightField);
@@ -886,7 +927,7 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-portrait.bmp");
     button(111);
     settings = getPopup();
-    menuClick(settings, 5);
+    menuClick(settings, 8);
     dismiss(settings);
     wheel(8);
     require(!query(8), "Visible portrait video stayed docked");
@@ -905,14 +946,14 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-grid.bmp");
     button(111);
     settings = getPopup();
-    menuClick(settings, 10);
-    menuClick(settings, 11);
-    menuClick(settings, 13, 85);
+    menuClick(settings, 13);
+    menuClick(settings, 14);
+    menuClick(settings, 16, 85);
     require(query(1) == 3, "Three thumbnails per row setting failed");
-    menuClick(settings, 13, 50);
+    menuClick(settings, 16, 50);
     require(query(1) == 2, "Fixed thumbnail count was not applied");
     captureWindow(process.window, L"ui-smoke-wrapped.bmp");
-    menuClick(settings, 4, 20);
+    menuClick(settings, 7, 20);
     require(!IsWindowVisible(grid) && IsWindowVisible(list) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 5,
             "Video Details needs five columns in a local folder");
     dismiss(settings);
@@ -924,6 +965,11 @@ int run(const std::filesystem::path& executable) {
     button(108);
     waitFor([&] { return IsWindowVisible(list) && count() == 0 && !IsWindowVisible(surface); },
             "Audio mode did not hide video");
+    openByEnter(process,path,list,audio,kFixtureCount);
+    button(109);
+    waitFor([&]{return count()==14;},"Video path was not remembered");
+    button(108);
+    waitFor([&]{return count()==kFixtureCount;},"Audio path was not remembered");
     // NTFS can represent an offline placeholder even on a runner with no
     // provider credentials. Test discovery, cache-only browsing and routing
     // status clicks independently from a live provider transfer.
@@ -952,6 +998,39 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-synced.bmp");
     openByEnter(process, path, list, empty, 0);
     require(SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4, "Cloud Status column remained in a local folder");
+    auto nested = root/L"Nested";
+    std::filesystem::create_directories(nested/L"Child"/L"Grandchild");
+    std::filesystem::create_directories(nested/L"Another");
+    makeWave(nested/L"2024-04-28 13.41.03.wav");
+    makeWave(nested/L"Child"/L"Grandchild"/L"20260417_183312.wav");
+    openByEnter(process,path,list,nested,1);
+    button(111);
+    settings=getPopup();
+    menuClick(settings,2);
+    waitFor([&]{return count()==3;},"Show subfolders failed");
+    menuClick(settings,3);
+    waitFor([&]{return count()==2 && SendMessageW(header,HDM_GETITEMCOUNT,0,0)==5;},"Scan did not override Show");
+    dismiss(settings);
+    captureWindow(process.window,L"ui-smoke-recursive.bmp");
+    auto openCalendar=[&]{
+        button(102);
+        HWND calendar{};
+        waitFor([&]{calendar=FindWindowW(L"Abser.Calendar",nullptr);return calendar && IsWindowVisible(calendar);},
+                "Calendar popup missing");
+        return calendar;
+    };
+    auto calendarClick=[&](HWND c,int x,int y){
+        SendMessageW(c,WM_LBUTTONUP,0,MAKELPARAM(MulDiv(x,dpi,96),MulDiv(y,dpi,96)));
+    };
+    HWND calendar=openCalendar();
+    calendarClick(calendar,220,21);
+    SendMessageW(GetDlgItem(calendar,412),WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"18:00"));
+    captureWindow(calendar,L"ui-smoke-calendar.bmp");
+    calendarClick(calendar,220,360);
+    waitFor([&]{return count()==1;},"Daily filename time filter failed");
+    calendar=openCalendar();
+    calendarClick(calendar,60,360);
+    waitFor([&]{return count()==2;},"Clear date filter failed");
     std::cout << "Saved locations, immediate search, settings, columns, MP4 grid, preview, focus pause and resize "
                  "anchors passed.\n";
     PostMessageW(process.window, WM_CLOSE, 0, 0);

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Abser VERSION 0.4.0 LANGUAGES C CXX)
+project(Abser VERSION 0.5.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,7 +24,7 @@ endif()
 
 if(WIN32)
     enable_language(RC)
-    add_executable(Abser WIN32 src/main.cpp src/video.cpp src/media_jobs.cpp src/ui.cpp src/popup.cpp src/grid.cpp src/audio.cpp src/catalog.cpp src/file_drag.cpp src/slim_scrollbars.cpp resources/abser.rc)
+    add_executable(Abser WIN32 src/main.cpp src/player_view.cpp src/calendar.cpp src/video.cpp src/media_jobs.cpp src/ui.cpp src/popup.cpp src/grid.cpp src/audio.cpp src/catalog.cpp src/file_drag.cpp src/slim_scrollbars.cpp resources/abser.rc)
     target_include_directories(Abser PRIVATE src third_party resources)
     target_compile_definitions(Abser PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00)
     target_link_libraries(Abser PRIVATE comctl32 shell32 ole32 uuid dwmapi shlwapi comdlg32 winmm avrt uxtheme mfuuid oleaut32 gdiplus)

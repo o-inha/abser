@@ -40,12 +40,21 @@ int Grid::maxOffset() const {
 std::pair<int, int> Grid::range() const {
     if (!items)
         return {0, 0};
-    return {rowAt(offset) * across, std::min(items, (rowAt(offset + height - 1) + 1) * across)};
+    return {firstIn(rowAt(offset)), std::min(items, firstIn(rowAt(offset + height - 1) + 1))};
 }
 int Grid::centerIndex() const {
     if (!items)
         return -1;
-    return std::min(items - 1, rowAt(offset + height / 2) * across + across / 2);
+    const int row = rowAt(offset + height / 2);
+    return std::min({items - 1, firstIn(row + 1) - 1, firstIn(row) + (row < folderRows ? 2 : across) / 2});
+}
+int Grid::verticalTarget(int index, int direction) const {
+    if (index < 0)
+        return direction < 0 ? items - 1 : 0;
+    int row = rowFor(index), next = row + direction;
+    if (next < 0 || next >= rows)
+        return index;
+    return std::min({items - 1, firstIn(next + 1) - 1, firstIn(next) + index - firstIn(row)});
 }
 int Grid::anchor() const {
     if (!items)
@@ -63,10 +72,12 @@ void Grid::endResize() {
     resizeAnchor = -1;
 }
 Grid::Tile Grid::tile(int index) const {
-    int col = index % across, row = index / across;
+    int row = rowFor(index), col = index - firstIn(row), count = index < folders ? 2 : across;
     const int gap = scale(5), edge = scale(5), w = width - 2 * edge;
-    RECT cell{edge + col * w / across, topOf(row) - offset, edge + (col + 1) * w / across, topOf(row + 1) - offset};
+    RECT cell{edge + col * w / count, topOf(row) - offset, edge + (col + 1) * w / count, topOf(row + 1) - offset};
     InflateRect(&cell, -scale(2), -scale(2));
+    if (index < folders)
+        return {cell, {}, {}, {}, {}};
     RECT image{cell.left + gap, cell.top + gap, cell.right - gap, cell.top + gap + previewHeight};
     RECT label{image.left, image.bottom + scale(4), image.right, cell.bottom - scale(3)};
     RECT category{}, status{};
@@ -75,8 +86,9 @@ Grid::Tile Grid::tile(int index) const {
         label.left += scale(19);
     }
     if (cloud) {
-        status = {label.right - scale(16), label.top - scale(1), label.right + scale(2), label.top + scale(17)};
-        label.right -= scale(19);
+        int size = std::min<int>(scale(23), image.bottom - image.top);
+        status = {
+            image.right - scale(4) - size, image.top + scale(4), image.right - scale(4), image.top + scale(4) + size};
     }
     return {cell, image, category, status, label};
 }
@@ -90,38 +102,57 @@ void Grid::layout(RECT area, int scaleDpi, HFONT font, const Settings& s, int co
     cloud = hasCloud;
     items = count;
     across = gridColumns(width, scale(264), scale(528), s.perRow);
-    rows = (items + across - 1) / across;
+    folders = 0;
+    while (folders < items && entry(folders) && entry(folders)->directory)
+        ++folders;
+    folderRows = (folders + 1) / 2;
+    rows = folderRows + (items - folders + across - 1) / across;
     const int w = std::max(scale(16), (width - 2 * scale(5)) / across - 2 * scale(7));
     previewHeight = MulDiv(w, 9, 16);
-    int caption =
-        std::max((s.showName ? scale(17) : 0) + (s.showDate ? scale(16) : 0), (categories || cloud) ? scale(17) : 0);
+    int caption = std::max((s.showName ? scale(17) : 0) + (s.showDate ? scale(16) : 0), categories ? scale(17) : 0);
     rowHeight = previewHeight + caption + scale(caption ? 17 : 14);
     tops.clear();
     // The common single-line case is constant-time even for large folders.
     // With wrapping, every cell in a row shares its tallest caption.
-    if (s.showName && !s.truncate && rows) {
-        HDC dc = GetDC(window);
-        auto old = SelectObject(dc, font);
+    const bool wrap = s.showName && !s.truncate;
+    if ((folders || wrap || s.scanFolders) && rows) {
+        HDC dc = wrap ? GetDC(window) : nullptr;
+        HGDIOBJ old = dc ? SelectObject(dc, font) : nullptr;
         tops.reserve(rows + 1);
         tops.push_back(0);
         for (int row = 0; row < rows; ++row) {
-            int extra = 0;
-            for (int i = row * across; i < std::min(items, (row + 1) * across); ++i) {
-                auto f = entry(i);
-                if (!f)
-                    continue;
-                RECT bounds{0, 0, std::max(scale(12), w - scale((categories ? 19 : 0) + (cloud ? 19 : 0))), 0};
-                DrawTextW(dc, f->name.c_str(), -1, &bounds, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
-                extra = std::max(extra, int(bounds.bottom) - scale(17));
+            if (row < folderRows) {
+                tops.push_back(tops.back() + scale(36));
+                continue;
             }
-            tops.push_back(tops.back() + rowHeight + extra);
+            int tallest = rowHeight;
+            if (wrap || s.scanFolders)
+                for (int i = firstIn(row); i < std::min(items, firstIn(row + 1)); ++i) {
+                    auto f = entry(i);
+                    if (!f)
+                        continue;
+                    int extra = f->subdir.empty() ? 0 : scale(16);
+                    if (wrap) {
+                        RECT bounds{0, 0, std::max(scale(12), w - scale(categories ? 19 : 0)), 0};
+                        DrawTextW(dc,
+                                  f->name.c_str(),
+                                  -1,
+                                  &bounds,
+                                  DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+                        extra += std::max(0, int(bounds.bottom) - scale(17));
+                    }
+                    tallest = std::max(tallest, rowHeight + extra + (!caption && extra ? scale(3) : 0));
+                }
+            tops.push_back(tops.back() + tallest);
         }
-        SelectObject(dc, old);
-        ReleaseDC(window, dc);
+        if (dc) {
+            SelectObject(dc, old);
+            ReleaseDC(window, dc);
+        }
     }
     int target = reset ? 0 : offset;
     if (keep >= 0 && keep < items && (!wasTop || resizing || keep == selected()))
-        target = (topOf(keep / across) + topOf(keep / across + 1) - height) / 2;
+        target = (topOf(rowFor(keep)) + topOf(rowFor(keep) + 1) - height) / 2;
     scroll(target, false, false);
     MoveWindow(window, area.left, area.top, width, height, TRUE);
 }
@@ -155,7 +186,7 @@ void Grid::scroll(int to, bool animate, bool notify) {
 void Grid::ensure(int index) {
     if (index < 0 || index >= items)
         return;
-    const int y = topOf(index / across), end = topOf(index / across + 1);
+    const int y = topOf(rowFor(index)), end = topOf(rowFor(index) + 1);
     if (y < offset || end - y > height)
         scroll(y, false);
     else if (end > offset + height)

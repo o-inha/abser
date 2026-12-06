@@ -30,12 +30,14 @@
 #include <objidl.h>
 #include <gdiplus.h>
 #include "browser.h"
+#include "calendar.h"
 #include "cloud.h"
 #include "grid.h"
 #include "media_jobs.h"
 #include "popup.h"
 #include "ui.h"
 #include "video.h"
+#include "player_view.h"
 #include "audio.h"
 #include "catalog.h"
 #include "file_drag.h"
@@ -47,10 +49,10 @@ using namespace abser::ui;
 constexpr UINT WM_SCAN = WM_APP + 1, WM_DURATION = WM_APP + 2, WM_AUDIO = WM_APP + 3, WM_AUDIO_READY = WM_APP + 4,
                WM_QUERY_AUDIO = WM_APP + 5;
 constexpr UINT TIMER_UI = 1, TIMER_SAVE = 2, TIMER_CHECK = 3;
-constexpr int ID_PATH = 101, ID_OPEN = 102, ID_LIST = 103, ID_VOLUME = 104, ID_PLAY = 105, ID_FILTER = 200;
-constexpr int ID_SAVE = 106, ID_LOCATIONS = 107, ID_AUDIO = 108, ID_VIDEO = 109, ID_SEARCH = 110, ID_SETTINGS = 111,
-              ID_GRID = 112, ID_SURFACE = 113;
-constexpr const wchar_t* names[] = {L"Cat", L"Filename", L"Duration", L"Date modified", L"Preview", L"Status"};
+constexpr int ID_PATH = 101, ID_CALENDAR = 102, ID_LIST = 103, ID_VOLUME = 104, ID_PLAY = 105, ID_FILTER = 200;
+constexpr int ID_MUTE = 106, ID_LOCATIONS = 107, ID_AUDIO = 108, ID_VIDEO = 109, ID_SEARCH = 110, ID_SETTINGS = 111,
+              ID_GRID = 112, ID_SURFACE = 113, ID_NAME_SORT = 114, ID_DATE_SORT = 115;
+constexpr const wchar_t* names[] = {L"Cat", L"Filename", L"Duration", L"Date modified", L"Preview", L"Status", L"Path"};
 struct App;
 void layout(App& a);
 void drawTile(App& a, HDC dc, int index, const Grid::Tile& tile);
@@ -132,7 +134,8 @@ class FolderWorker {
             }
             auto scan = std::make_unique<ScanMessage>();
             scan->generation = generation;
-            scan->result = scanDirectory(path, store, store.settings.video);
+            scan->result =
+                scanDirectory(path, store, store.settings.video, [&] { return generation_.load() != generation; });
             std::vector<FileEntry> files = scan->result.files;
             if (generation_.load() != generation)
                 continue;
@@ -150,7 +153,7 @@ class FolderWorker {
                 }
                 if (generation_.load() != generation)
                     break;
-                if (file.availability == Availability::OnlineOnly ||
+                if (file.directory || file.availability == Availability::OnlineOnly ||
                     (file.availability == Availability::Synced &&
                      recallRequired(GetFileAttributesW(file.path.c_str()))))
                     continue;
@@ -184,7 +187,7 @@ class FolderWorker {
 };
 
 struct App {
-    HWND window{}, path{}, open{}, list{}, volume{}, play{}, tooltip{}, filters[11]{};
+    HWND window{}, path{}, calendarButton{}, list{}, volume{}, play{}, tooltip{}, filters[11]{};
     HFONT font{}, smallFont{};
     HBRUSH bgBrush{}, panelBrush{};
     HIMAGELIST rowImages{};
@@ -219,9 +222,47 @@ struct App {
         if (!closing)
             SetTimer(window, TIMER_SAVE, 500, nullptr);
     }
-    HWND search{}, bookmark{}, locations{}, music{}, movies{}, gear{}, videoClip{}, surface{};
+    HWND search{}, mute{}, nameSort{}, dateSort{}, locations{}, music{}, movies{}, gear{};
+    PlayerView videoView;
     Grid grid;
     Popup popup;
+    Calendar calendar;
+    DateFilter dates;
+    float effectiveVolume() const { return store.settings.muted ? 0.f : store.settings.volume; }
+    void updateVolume() {
+        audio.setVolume(effectiveVolume());
+        player.setVolume(effectiveVolume());
+        SetWindowTextW(mute, store.settings.muted ? L"Unmute" : L"Mute");
+        InvalidateRect(mute, nullptr, FALSE);
+        dirty();
+    }
+    void showCalendar() {
+        RECT r{};
+        GetWindowRect(calendarButton, &r);
+        calendar.show(
+            window, browser(), {r.right, r.bottom + scale(3)}, dpi, font, smallFont, dates, [this](DateFilter d) {
+                dates = d;
+                InvalidateRect(calendarButton, nullptr, FALSE);
+                rebuild(false, true);
+            });
+    }
+    void sortBy(SortColumn col) {
+        auto& s = store.settings;
+        if (col == s.sortColumn)
+            s.ascending = !s.ascending;
+        else {
+            s.sortColumn = col;
+            s.ascending = true;
+        }
+        worker->setView(s);
+        rebuild();
+        dirty();
+    }
+    void parentFolder() {
+        auto parent = std::filesystem::path(folder).parent_path().wstring();
+        if (!parent.empty() && parent != folder)
+            load(parent);
+    }
     CategoryFilter filter;
     CategoryLabels categoryLabels;
     VideoPlayer player;
@@ -275,7 +316,11 @@ struct App {
         }
         store.settings.categoryMask = active;
     }
-    void headerSort() { InvalidateRect(ListView_GetHeader(list), nullptr, FALSE); }
+    void headerSort() {
+        InvalidateRect(ListView_GetHeader(list), nullptr, FALSE);
+        InvalidateRect(nameSort, nullptr, FALSE);
+        InvalidateRect(dateSort, nullptr, FALSE);
+    }
     void setColumns(bool force = false) {
         if (worker)
             worker->setView(store.settings);
@@ -324,7 +369,7 @@ struct App {
         lastPriority = row;
         std::vector<MediaRequest> requests;
         auto add = [&](int i) {
-            if (auto file = entry(i))
+            if (auto file = entry(i); file && !file->directory)
                 requests.push_back({file->path, file->availability == Availability::OnlineOnly});
         };
         if (row >= 0)
@@ -355,7 +400,7 @@ struct App {
         visible.reserve(files.size());
         int restore = -1;
         for (size_t i = 0; i < files.size(); ++i)
-            if (matches(files[i], store.settings, query)) {
+            if (matches(files[i], store.settings, query) && dates.matches(files[i])) {
                 if (files[i].path == selectedPath)
                     restore = static_cast<int>(visible.size());
                 visible.push_back(i);
@@ -415,6 +460,8 @@ struct App {
         if (!cloud)
             return false;
         auto& file = files[visible[row]];
+        if (file.availability == Availability::Local)
+            return false;
         // A provider can evict (or hydrate) data while this folder is open.
         // Check the attributes again before handing the file to a decoder.
         const DWORD flags = GetFileAttributesW(file.path.c_str());
@@ -433,6 +480,10 @@ struct App {
         const auto* f = entry(row);
         if (!f)
             return;
+        if (f->directory) {
+            stop();
+            return;
+        }
         const auto value = f->path;
         if (value != current) {
             jobs.cancelPreviewDownload();
@@ -451,8 +502,8 @@ struct App {
                 jobs.download(value, true);
         } else if (store.settings.video) {
             frame = false;
-            ShowWindow(videoClip, SW_HIDE);
-            player.play(surface, value, store.settings.volume);
+            videoView.hide();
+            player.play(videoView.surface, value, effectiveVolume());
             updateAudio();
             if (!frame)
                 positionVideo();
@@ -548,9 +599,13 @@ struct App {
         setColumns();
         layout(*this);
         rebuild(false, true);
-        auto input = loading ? contents(path) : folder;
-        if (!input.empty())
+        auto input = store.settings.pathFor(video);
+        if (input.empty())
+            input = loading ? contents(path) : folder;
+        if (!input.empty()) {
+            SetWindowTextW(path, input.c_str());
             load(input);
+        }
         SetFocus(browser());
         dirty();
     }
@@ -588,20 +643,10 @@ struct App {
             SetTimer(window, TIMER_CHECK, 2000, nullptr);
         else
             KillTimer(window, TIMER_CHECK);
-        const wchar_t* label = checked                                  ? L"Location saved"
-                               : store.settings.savedIndex(folder) >= 0 ? L"Remove saved location"
-                                                                        : L"Save this location";
-        SetWindowTextW(bookmark, label);
-        TOOLINFOW ti{sizeof(ti)};
-        ti.uFlags = TTF_IDISHWND;
-        ti.hwnd = window;
-        ti.uId = reinterpret_cast<UINT_PTR>(bookmark);
-        ti.lpszText = const_cast<LPWSTR>(label);
-        SendMessageW(tooltip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
-        InvalidateRect(bookmark, nullptr, FALSE);
+        InvalidateRect(locations, nullptr, FALSE);
     }
     void bookmarkClick() {
-        if (folder.empty() || loading || checked)
+        if (folder.empty() || loading)
             return;
         auto& s = store.settings;
         int index = s.savedIndex(folder);
@@ -683,6 +728,15 @@ struct App {
             [this] {
                 Popup::Items items;
                 const auto& s = store.settings;
+                items.push_back({Option::Command, L"Open directory…", 2});
+                const bool saved = s.savedIndex(folder) >= 0;
+                items.push_back({Option::Command,
+                                 saved ? L"Remove saved location" : L"Save this location",
+                                 saved ? 4 : 3,
+                                 0,
+                                 {},
+                                 folder.empty() || loading});
+                items.push_back({Option::Title, L"SAVED"});
                 if (s.saved.empty())
                     items.push_back({Option::Hint, L"No saved locations"});
                 for (auto& name : s.saved)
@@ -695,6 +749,14 @@ struct App {
                 return items;
             },
             [this](const Option& item, int remove) {
+                if (item.id == 2) {
+                    PostMessageW(window, WM_APP + 6, 0, 0);
+                    return false;
+                }
+                if (item.id == 3 || item.id == 4) {
+                    bookmarkClick();
+                    return false;
+                }
                 if (!remove) {
                     SetWindowTextW(path, item.label.c_str());
                     load(item.label);
@@ -725,6 +787,9 @@ struct App {
                 const auto& s = store.settings;
                 return Popup::Items{{Option::Toggle, L"Pause when switching apps", 1, s.pauseOnBlur},
                                     {Option::Toggle, L"Display categories", 2, s.categories()},
+                                    {Option::Toggle, L"Show subfolders", 11, s.showFolders},
+                                    {Option::Toggle, L"Scan subfolders", 12, s.scanFolders},
+                                    {Option::Toggle, L"Separate audio/video paths", 13, s.separatePaths},
                                     {Option::Title, L"VIDEO BROWSING VIEW"},
                                     {Option::Toggle, L"Auto-sync on select", 3, s.autoSync},
                                     {Option::Choice, L"", 4, s.grid, {L"Details", L"Thumbnails"}},
@@ -768,6 +833,25 @@ struct App {
                 case 9:
                     s.perRow = value == 0 ? 0 : value + 1;
                     break;
+                case 11:
+                case 12:
+                    if (item.id == 11)
+                        s.showFolders = value != 0;
+                    else
+                        s.scanFolders = value != 0;
+                    if (!s.scanFolders && s.sortColumn == SortColumn::Subdir)
+                        s.sortColumn = SortColumn::Name;
+                    setColumns();
+                    dirty();
+                    if (!folder.empty())
+                        load(folder);
+                    return true;
+                case 13:
+                    s.separatePaths = value != 0;
+                    if (!folder.empty())
+                        s.remember(folder);
+                    dirty();
+                    return true;
                 case 10:
                     s.videoMaxHeight = value;
                     if (s.video)
@@ -802,7 +886,9 @@ struct App {
             scale(168),
             [this] {
                 Popup::Items items;
-                for (int i : {0, 4, 1, 5, 2, 3}) {
+                for (int i : {0, 4, 1, 6, 5, 2, 3}) {
+                    if (i == 6 && !store.settings.scanFolders)
+                        continue;
                     if (i == 4 && (!store.settings.video || thumbnails()))
                         continue;
                     items.push_back(
@@ -833,7 +919,7 @@ struct App {
     }
     void assignCategory(int row, POINT point, bool menu = true) {
         const auto* e = entry(row);
-        if (!e || !store.settings.categories())
+        if (!e || e->directory || !store.settings.categories())
             return;
         const std::wstring value = e->path;
         if (!menu && store.settings.lastColor >= 0) {
@@ -877,6 +963,14 @@ struct App {
         auto file = entry(row);
         if (!file)
             return;
+        if (file->directory) {
+            if (hit != Grid::Hit::Menu) {
+                const auto target = file->path;
+                SetWindowTextW(path, target.c_str());
+                load(target);
+            }
+            return;
+        }
         if (hit == Grid::Hit::Cloud) {
             if (onlineOnly(row)) {
                 jobs.download(file->path);
@@ -936,7 +1030,7 @@ struct App {
         if (store.settings.video) {
             playback = player.snapshot();
             const bool showFrame = player.frameReady() && playback.state != AudioState::Finished;
-            if (showFrame != frame || std::abs(player.aspect() - aspect) > .0001) {
+            if (showFrame != frame || before.state != playback.state || std::abs(player.aspect() - aspect) > .0001) {
                 const bool resizeDock = store.settings.autoScale && std::abs(player.aspect() - aspect) > .0001;
                 aspect = player.aspect();
                 frame = showFrame;
@@ -945,6 +1039,8 @@ struct App {
                     InvalidateRect(grid.window, nullptr, FALSE);
                 changed = true;
             }
+            if (frame)
+                videoView.tick(playback);
             if (playback.durationSeconds > 0 && playback.durationSeconds != before.durationSeconds) {
                 auto it = fileIndex.find(playback.path);
                 if (it != fileIndex.end()) {
@@ -990,7 +1086,8 @@ struct App {
                 int(std::lround((width - 2 * padding) / ratio)), 1, std::min(scale(s.videoMaxHeight), available));
         }
         preview = {padding, bottom - ph, width - padding, bottom};
-        view = {0, listTop(), width, std::max<LONG>(listTop() + scale(50), preview.top - scale(8))};
+        const int top = listTop() + (thumbnails() ? scale(21) : 0);
+        view = {0, top, width, std::max<LONG>(top + scale(38), preview.top - scale(8))};
     }
     RECT fitted(RECT box) const {
         const int w = box.right - box.left, h = box.bottom - box.top;
@@ -1018,17 +1115,18 @@ struct App {
         tile = grid.tile(row).image;
         OffsetRect(&tile, view.left, view.top);
         const RECT picture = fitted(tile);
-        return IntersectRect(&clip, &picture, &view) != FALSE;
+        RECT visiblePicture{};
+        return IntersectRect(&visiblePicture, &picture, &view) && IntersectRect(&clip, &tile, &view);
     }
     void positionVideo(bool heightChanged = false) {
         if (!store.settings.video || !frame) {
-            ShowWindow(videoClip, SW_HIDE);
+            videoView.hide();
             if (!docked)
                 return;
         }
         RECT box{}, clip{};
         bool inGrid = inlineBounds(box, clip);
-        const bool needDock = store.settings.video && frame && !inGrid;
+        const bool needDock = store.settings.video && frame && !inGrid && playback.state != AudioState::Paused;
         if (docked != needDock || (needDock && heightChanged)) {
             browserBounds(needDock);
             if (thumbnails()) {
@@ -1042,39 +1140,21 @@ struct App {
             InvalidateRect(browser(), nullptr, FALSE);
             priority(true);
         }
-        if (!frame || !store.settings.video)
+        if (!frame || !store.settings.video || (!inGrid && !needDock)) {
+            videoView.hide();
             return;
-        if (!inGrid) {
-            box = preview;
-            clip = fitted(box);
         }
+        if (!inGrid)
+            box = clip = preview;
         // Leave the letterbox area to the dark grid or transport background.
         if (heightChanged && inGrid)
             InvalidateRect(grid.window, nullptr, FALSE);
         if (IsRectEmpty(&clip))
             return;
         const RECT picture = fitted(box);
-        const int w = picture.right - picture.left, h = picture.bottom - picture.top;
-        RECT old{};
-        GetClientRect(surface, &old);
-        // The child retains its full size while the parent clips a partially
-        // visible image. Scrolling never seeks, reopens or pauses the file.
-        SetWindowPos(videoClip,
-                     HWND_TOP,
-                     clip.left,
-                     clip.top,
-                     clip.right - clip.left,
-                     clip.bottom - clip.top,
-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        SetWindowPos(surface,
-                     nullptr,
-                     picture.left - clip.left,
-                     picture.top - clip.top,
-                     w,
-                     h,
-                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
-        if (old.right != w || old.bottom != h)
-            player.resize();
+        const auto file = fileIndex.find(playback.path);
+        const bool synced = file != fileIndex.end() && files[file->second].availability == Availability::Synced;
+        videoView.place(box, clip, picture, docked, synced, scale(store.settings.videoMaxHeight), dpi);
     }
     ULONGLONG lastSpin = 0, lastInspect = 0;
     void jobsTick() {
@@ -1091,7 +1171,7 @@ struct App {
                 }
                 std::vector<MediaRequest> viewport;
                 for (int i = first; i < end; ++i)
-                    if (auto file = entry(i))
+                    if (auto file = entry(i); file && !file->directory && file->availability != Availability::Local)
                         viewport.push_back({file->path, file->availability == Availability::OnlineOnly});
                 jobs.inspectVisible(std::move(viewport));
             }
@@ -1449,7 +1529,7 @@ void drawStatus(App& a, HDC dc, RECT box, const FileEntry& f) {
          a.jobs.downloading(f.path) ? Icon::Spinner
          : online                   ? Icon::Cloud
                                     : Icon::Synced,
-         online ? RGB(130, 181, 229) : ACCENT,
+         online ? RGB(130, 181, 229) : GREEN,
          a.scale(16));
 }
 void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
@@ -1459,22 +1539,38 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
     const auto& s = a.store.settings;
     bool active = index == a.selected(), last = e->path == a.previous;
     fill(dc, t.cell, active ? SELECTED : last ? PREVIOUS : PANEL);
+    if (e->directory) {
+        if (!active)
+            fill(dc, t.cell, SURFACE);
+        RECT label = t.cell;
+        icon(dc, {label.left, label.top, label.left + a.scale(30), label.bottom}, Icon::Folder, ACCENT, a.scale(17));
+        label.left += a.scale(30);
+        label.right -= a.scale(6);
+        SelectObject(dc, a.font);
+        textDraw(dc, e->name, label, TEXT);
+        return;
+    }
     fill(dc, t.image, RGB(17, 19, 21));
-    if (!(a.frame && !a.docked && e->path == a.playback.path)) {
+    if (!(a.frame && !a.docked && !a.videoView.enlarged() && e->path == a.playback.path)) {
         auto image = a.jobs.image(e->path);
         if (image)
             bitmapFit(dc, t.image, image);
-        else if (e->availability == Availability::OnlineOnly)
-            drawStatus(a, dc, t.image, *e);
     }
     if (s.categories()) {
         auto rect = t.category;
         InflateRect(&rect, -a.scale(3), -a.scale(3));
         swatch(dc, rect, e->category);
     }
-    if (a.cloud)
+    if (a.cloud && e->availability != Availability::Local) {
+        badge(dc, t.status);
         drawStatus(a, dc, t.status, *e);
+    }
     auto label = t.label;
+    if (!e->subdir.empty()) {
+        SelectObject(dc, a.smallFont);
+        textDraw(dc, e->subdir, label, MUTED, DT_TOP | DT_SINGLELINE | DT_PATH_ELLIPSIS);
+        label.top += a.scale(16);
+    }
     if (s.showName) {
         SelectObject(dc, a.font);
         if (s.truncate) {
@@ -1509,6 +1605,14 @@ void drawCell(App& a, NMLVCUSTOMDRAW* cd) {
     fill(dc, r, selected ? SELECTED : e->path == a.previous ? PREVIOUS : PANEL);
     const int saved = SaveDC(dc);
     IntersectClipRect(dc, r.left, r.top, r.right, r.bottom);
+    if (e->directory && col != SortColumn::Name && col != SortColumn::Modified) {
+        RestoreDC(dc, saved);
+        return;
+    }
+    if (e->directory && col == SortColumn::Name) {
+        icon(dc, {r.left, r.top, r.left + a.scale(26), r.bottom}, Icon::Folder, ACCENT, a.scale(16));
+        r.left += a.scale(17);
+    }
     if (col == SortColumn::Category) {
         int size = a.scale(11);
         RECT s{r.left + (r.right - r.left - size) / 2, r.top + (r.bottom - r.top - size) / 2, 0, 0};
@@ -1525,6 +1629,7 @@ void drawCell(App& a, NMLVCUSTOMDRAW* cd) {
         r.right -= a.scale(7);
         SelectObject(dc, a.font);
         std::wstring value = col == SortColumn::Name       ? e->name
+                             : col == SortColumn::Subdir   ? e->subdir
                              : col == SortColumn::Duration ? durationText(e->duration)
                                                            : modifiedText(e->modified);
         bool right = col == SortColumn::Duration ||
@@ -1570,7 +1675,7 @@ void setFonts(App& a) {
                               CLEARTYPE_QUALITY,
                               DEFAULT_PITCH,
                               L"Segoe UI");
-    for (HWND child : {a.path, a.search, a.open, a.list, a.volume, a.play})
+    for (HWND child : {a.path, a.search, a.list, a.volume, a.play})
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(a.font), TRUE);
     SendMessageW(ListView_GetHeader(a.list), WM_SETFONT, reinterpret_cast<WPARAM>(a.smallFont), TRUE);
     if (a.rowImages)
@@ -1585,19 +1690,24 @@ void layout(App& a) {
     if (w <= 0 || h <= 0)
         return;
     auto& s = a.store.settings;
-    MoveWindow(a.open, p, a.scale(8), bh, bh, TRUE);
-    MoveWindow(a.path, p + a.scale(36), a.scale(12), std::max(1, w - 2 * p - a.scale(98)), a.scale(16), TRUE);
-    MoveWindow(a.bookmark, w - p - a.scale(50), a.scale(8), bh, bh, TRUE);
-    MoveWindow(a.locations, w - p - bh, a.scale(8), bh, bh, TRUE);
-    MoveWindow(a.music, p, a.scale(38), bh, bh, TRUE);
-    MoveWindow(a.movies, p + bh, a.scale(38), bh, bh, TRUE);
-    MoveWindow(a.search, p + a.scale(78), a.scale(42), std::max(1, w - 2 * p - a.scale(114)), a.scale(16), TRUE);
-    MoveWindow(a.gear, w - p - bh, a.scale(38), bh, bh, TRUE);
+    MoveWindow(a.music, p, a.scale(8), bh, bh, TRUE);
+    MoveWindow(a.movies, p + bh, a.scale(8), bh, bh, TRUE);
+    MoveWindow(a.path, p + a.scale(60), a.scale(12), std::max(1, w - 2 * p - a.scale(122)), a.scale(16), TRUE);
+    MoveWindow(a.locations, w - p - a.scale(50), a.scale(8), bh, bh, TRUE);
+    MoveWindow(a.gear, w - p - bh, a.scale(8), bh, bh, TRUE);
+    MoveWindow(a.search, p + a.scale(24), a.scale(42), std::max(1, w - 2 * p - a.scale(60)), a.scale(16), TRUE);
+    MoveWindow(a.calendarButton, w - p - bh, a.scale(38), bh, bh, TRUE);
+    MoveWindow(a.mute, p, h - a.scale(36), a.scale(24), a.scale(24), TRUE);
     const int cell = std::min(a.scale(27), (w - 2 * p) / 11);
     for (int i = 0; i < 11; ++i) {
         MoveWindow(a.filters[i], p + i * cell, a.scale(67), cell - 1, a.scale(26), TRUE);
         ShowWindow(a.filters[i], s.categories() ? SW_SHOWNA : SW_HIDE);
     }
+    const int split = w * 58 / 100;
+    MoveWindow(a.nameSort, 0, a.listTop(), split, a.scale(21), TRUE);
+    MoveWindow(a.dateSort, split, a.listTop(), w - split, a.scale(21), TRUE);
+    for (HWND b : {a.nameSort, a.dateSort})
+        ShowWindow(b, a.thumbnails() ? SW_SHOWNA : SW_HIDE);
     a.browserBounds(a.docked);
     ShowWindow(a.scrollbars.host(), a.thumbnails() ? SW_HIDE : SW_SHOWNA);
     ShowWindow(a.grid.window, a.thumbnails() ? SW_SHOWNA : SW_HIDE);
@@ -1631,19 +1741,37 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
             line(dc, x + a.scale(3), y + a.scale(7), x + a.scale(6), y + a.scale(10), c, a.scale(1));
             line(dc, x + a.scale(6), y + a.scale(10), x + a.scale(12), y + a.scale(4), c, a.scale(1));
         }
-    } else if (d.CtlID == ID_OPEN || (d.CtlID >= ID_SAVE && d.CtlID <= ID_SETTINGS)) {
-        bool active =
-            (d.CtlID == ID_AUDIO && !a.store.settings.video) || (d.CtlID == ID_VIDEO && a.store.settings.video);
+    } else if (d.CtlID == ID_NAME_SORT || d.CtlID == ID_DATE_SORT) {
+        auto col = d.CtlID == ID_NAME_SORT ? SortColumn::Name : SortColumn::Modified;
+        std::wstring value = names[int(col)];
+        bool active = a.store.settings.sortColumn == col;
+        if (active)
+            value += a.store.settings.ascending ? L" ↑" : L" ↓";
+        SelectObject(dc, a.smallFont);
+        r.left += a.scale(10);
+        textDraw(dc, value, r, active ? ACCENT : MUTED);
+        line(dc, 0, r.bottom - 1, r.right, r.bottom - 1, LINE);
+    } else if (d.CtlID == ID_MUTE) {
+        icon(dc,
+             r,
+             a.store.settings.muted ? Icon::Muted : Icon::Speaker,
+             a.store.settings.muted ? COLORS[1] : MUTED,
+             a.scale(17));
+    } else if (d.CtlID == ID_CALENDAR || (d.CtlID >= ID_LOCATIONS && d.CtlID <= ID_SETTINGS)) {
+        bool active = (d.CtlID == ID_CALENDAR && a.dates.active()) ||
+                      (d.CtlID == ID_AUDIO && !a.store.settings.video) ||
+                      (d.CtlID == ID_VIDEO && a.store.settings.video);
         fill(dc, r, pressed ? HOVER : active ? SELECTED : PANEL);
         Icon kind = Icon::Folder;
         auto ink = active ? ACCENT : TEXT;
         switch (d.CtlID) {
-        case ID_SAVE:
-            kind = a.checked ? Icon::Done : a.store.settings.savedIndex(a.folder) >= 0 ? Icon::Trash : Icon::Star;
-            ink = a.checked ? GREEN : a.folder.empty() ? MUTED : TEXT;
+        case ID_CALENDAR:
+            kind = Icon::Calendar;
             break;
         case ID_LOCATIONS:
-            kind = Icon::Locations;
+            kind = a.checked ? Icon::Done : Icon::Locations;
+            if (a.checked)
+                ink = GREEN;
             break;
         case ID_AUDIO:
             kind = Icon::Music;
@@ -1731,9 +1859,9 @@ void paint(App& a, HDC dc) {
     fill(dc, r, BG);
     SelectObject(dc, a.smallFont);
     int w = r.right, h = r.bottom, p = a.scale(10);
-    fill(dc, {p + a.scale(30), a.scale(8), w - p - a.scale(56), a.scale(32)}, PANEL);
-    fill(dc, {p + a.scale(54), a.scale(38), w - p - a.scale(30), a.scale(62)}, PANEL);
-    icon(dc, {p + a.scale(55), a.scale(38), p + a.scale(78), a.scale(62)}, Icon::Search, MUTED, a.scale(16));
+    fill(dc, {p + a.scale(54), a.scale(8), w - p - a.scale(56), a.scale(32)}, PANEL);
+    fill(dc, {p, a.scale(38), w - p - a.scale(30), a.scale(62)}, PANEL);
+    icon(dc, {p, a.scale(38), p + a.scale(23), a.scale(62)}, Icon::Search, MUTED, a.scale(16));
     line(dc, 0, a.listTop() - a.scale(3), w, a.listTop() - a.scale(3), LINE);
     line(dc, 0, a.preview.top - a.scale(8), w, a.preview.top - a.scale(8), LINE);
     if (!a.store.settings.video)
@@ -1786,34 +1914,15 @@ void paint(App& a, HDC dc) {
              vol,
              MUTED,
              DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-    // Small speaker icon.
-    int sx = p + a.scale(6), sy = h - a.scale(24);
-    RECT speaker{sx - a.scale(3), sy - a.scale(3), sx, sy + a.scale(3)};
-    fill(dc, speaker, MUTED);
-    POINT speakerPts[4]{{sx, sy - a.scale(3)},
-                        {sx + a.scale(5), sy - a.scale(7)},
-                        {sx + a.scale(5), sy + a.scale(7)},
-                        {sx, sy + a.scale(3)}};
-    HBRUSH b = CreateSolidBrush(MUTED);
-    auto old = SelectObject(dc, b);
-    auto pen = SelectObject(dc, GetStockObject(NULL_PEN));
-    Polygon(dc, speakerPts, 4);
-    SelectObject(dc, pen);
-    SelectObject(dc, old);
-    DeleteObject(b);
 }
 
 // Let the tile underneath keep its click, drag, context menu and wheel handling.
-LRESULT CALLBACK VideoProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
-    if (msg == WM_NCHITTEST)
-        return HTTRANSPARENT;
-    if (msg == WM_MOUSEWHEEL)
-        return SendMessageW(app->browser(), msg, w, l);
-    return DefSubclassProc(hwnd, msg, w, l);
-}
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     App* a = app;
     switch (message) {
+    case WM_APP + 6:
+        a->browse();
+        return 0;
     case WM_CREATE: {
         a->window = hwnd;
         a->dpi = GetDpiForWindow(hwnd);
@@ -1862,35 +1971,20 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                                  nullptr,
                                  nullptr);
         };
-        a->bookmark = button(ID_SAVE, L"Save this location");
+        a->calendarButton = button(ID_CALENDAR, L"Filter by date and time");
+        a->mute = button(ID_MUTE, L"Mute");
+        a->nameSort = button(ID_NAME_SORT, L"Sort by filename");
+        a->dateSort = button(ID_DATE_SORT, L"Sort by date modified");
         a->locations = button(ID_LOCATIONS, L"Saved and recent locations");
         a->music = button(ID_AUDIO, L"Audio");
         a->movies = button(ID_VIDEO, L"Video");
         a->gear = button(ID_SETTINGS, L"Settings");
-        a->videoClip = CreateWindowW(L"STATIC",
-                                     L"",
-                                     WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | SS_BLACKRECT,
-                                     0,
-                                     0,
-                                     1,
-                                     1,
-                                     hwnd,
-                                     nullptr,
-                                     nullptr,
-                                     nullptr);
-        a->surface = CreateWindowW(L"STATIC",
-                                   L"",
-                                   WS_CHILD | WS_CLIPSIBLINGS | SS_BLACKRECT,
-                                   0,
-                                   0,
-                                   1,
-                                   1,
-                                   a->videoClip,
-                                   reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_SURFACE)),
-                                   nullptr,
-                                   nullptr);
-        SetWindowSubclass(a->videoClip, VideoProc, 1, 0);
-        SetWindowSubclass(a->surface, VideoProc, 1, 0);
+        a->videoView.create(hwnd, a->player);
+        a->videoView.relayout = [a] {
+            a->positionVideo();
+            InvalidateRect(a->grid.window, nullptr, FALSE);
+        };
+        a->videoView.browser = [a] { return a->browser(); };
         a->grid.create(hwnd, ID_GRID);
         a->grid.scrolled = [a] {
             if (a->frame)
@@ -1901,17 +1995,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->grid.click = [a](int row, Grid::Hit hit, POINT point) { a->clickRow(row, hit, point); };
         a->grid.render = [a](HDC dc, int i, const Grid::Tile& tile) { drawTile(*a, dc, i, tile); };
         a->grid.empty = [a](HDC dc, RECT r) { paintEmpty(*a, dc, r); };
-        a->open = CreateWindowW(L"BUTTON",
-                                L"Open folder",
-                                WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                0,
-                                0,
-                                0,
-                                0,
-                                hwnd,
-                                reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_OPEN)),
-                                nullptr,
-                                nullptr);
         a->list = CreateWindowW(WC_LISTVIEWW,
                                 L"Media files",
                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL |
@@ -1977,7 +2060,15 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         SendMessageW(a->volume, TBM_SETPAGESIZE, 0, 5);
         SetWindowTheme(a->volume, L"", L"");
         SetWindowSubclass(a->volume, VolumeProc, 1, 0);
-        for (HWND child : {a->open, a->play, a->bookmark, a->locations, a->music, a->movies, a->gear})
+        for (HWND child : {a->calendarButton,
+                           a->play,
+                           a->mute,
+                           a->nameSort,
+                           a->dateSort,
+                           a->locations,
+                           a->music,
+                           a->movies,
+                           a->gear})
             SetWindowSubclass(child, ButtonProc, 1, 0);
         for (HWND child : a->filters)
             SetWindowSubclass(child, ButtonProc, 1, 0);
@@ -1993,13 +2084,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                                      nullptr,
                                      nullptr,
                                      nullptr);
-        tooltip(hwnd, a->open, L"Open folder (Ctrl+O)");
+        tooltip(hwnd, a->calendarButton, L"Filter by date and time");
         tooltip(hwnd, a->play, L"Play / pause (Space)");
         tooltip(hwnd, a->path, L"Paste a folder path and press Enter. Ctrl+L to focus.");
         for (int i = 0; i < 11; ++i)
             tooltip(hwnd, a->filters[i], COLOR_NAMES[i]);
-        tooltip(hwnd, a->bookmark, L"Save this location");
-        tooltip(hwnd, a->locations, L"Saved and recent locations");
+        tooltip(hwnd, a->mute, L"Mute / unmute");
+        tooltip(hwnd, a->locations, L"Open folder (Ctrl+O), save and recent locations");
         tooltip(hwnd, a->music, L"Audio");
         tooltip(hwnd, a->movies, L"Video");
         tooltip(hwnd, a->gear, L"Settings");
@@ -2012,7 +2103,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         DragAcceptFiles(hwnd, TRUE);
         a->worker = std::make_unique<FolderWorker>(hwnd);
         a->audio.setNotify([hwnd] { PostMessageW(hwnd, WM_AUDIO, 0, 0); });
-        a->audio.setVolume(a->store.settings.volume);
+        a->updateVolume();
         a->audioInit = std::thread([a, hwnd] {
             bool success = a->audio.initialize(a->smokeTest);
             PostMessageW(hwnd, WM_AUDIO_READY, success ? 1 : 0, 0);
@@ -2031,6 +2122,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         return 0;
     }
     case WM_ACTIVATEAPP:
+        if (!wParam && a->videoView.enlarged()) {
+            a->videoView.collapse();
+            a->positionVideo();
+        }
         if (!wParam && a->ready && !a->closing && a->store.settings.pauseOnBlur)
             a->pause();
         break;
@@ -2048,11 +2143,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         }
         return 0;
     case WM_MOVE:
+        if (a->ready && a->videoView.enlarged() && !IsIconic(hwnd))
+            a->positionVideo();
         if (a->ready)
             a->dirty();
         return 0;
     case WM_DPICHANGED: {
         a->popup.close(false);
+        a->calendar.close(false);
         a->rememberWidths();
         a->dpi = HIWORD(wParam);
         auto r = reinterpret_cast<RECT*>(lParam);
@@ -2078,11 +2176,18 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (HIWORD(wParam) != BN_CLICKED)
             return 0;
         switch (id) {
-        case ID_OPEN:
-            a->browse();
+        case ID_CALENDAR:
+            a->showCalendar();
             return 0;
-        case ID_SAVE:
-            a->bookmarkClick();
+        case ID_MUTE:
+            a->store.settings.muted = !a->store.settings.muted;
+            a->updateVolume();
+            SetFocus(a->browser());
+            return 0;
+        case ID_NAME_SORT:
+        case ID_DATE_SORT:
+            a->sortBy(id == ID_NAME_SORT ? SortColumn::Name : SortColumn::Modified);
+            SetFocus(a->browser());
             return 0;
         case ID_LOCATIONS:
             a->showLocations();
@@ -2114,8 +2219,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     case WM_HSCROLL:
         if (reinterpret_cast<HWND>(lParam) == a->volume) {
             a->store.settings.volume = static_cast<float>(SendMessageW(a->volume, TBM_GETPOS, 0, 0)) / 100.f;
-            a->audio.setVolume(a->store.settings.volume);
-            a->player.setVolume(a->store.settings.volume);
+            a->store.settings.muted = false;
+            a->updateVolume();
             a->dirty();
             RECT changed{};
             GetClientRect(hwnd, &changed);
@@ -2139,6 +2244,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                 switch (a->columns[i]) {
                 case SortColumn::Name:
                     text = e->name;
+                    break;
+                case SortColumn::Subdir:
+                    text = e->subdir;
                     break;
                 case SortColumn::Category:
                     text = a->categoryLabels[e->category];
@@ -2186,17 +2294,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             int i = reinterpret_cast<NMLISTVIEW*>(lParam)->iSubItem;
             if (i < 0 || i >= int(a->columns.size()))
                 return 0;
-            auto col = a->columns[i];
-            auto& s = a->store.settings;
-            if (col == s.sortColumn)
-                s.ascending = !s.ascending;
-            else {
-                s.sortColumn = col;
-                s.ascending = true;
-            }
-            a->worker->setView(s);
-            a->rebuild();
-            a->dirty();
+            a->sortBy(a->columns[i]);
             return 0;
         }
         case NM_CUSTOMDRAW: {
@@ -2281,7 +2379,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             ListView_Scroll(a->list, -GetScrollPos(a->list, SB_HORZ), 0);
         }
         a->folder = result->result.folder;
-        a->store.settings.lastFolder = a->folder;
+        a->store.settings.remember(a->folder);
         a->store.settings.visit(a->folder);
         a->refreshLabels();
         a->updateBookmark();
@@ -2334,6 +2432,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             auto row = a->entry(static_cast<int>(lParam));
             return row && a->jobs.image(row->path) != nullptr;
         }
+        if (wParam == 12)
+            return a->store.settings.muted;
+        if (wParam == 13)
+            return a->videoView.enlarged();
         if (wParam == 8)
             return a->docked;
         if (wParam == 9)
@@ -2408,6 +2510,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     case WM_CLOSE:
         a->closing = true;
         a->popup.close(false);
+        a->calendar.close(false);
         a->save();
         a->player.stop();
         DestroyWindow(hwnd);
@@ -2515,7 +2618,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         auto& a = application;
-        if (a.popup.handle() && (msg.hwnd == a.popup.handle() || IsChild(a.popup.handle(), msg.hwnd))) {
+        if ((a.popup.handle() && (msg.hwnd == a.popup.handle() || IsChild(a.popup.handle(), msg.hwnd))) ||
+            (a.calendar.handle() && (msg.hwnd == a.calendar.handle() || IsChild(a.calendar.handle(), msg.hwnd)))) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             continue;
@@ -2565,9 +2669,24 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                     continue;
                 }
                 if (focus == a.browser()) {
+                    if (msg.wParam == VK_BACK || (msg.wParam == VK_UP && GetKeyState(VK_MENU) < 0)) {
+                        a.parentFolder();
+                        continue;
+                    }
+                    if (msg.wParam == VK_RETURN) {
+                        auto item = a.entry(a.selected());
+                        if (item && item->directory)
+                            a.load(item->path);
+                        continue;
+                    }
                     const int step = a.thumbnails() ? a.grid.columns() : 1;
                     if (msg.wParam == VK_UP || msg.wParam == VK_DOWN) {
-                        a.navigate(msg.wParam == VK_UP ? -step : step);
+                        if (a.thumbnails()) {
+                            int next = a.grid.verticalTarget(a.selected(), msg.wParam == VK_UP ? -1 : 1);
+                            a.selectRow(next);
+                            a.grid.ensure(next);
+                        } else
+                            a.navigate(msg.wParam == VK_UP ? -step : step);
                         continue;
                     }
                     if (a.thumbnails()) {

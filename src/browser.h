@@ -30,9 +30,12 @@ inline std::vector<SortColumn> visibleColumns(const Settings& s, bool cloud) {
     for (auto c : {SortColumn::Category,
                    SortColumn::Preview,
                    SortColumn::Name,
+                   SortColumn::Subdir,
                    SortColumn::Status,
                    SortColumn::Duration,
                    SortColumn::Modified}) {
+        if (c == SortColumn::Subdir && !s.scanFolders)
+            continue;
         if (c == SortColumn::Preview && (!s.video || s.grid))
             continue;
         if (c == SortColumn::Status && !cloud)
@@ -43,7 +46,7 @@ inline std::vector<SortColumn> visibleColumns(const Settings& s, bool cloud) {
     return result;
 }
 inline bool matches(const FileEntry& file, const Settings& settings, const std::wstring& foldedQuery) {
-    return (!settings.categories() || (settings.categoryMask & (1u << file.category))) &&
+    return (file.directory || !settings.categories() || (settings.categoryMask & (1u << file.category))) &&
            (foldedQuery.size() < 2 || file.searchName.find(foldedQuery) != std::wstring::npos);
 }
 
