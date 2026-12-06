@@ -10,6 +10,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "clip.h"
 #include <commctrl.h>
 #include <ole2.h>
 #include <shellapi.h>
@@ -358,11 +359,8 @@ BOOL CALLBACK findPopupMenu(HWND window, LPARAM parameter) {
     DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
     if (pid != popup.processId || !IsWindowVisible(window)) return TRUE;
     wchar_t name[64]{}; GetClassNameW(window, name, 64);
-    if (std::wstring(name) != L"#32768") return TRUE;
-    MENUBARINFO info{sizeof(info)};
-    if (!GetMenuBarInfo(window, OBJID_CLIENT, 0, &info) || !info.hMenu) return TRUE;
-    if (GetMenuItemCount(info.hMenu) != 11 || GetMenuItemID(info.hMenu, 1) != 1001) return TRUE;
-    popup.window = window; popup.menu = info.hMenu; return FALSE;
+    if (std::wstring(name) != L"Abser.Popup") return TRUE;
+    popup.window = window;return FALSE;
 }
 
 void clickScreen(POINT point) {
@@ -548,27 +546,60 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(unassigned, BM_CLICK, 0, 0);
     waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == kFixtureCount; }, "Unassigned filter did not restore files");
 
-    // Assign Red by clicking the real popup item through the native input route.
-    focusControl(process.window, list); key(list, VK_DOWN);
-    waitFor([&] { return SendMessageW(list, LVM_GETNEXTITEM, static_cast<WPARAM>(-1), LVNI_SELECTED) >= 0; }, "Could not select a file for categorization");
-    const DWORD uiThread = GetWindowThreadProcessId(process.window, nullptr);
-    auto menuActive = [&] { GUITHREADINFO state{sizeof(state)};
-        return GetGUIThreadInfo(uiThread, &state) && (state.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE)); };
+    auto button=[&](int id) {
+        HWND handle=childControl(process.window,id);
+        require(handle!=nullptr,"Expected a toolbar button");
+        SendMessageW(handle,BM_CLICK,0,0);
+    };
+    auto getPopup=[&] {
+        PopupMenu menu{process.info.dwProcessId};
+        waitFor([&] {EnumWindows(findPopupMenu,reinterpret_cast<LPARAM>(&menu));return menu.window!=nullptr;},"Dark popup not found",2500);
+        require(!(GetWindowLongPtrW(menu.window,GWL_STYLE)&(WS_BORDER|WS_DLGFRAME)),"Popup has a native white border");
+        return menu.window;
+    };
+    auto dismiss=[&](HWND menu){
+        key(menu,VK_ESCAPE);
+        waitFor([&]{return !IsWindow(menu);},"Popup did not dismiss");
+    };
+    auto menuClick=[&](HWND menu,int row,int pct=50){
+        RECT r{};GetWindowRect(menu,&r);
+        clickScreen({r.left+(r.right-r.left)*pct/100,r.top+MulDiv(row*28+14,dpi,96)});pumpFor(70);
+    };
+    auto count=[&]{return static_cast<int>(SendMessageW(list,LVM_GETITEMCOUNT,0,0));};
+    auto query=[&](int id,int index=0){return SendMessageW(process.window,WM_APP+5,id,index);};
+    HWND filter=childControl(process.window,110);
+    require(filter!=nullptr,"Search box missing");
+    SendMessageW(filter,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"x"));
+    require(count()==kFixtureCount,"One character should not filter");
+    SendMessageW(filter,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L"KE63"));
+    require(count()==1,"Immediate case-insensitive search failed");
+    SendMessageW(filter,WM_SETTEXT,0,reinterpret_cast<LPARAM>(L""));
+    require(count()==kFixtureCount,"Clearing search did not reset list");
+    button(106);button(107);
+    HWND locations=getPopup();RECT locationRect{},client{};
+    GetClientRect(locations,&locationRect);GetClientRect(process.window,&client);
+    require(locationRect.right==client.right,"Locations popup should span the app");
+    captureWindow(locations,L"ui-smoke-locations.bmp");
+    menuClick(locations,3,97);
+    require(IsWindow(locations),"Removing a recent location dismissed the popup");
+    dismiss(locations);
+    button(111);
+    HWND settings=getPopup();captureWindow(settings,L"ui-smoke-settings.bmp");
+    menuClick(settings,1);
+    require(!IsWindowVisible(unassigned)&&SendMessageW(header,HDM_GETITEMCOUNT,0,0)==3,"Settings failed to hide categories");
+    menuClick(settings,1);
+    require(IsWindowVisible(unassigned)&&SendMessageW(header,HDM_GETITEMCOUNT,0,0)==4,"Settings failed to restore categories");
+    dismiss(settings);
+    focusControl(process.window,list);key(list,VK_DOWN);
+    waitAudioState(process,3,"Down did not audition after filter changes");
+    SendMessageW(process.window,WM_ACTIVATEAPP,FALSE,0);
+    waitAudioState(process,4,"Switching apps did not pause the audio");
     require(PostMessageW(list, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(list), MAKELPARAM(-1, -1)) != FALSE,
             "Could not open category context menu");
-    waitFor(menuActive, "Category context menu did not open", 2000);
-    PopupMenu popup{process.info.dwProcessId};
-    waitFor([&] { EnumWindows(findPopupMenu, reinterpret_cast<LPARAM>(&popup)); return popup.window != nullptr; },
-            "Could not locate Abser category popup window", 2000);
-    RECT red{};
-    require(GetMenuItemRect(process.window, popup.menu, 1, &red) != FALSE && red.right > red.left && red.bottom > red.top,
-            "Could not locate Red category menu item");
-    captureWindow(popup.window, L"ui-smoke-menu.bmp");
-    const POINT redCenter{(red.left + red.right) / 2, (red.top + red.bottom) / 2};
-    std::cout << "Category menu item1001 at " << redCenter.x << ',' << redCenter.y << '\n';
-    clickScreen(redCenter);
-    waitFor([&] { require(process.alive(), "App exited choosing a category"); return !menuActive(); },
-            "Category context menu did not accept a native mouse click", 2000);
+    HWND popup=getPopup();
+    captureWindow(popup,L"ui-smoke-menu.bmp");
+    menuClick(popup,1);
+    waitFor([&]{return !IsWindow(popup);},"Category click did not dismiss menu");
     SendMessageW(unassigned, BM_CLICK, 0, 0);
     try {
         waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 1; },
@@ -630,6 +661,56 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return GetScrollPos(list, SB_HORZ) > 0; }, "Custom horizontal scrollbar did not move the columns");
     captureWindow(process.window, L"ui-smoke-horizontal-scroll.bmp");
 
+    // The same virtual selection must drive thumbnails and Details, including
+    // after the number of columns changes or a search temporarily hides it.
+    SendMessageW(header,WM_RBUTTONUP,0,MAKELPARAM(18,9));
+    HWND cols=getPopup();captureWindow(cols,L"ui-smoke-columns.bmp");
+    menuClick(cols,0);
+    require(!IsWindowVisible(unassigned) && SendMessageW(header,HDM_GETITEMCOUNT,0,0)==3,"Column menu did not hide Cat");
+    menuClick(cols,0);
+    dismiss(cols);
+    auto videos=root/L"Video files";
+    std::filesystem::create_directories(videos);
+    for(int i=1;i<=14;++i)makeVideo(videos/(L"Example long video filename with a number "+std::to_wstring(i)+L".mp4"));
+    openByEnter(process,path,list,videos,0);
+    button(109);
+    HWND grid=childControl(process.window,112),surface=childControl(process.window,113);
+    waitFor([&]{return grid && IsWindowVisible(grid) && count()==14;},"Video grid did not load");
+    require(!IsWindowVisible(list) && query(1)==1,"Narrow thumbnail mode did not default to one per row");
+    focusControl(process.window,grid);key(grid,VK_DOWN);
+    waitFor([&]{return query(3) && audioState(process)==3;},"Selecting a video did not start native preview",6000);
+    waitFor([&]{return surface && IsWindowVisible(surface);},"Preview surface never became visible");
+    pumpFor(400);captureWindow(process.window,L"ui-smoke-video.bmp");
+    key(grid,VK_SPACE);waitAudioState(process,4,"Space failed to pause video");
+    key(grid,VK_SPACE);waitAudioState(process,3,"Space failed to resume video");
+    key(grid,VK_DOWN);
+    waitFor([&]{return SendMessageW(list,LVM_GETNEXTITEM,-1,LVNI_SELECTED)==1 && query(3);},"Video arrow navigation failed");
+    SendMessageW(process.window,WM_ACTIVATEAPP,FALSE,0);waitAudioState(process,4,"Switching apps did not pause video");
+    SendMessageW(process.window,WM_ENTERSIZEMOVE,0,0);
+    SetWindowPos(process.window,nullptr,20,20,MulDiv(640,dpi,96),MulDiv(740,dpi,96),SWP_NOZORDER);
+    SendMessageW(process.window,WM_EXITSIZEMOVE,0,0);
+    require(query(1)==2 && query(2)<4,"Grid resize lost the visible selection");
+    SendMessageW(grid,WM_MOUSEWHEEL,MAKEWPARAM(0,static_cast<WORD>(-4*WHEEL_DELTA)),0);
+    pumpFor(240);
+    int center=static_cast<int>(query(2));
+    require(center>3,"Grid scrolling did not move the viewport");
+    SendMessageW(process.window,WM_ENTERSIZEMOVE,0,0);
+    SetWindowPos(process.window,nullptr,20,20,MulDiv(420,dpi,96),MulDiv(720,dpi,96),SWP_NOZORDER);
+    SendMessageW(process.window,WM_EXITSIZEMOVE,0,0);
+    require(std::abs(int(query(2))-center)<=1,"Resizing jumped back to an offscreen selection");
+    captureWindow(process.window,L"ui-smoke-grid.bmp");
+    button(111);settings=getPopup();
+    menuClick(settings,7);menuClick(settings,8);menuClick(settings,11,65);
+    require(query(1)==2,"Fixed thumbnail count was not applied");
+    captureWindow(process.window,L"ui-smoke-wrapped.bmp");
+    menuClick(settings,4,20);
+    require(!IsWindowVisible(grid)&&IsWindowVisible(list)&&SendMessageW(header,HDM_GETITEMCOUNT,0,0)==5,
+            "Video Details needs five columns in a local folder");
+    dismiss(settings);
+    captureWindow(process.window,L"ui-smoke-video-details.bmp");
+    waitFor([&]{return query(4,1)!=0;},"Windows did not supply a thumbnail for local MP4",5000);
+    button(108);waitFor([&]{return IsWindowVisible(list)&&count()==0 && !IsWindowVisible(surface);},"Audio mode did not hide video");
+    std::cout<<"Saved locations, immediate search, settings, columns, MP4 grid, preview, focus pause and resize anchors passed.\n";
     PostMessageW(process.window, WM_CLOSE, 0, 0);
     require(WaitForSingleObject(process.info.hProcess, 8000) == WAIT_OBJECT_0, "App did not exit cleanly");
     DWORD exitCode = 0; GetExitCodeProcess(process.info.hProcess, &exitCode);
@@ -637,6 +718,7 @@ int run(const std::filesystem::path& executable) {
     require(std::filesystem::is_regular_file(metadata), "Settings were not written to isolated AppData store");
     const std::string saved = readText(metadata);
     require(saved.find("ABSER 1") == 0, "Saved metadata format is invalid");
+    require(saved.find("S saved ")!=std::string::npos && saved.find("S recent ")!=std::string::npos,"Saved or recent locations not persisted");
     require(saved.find("S folder ") != std::string::npos, "Last folder was not remembered");
     require(saved.find("S col1 ") != std::string::npos, "Column width was not remembered");
     require(saved.find("S ascending 0") != std::string::npos, "Header click did not reverse the filename sort");

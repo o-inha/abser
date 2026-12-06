@@ -1,0 +1,170 @@
+#include "grid.h"
+#include "browser.h"
+#include "ui.h"
+#include <windowsx.h>
+
+namespace abser {
+using namespace ui;
+void Grid::create(HWND owner,int id) {
+    WNDCLASSW cls{};
+    cls.lpfnWndProc=proc;cls.hInstance=GetModuleHandleW(nullptr);
+    cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.lpszClassName=L"Abser.Grid";
+    RegisterClassW(&cls);
+    window=CreateWindowW(cls.lpszClassName,L"Video thumbnails",WS_CHILD|WS_TABSTOP,0,0,0,0,owner,
+                         reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),cls.hInstance,this);
+}
+int Grid::topOf(int row) const {return tops.empty()?row*rowHeight:tops[row];}
+int Grid::rowAt(int y)const{
+    if(!rows)return 0;
+    int row=tops.empty()?y/rowHeight:static_cast<int>(std::upper_bound(tops.begin(),tops.end(),y)-tops.begin())-1;
+    return std::clamp(row,0,rows-1);
+}
+int Grid::maxOffset() const{return std::max(0,topOf(rows)-height);}
+std::pair<int,int> Grid::range()const {
+    if(!items)return {0,0};
+    return {rowAt(offset)*across,std::min(items,(rowAt(offset+height-1)+1)*across)};
+}
+int Grid::centerIndex() const {
+    if(!items)return -1;
+    return std::min(items-1,rowAt(offset+height/2)*across+across/2);
+}
+int Grid::anchor() const {
+    if(!items)return -1;
+    const int current=selected();
+    auto [first,last]=range();
+    return current>=first && current<last?current:centerIndex();
+}
+void Grid::startResize(){resizeAnchor=anchor();resizing=true;}
+void Grid::endResize(){resizing=false;resizeAnchor=-1;}
+Grid::Tile Grid::tile(int index) const {
+    int col=index%across,row=index/across;
+    const int gap=scale(5),edge=scale(5),w=width-2*edge;
+    RECT cell{edge+col*w/across,topOf(row)-offset,edge+(col+1)*w/across,topOf(row+1)-offset};
+    InflateRect(&cell,-scale(2),-scale(2));
+    RECT image{cell.left+gap,cell.top+gap,cell.right-gap,cell.top+gap+previewHeight};
+    RECT label{image.left,image.bottom+scale(4),image.right,cell.bottom-scale(3)};
+    RECT category{},status{};
+    if(categories) {
+        category={label.left-scale(2),label.top-scale(1),label.left+scale(16),label.top+scale(17)};
+        label.left+=scale(19);
+    }
+    if(cloud) {
+        status={label.right-scale(16),label.top-scale(1),label.right+scale(2),label.top+scale(17)};
+        label.right-=scale(19);
+    }
+    return {cell,image,category,status,label};
+}
+void Grid::layout(RECT area,int scaleDpi,HFONT font,const Settings& s,int count,bool hasCloud,bool reset) {
+    const int keep=reset?-1:(resizing?resizeAnchor:anchor());
+    const bool wasTop=offset==0 && (selected()<0 || selected()>=range().second);
+    dpi=scaleDpi; width=area.right-area.left;height=area.bottom-area.top;
+    categories=s.categories();cloud=hasCloud;
+    items=count;across=gridColumns(width,scale(264),scale(528),s.perRow);
+    rows=(items+across-1)/across;
+    const int w=std::max(scale(16),(width-2*scale(5))/across-2*scale(7));
+    previewHeight=MulDiv(w,9,16);
+    int caption=std::max((s.showName?scale(17):0)+(s.showDate?scale(16):0),(categories||cloud)?scale(17):0);
+    rowHeight=previewHeight+caption+scale(caption?17:14);
+    tops.clear();
+    // The common single-line case is constant-time even for large folders.
+    // With wrapping, every cell in a row shares its tallest caption.
+    if (s.showName && !s.truncate && rows) {
+        HDC dc=GetDC(window);auto old=SelectObject(dc,font);
+        tops.reserve(rows+1);tops.push_back(0);
+        for(int row=0;row<rows;++row){
+            int extra=0;
+            for(int i=row*across;i<std::min(items,(row+1)*across);++i) {
+                auto f=entry(i);if(!f)continue;
+                RECT bounds{0,0,std::max(scale(12),w-scale((categories?19:0)+(cloud?19:0))),0};
+                DrawTextW(dc,f->name.c_str(),-1,&bounds,DT_CALCRECT|DT_WORDBREAK|DT_EDITCONTROL|DT_NOPREFIX);
+                extra=std::max(extra,int(bounds.bottom)-scale(17));
+            }
+            tops.push_back(tops.back()+rowHeight+extra);
+        }
+        SelectObject(dc,old);ReleaseDC(window,dc);
+    }
+    int target=reset?0:offset;
+    if(keep>=0 && keep<items && (!wasTop || resizing || keep==selected()))
+        target=(topOf(keep/across)+topOf(keep/across+1)-height)/2;
+    scroll(target,false);
+    MoveWindow(window,area.left,area.top,width,height,TRUE);
+}
+void Grid::scroll(int to,bool animate){
+    goal=std::clamp(to,0,maxOffset());
+    if(animate && goal!=offset){
+        started=GetTickCount64();from=offset;SetTimer(window,1,15,nullptr);
+    } else {
+        KillTimer(window,1);offset=goal;InvalidateRect(window,nullptr,FALSE);
+    }
+}
+void Grid::ensure(int index){
+    if(index<0||index>=items)return;
+    const int y=topOf(index/across),end=topOf(index/across+1);
+    if(y<offset || end-y>height)scroll(y,false);
+    else if(end>offset+height)scroll(end-height,false);
+    else scroll(offset,false);
+}
+RECT Grid::thumb()const{
+    if(!maxOffset())return {};
+    const int length=std::min(height,std::max(scale(20),MulDiv(height,height,topOf(rows))));
+    int top=MulDiv(offset,height-length,maxOffset());
+    return {width-scale(5),top,width-scale(1),top+length};
+}
+void Grid::paint(HDC dc){
+    RECT bounds{0,0,width,height};fill(dc,bounds,PANEL);
+    if(!items){empty(dc,bounds);return;}
+    auto [first,last]=range();
+    for(int i=first;i<last;++i)render(dc,i,tile(i));
+    if(maxOffset())fill(dc,thumb(),drag<0?RGB(88,96,103):MUTED);
+}
+LRESULT CALLBACK Grid::proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp){
+    auto* g=reinterpret_cast<Grid*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));
+    if(msg==WM_NCCREATE) {
+        g=static_cast<Grid*>(reinterpret_cast<CREATESTRUCTW*>(lp)->lpCreateParams);
+        SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(g));
+    }
+    if(!g)return DefWindowProcW(hwnd,msg,wp,lp);
+    switch(msg) {
+    case WM_ERASEBKGND:return 1;
+    case WM_PAINT:{PAINTSTRUCT ps{};HDC dc=BeginPaint(hwnd,&ps);
+        bufferedPaint(dc,ps.rcPaint,[&](HDC buffer){g->paint(buffer);});EndPaint(hwnd,&ps);return 0;}
+    case WM_PRINTCLIENT:g->paint(reinterpret_cast<HDC>(wp));return 0;
+    case WM_GETDLGCODE:return DLGC_WANTARROWS|DLGC_WANTCHARS;
+    case WM_MOUSEWHEEL:{
+        UINT lines=3;SystemParametersInfoW(SPI_GETWHEELSCROLLLINES,0,&lines,0);
+        int step=lines==WHEEL_PAGESCROLL?g->height:std::min(g->height,int(lines)*g->scale(38));
+        g->scroll(g->goal-MulDiv(GET_WHEEL_DELTA_WPARAM(wp),step,WHEEL_DELTA),true);return 0;}
+    case WM_TIMER:{
+        double t=std::min(1.,(GetTickCount64()-g->started)/125.);
+        g->offset=g->goal+int(std::lround((g->from-g->goal)*std::pow(1.-t,3)));
+        if(t>=1.)KillTimer(hwnd,1);InvalidateRect(hwnd,nullptr,FALSE);return 0;}
+    case WM_LBUTTONDOWN:case WM_RBUTTONDOWN:{
+        SetFocus(hwnd);g->scroll(g->offset,false);
+        POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+        if(point.x>=g->width-g->scale(8) && g->maxOffset()){
+            auto bar=g->thumb();
+            if(point.y>=bar.top && point.y<bar.bottom){g->drag=point.y-bar.top;SetCapture(hwnd);}
+            else g->scroll(g->offset+(point.y<bar.top?-g->height:g->height),true);
+            return 0;
+        }
+        auto [first,last]=g->range();
+        for(int i=first;i<last;++i){
+            auto t=g->tile(i);
+            if(!PtInRect(&t.cell,point))continue;
+            auto hit=msg==WM_RBUTTONDOWN?Hit::Menu:PtInRect(&t.category,point)?Hit::Category:
+                PtInRect(&t.status,point)?Hit::Cloud:Hit::File;
+            ClientToScreen(hwnd,&point);g->click(i,hit,point);return 0;
+        }
+        return 0;
+    }
+    case WM_MOUSEMOVE:if(g->drag>=0){
+        auto bar=g->thumb();int travel=g->height-(bar.bottom-bar.top);
+        if(travel>0)g->scroll(MulDiv(GET_Y_LPARAM(lp)-g->drag,g->maxOffset(),travel),false);
+        return 0;
+    }break;
+    case WM_LBUTTONUP:if(g->drag>=0)ReleaseCapture();return 0;
+    case WM_CAPTURECHANGED:g->drag=-1;InvalidateRect(hwnd,nullptr,FALSE);return 0;
+    }
+    return DefWindowProcW(hwnd,msg,wp,lp);
+}
+} // namespace abser
