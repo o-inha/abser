@@ -22,6 +22,7 @@
 #endif
 #include <windows.h>
 #include <shlobj.h>
+#include "cloud.h"
 #endif
 
 namespace abser {
@@ -173,11 +174,30 @@ template<class T> bool readNumber(std::istringstream& line, T& value) {
     return true;
 }
 
+constexpr std::pair<const char*, bool Settings::*> toggles[] = {
+    {"alignNameRight",&Settings::alignNameRight}, {"alignDateRight",&Settings::alignDateRight},
+    {"pauseOnBlur",&Settings::pauseOnBlur}, {"video",&Settings::video}, {"grid",&Settings::grid},
+    {"autoSync",&Settings::autoSync}, {"autoScale",&Settings::autoScale}, {"showName",&Settings::showName},
+    {"showDate",&Settings::showDate}, {"truncate",&Settings::truncate}
+};
+
 void readSetting(std::istringstream& line, Settings& settings) {
     std::string name;
     if (!(line >> name)) return;
     int n = 0;
-    if (name == "volume") {
+    if (name == "saved" || name == "recent") {
+        std::string p;
+        if ((line >> std::quoted(p)) && onlyWhitespace(line) && !p.empty()) {
+            auto& paths = name == "saved" ? settings.saved : settings.recent;
+            if (name == "saved" || paths.size() < 10) paths.push_back(wide(p));
+        }
+    } else if (name == "columns") {
+        if (readNumber(line, n) && n >= 0 && n <= 63) settings.columns = n | 2;
+    } else if (name == "perRow") {
+        if (readNumber(line, n) && n >= 0 && n <= 3) settings.perRow = n;
+    } else if (name == "lastColor") {
+        if (readNumber(line, n) && n >= -1 && n <= 10) settings.lastColor = n;
+    } else if (name == "volume") {
         float v = 0;
         if (readNumber(line, v) && std::isfinite(v) && v >= 0 && v <= 1) settings.volume = v;
     } else if (name == "folder") {
@@ -192,13 +212,16 @@ void readSetting(std::istringstream& line, Settings& settings) {
     } else if (name == "height") {
         if (readNumber(line, n) && n >= 200 && n <= 16384) settings.windowHeight = n;
     } else if (name == "sort") {
-        if (readNumber(line, n) && n >= 0 && n <= 3) settings.sortColumn = static_cast<SortColumn>(n);
+        if (readNumber(line, n) && n >= 0 && n <= 5) settings.sortColumn = static_cast<SortColumn>(n);
     } else if (name == "ascending") {
         if (readNumber(line, n) && (n == 0 || n == 1)) settings.ascending = n != 0;
     } else if (name == "mask") {
         if (readNumber(line, n) && n >= 0 && n <= kAllCategories) settings.categoryMask = static_cast<uint16_t>(n);
-    } else if (name.size() == 4 && name.compare(0, 3, "col") == 0 && name[3] >= '0' && name[3] <= '3') {
+    } else if (name.size() == 4 && name.compare(0, 3, "col") == 0 && name[3] >= '0' && name[3] <= '5') {
         if (readNumber(line, n) && n >= 16 && n <= 16384) settings.columnWidths[name[3] - '0'] = n;
+    } else {
+        for (auto [key, field] : toggles)
+            if (name == key && readNumber(line, n) && (n == 0 || n == 1)) settings.*field = n != 0;
     }
 }
 
@@ -283,6 +306,12 @@ bool MetadataStore::save(std::wstring* error) const {
             << "S mask " << settings.categoryMask << '\n';
         for (size_t i = 0; i < settings.columnWidths.size(); ++i)
             out << "S col" << i << ' ' << settings.columnWidths[i] << '\n';
+        out << "S columns " << settings.columns << '\n'
+            << "S perRow " << settings.perRow << '\n'
+            << "S lastColor " << settings.lastColor << '\n';
+        for (auto [key, field] : toggles) out << "S " << key << ' ' << settings.*field << '\n';
+        for (const auto& path : settings.saved) out << "S saved " << std::quoted(utf8(path)) << '\n';
+        for (const auto& path : settings.recent) out << "S recent " << std::quoted(utf8(path)) << '\n';
         // Stable ordering makes the human-readable store easy to inspect or back up.
         std::vector<std::pair<std::wstring, int>> records(categories_.begin(), categories_.end());
         std::sort(records.begin(), records.end());
@@ -343,6 +372,36 @@ std::wstring normalizeDirectoryInput(const std::wstring& input) {
     } catch (const std::exception&) { return {}; }
 }
 
+std::wstring foldName(const std::wstring& value) { return lowercase(value); }
+
+void Settings::visit(const std::wstring& folder) {
+    if (folder.empty()) return;
+    auto key = lowercase(folder);
+    recent.erase(std::remove_if(recent.begin(), recent.end(), [&](const auto& p) {
+        return lowercase(p) == key;
+    }),recent.end());
+    recent.insert(recent.begin(), folder);
+    if (recent.size() > 10) recent.resize(10);
+}
+
+int Settings::savedIndex(const std::wstring& folder) const {
+    auto key = lowercase(folder);
+    for (size_t i=0; i<saved.size(); ++i)
+        if (lowercase(saved[i]) == key) return static_cast<int>(i);
+    return -1;
+}
+
+bool isVideoFile(const std::wstring& filename) {
+    const auto dot = filename.find_last_of(L'.');
+    if (dot == std::wstring::npos) return false;
+    const auto ext = lowercase(filename.substr(dot));
+    for (auto suffix : {L".mp4", L".m4v", L".mov", L".wmv", L".asf", L".avi",
+                        L".mkv", L".webm", L".mpg", L".mpeg", L".3gp", L".3g2",
+                        L".m2ts", L".mts", L".ts", L".m2v"})
+        if (ext == suffix) return true;
+    return false;
+}
+
 bool isAudioFile(const std::wstring& filename) {
     const size_t dot = filename.find_last_of(L'.');
     if (dot == std::wstring::npos) return false;
@@ -352,7 +411,8 @@ bool isAudioFile(const std::wstring& filename) {
            ext == L".aiff" || ext == L".aifc";
 }
 
-ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadata) {
+ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadata, bool video) {
+    const auto accepts = video ? isVideoFile : isAudioFile;
     ScanResult result;
     result.folder = normalizeDirectoryInput(input);
     if (result.folder.empty()) {
@@ -371,6 +431,7 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
             result.error = L"Folder not found or unavailable.";
             return result;
         }
+        result.cloud = isSyncRootPath(result.folder) || cloudAttributes(attributes, 0);
         std::wstring pattern = nativeFolder;
         if (pattern.back() != L'\\') pattern += L'\\';
         pattern += L'*';
@@ -382,15 +443,18 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
             return result;
         }
         do {
-            if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !isAudioFile(found.cFileName)) continue;
+            if ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !accepts(found.cFileName)) continue;
             FileEntry entry;
             entry.name = found.cFileName;
+            if (cloudAttributes(found.dwFileAttributes, found.dwReserved0)) result.cloud = true;
+            if (recallRequired(found.dwFileAttributes)) entry.availability = Availability::OnlineOnly;
             entry.path = result.folder;
             if (entry.path.back() != L'\\') entry.path += L'\\';
             entry.path += entry.name;
             const uint64_t ticks = (static_cast<uint64_t>(found.ftLastWriteTime.dwHighDateTime) << 32) |
                                    found.ftLastWriteTime.dwLowDateTime;
             entry.modified = static_cast<int64_t>(ticks / 10000000ULL) - 11644473600LL;
+            entry.searchName = lowercase(entry.name);
             entry.category = metadata.category(entry.path);
             result.files.push_back(std::move(entry));
         } while (FindNextFileW(search, &found));
@@ -410,10 +474,11 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
             if (ec) { result.error = L"Some files could not be read from this folder."; break; }
             const auto& file = *it;
             const auto name = pathToWide(file.path().filename());
-            if (!isAudioFile(name) || !file.is_regular_file(ec) || ec) { ec.clear(); continue; }
+            if (!accepts(name) || !file.is_regular_file(ec) || ec) { ec.clear(); continue; }
             FileEntry entry;
             entry.path = pathToWide(file.path());
             entry.name = name;
+            entry.searchName = lowercase(entry.name);
             entry.category = metadata.category(entry.path);
             const auto modified = file.last_write_time(ec);
             if (!ec) {
@@ -425,6 +490,8 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
             result.files.push_back(std::move(entry));
         }
 #endif
+        if (result.cloud) for (auto& file : result.files)
+            if (file.availability == Availability::Local) file.availability = Availability::Synced;
         sortFiles(result.files, metadata.settings.sortColumn, metadata.settings.ascending);
     } catch (const std::exception&) { result.error = L"Could not read this folder."; }
     return result;
@@ -482,6 +549,8 @@ void sortFiles(std::vector<FileEntry>& files, SortColumn column, bool ascending)
             if ((a.duration < 0) != (b.duration < 0)) return a.duration >= 0;
             compare = (a.duration > b.duration) - (a.duration < b.duration); break;
         case SortColumn::Modified: compare = (a.modified > b.modified) - (a.modified < b.modified); break;
+        case SortColumn::Status: compare = static_cast<int>(a.availability) - static_cast<int>(b.availability); break;
+        case SortColumn::Preview:
         case SortColumn::Name: compare = naturalCompare(a.name, b.name); break;
         }
         if (compare) return ascending ? compare < 0 : compare > 0;

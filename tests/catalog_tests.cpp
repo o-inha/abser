@@ -1,4 +1,8 @@
 #include "catalog.h"
+#include "browser.h"
+#ifdef _WIN32
+#include "cloud.h"
+#endif
 #include <cwctype>
 
 #include <chrono>
@@ -93,7 +97,7 @@ void testMetadataRoundtrip(const fs::path& root) {
     metadata.settings.volume = 0.37f;
     metadata.settings.windowX = -600;
     metadata.settings.windowWidth = 320;
-    metadata.settings.columnWidths = {{34, 220, 60, 115}};
+    metadata.settings.columnWidths = {{34, 220, 60, 115, 56, 46}};
     metadata.settings.lastFolder = asWide(root) + L"/日本語/äänet";
     metadata.settings.sortColumn = SortColumn::Modified;
     metadata.settings.ascending = false;
@@ -189,6 +193,52 @@ void testSortingAndFiltering() {
             "Windows Unicode case-insensitive text comparison failed");
 #endif
 }
+void testBrowser(const fs::path& root) {
+    const auto dir = root / "video";
+    fs::create_directories(dir);
+    for (auto name : {"clip2.MP4","clip10.mov","clip.wav","skip.mp4.txt"}) writeText(dir/name, "dummy");
+    MetadataStore data(root / "browser.txt");
+    auto& s=data.settings;
+    auto scan=scanDirectory(asWide(dir), data, true);
+    require(scan.files.size()==2 && scan.files[0].name==L"clip2.MP4" && scan.files[1].name==L"clip10.mov", "Video enumeration failed");
+    require(s.pauseOnBlur && !s.autoSync && !s.autoScale && s.grid && s.showName && s.truncate && !s.showDate && !s.perRow, "View defaults changed");
+    require(matches(scan.files[0],s,L"z") && matches(scan.files[0],s,foldName(L"P2")) && !matches(scan.files[1],s,L"p2"), "Search failed");
+    CategoryFilter filter;
+    s.categoryMask=7;
+    filter.click(s,3,true);require(s.categoryMask==8,"Solo failed");
+    filter.click(s,5,true);require(s.categoryMask==32,"Changing solo failed");
+    filter.click(s,5,true);require(s.categoryMask==7,"Unsolo did not restore exact mask");
+    filter.click(s,0,false);require(!matches(scan.files[0],s,L""),"Unassigned not hidden");
+    require(visibleColumns(s,false).size()==4 && visibleColumns(s,true).size()==5,"Unexpected audio columns");
+    s.columns &= ~1u;
+    require(matches(scan.files[0],s,L""),"Hidden categories still filter files");
+    s.video=true;s.grid=false;s.autoScale=true;s.autoSync=true;s.truncate=false;s.showName=false;s.showDate=true;
+    s.perRow=3;s.lastColor=8;s.alignNameRight=true;s.alignDateRight=true;s.pauseOnBlur=false;
+    auto cols=visibleColumns(s,true);
+    require(cols.size()==5 && cols[0]==SortColumn::Preview && cols[1]==SortColumn::Name && cols[2]==SortColumn::Status,"Video columns failed");
+    for(int i=0;i<14;++i)s.visit(L"folder"+std::to_wstring(i));
+    s.visit(L"Folder9");
+    require(s.recent.size()==10 && s.recent[0]==L"Folder9" && s.recent.back()==L"folder4","Recent order or dedup failed");
+    s.saved={L"C:\\folder",L"D:\\日本語"};
+    require(s.savedIndex(L"c:\\Folder")==0,"Saved path case mismatch");
+    MetadataStore restored(data.dataFile());
+    require(data.save() && restored.load(),"Settings save failed");
+    auto& r=restored.settings;
+    require(r.saved==s.saved && r.recent==s.recent && r.columns==s.columns && r.video && !r.grid && r.autoScale && r.autoSync &&
+        !r.truncate && !r.showName && r.showDate && r.perRow==3 && r.lastColor==8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur,"View preferences not restored");
+    require(gridColumns(264,264,520,0)==1 && gridColumns(527,264,520,0)==1 && gridColumns(528,264,520,0)==2 &&
+        gridColumns(2800,264,520,0)==10 && gridColumns(320,264,520,3)==3 && gridColumns(1700,264,520,1)==4,"Responsive grid incorrect");
+    auto measure=[](const std::wstring& v){return static_cast<int>(v.size());};
+    auto name=abbreviate(L"VeryVeryLongName.mp4",11,measure);
+    require(name==L"VeryV\u2026e.mp4","Middle truncation incorrect");
+    auto path=abbreviate(L"C:\\very-long-root-name\\next\\folder\\end",24,measure,true);
+    require(path.size()<=24 && path.find(L"C:\\very")==0 && path.substr(path.size()-10)==L"folder\\end","Path truncation incorrect");
+#ifdef _WIN32
+    require(recallRequired(0x400000) && recallRequired(0x40000) && recallRequired(FILE_ATTRIBUTE_OFFLINE) &&
+           !recallRequired(0x100000) && !recallRequired(INVALID_FILE_ATTRIBUTES) && cloudAttributes(FILE_ATTRIBUTE_REPARSE_POINT,0x9000301a),
+           "Cloud placeholder attributes misclassified");
+#endif
+}
 } // namespace
 
 int main() {
@@ -198,6 +248,7 @@ int main() {
         testMetadataRoundtrip(fixture.root);
         testDamagedMetadata(fixture.root);
         testSortingAndFiltering();
+        testBrowser(fixture.root);
         std::cout << "Catalog tests passed\n";
         return 0;
     } catch (const std::exception& error) {

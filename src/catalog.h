@@ -13,7 +13,9 @@ namespace abser {
 constexpr unsigned kCategoryCount = 11;
 constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 1u;
 
-enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3 };
+enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5 };
+
+enum class Availability { Local, Synced, OnlineOnly };
 
 struct FileEntry {
     std::wstring path;
@@ -21,6 +23,8 @@ struct FileEntry {
     int category = 0;
     double duration = -1.0; // Unknown until the background metadata worker reads it.
     int64_t modified = 0;  // Unix seconds, for local display.
+    Availability availability = Availability::Local;
+    std::wstring searchName; // folded once, never rebuilt on each keystroke
 };
 
 struct Settings {
@@ -29,7 +33,17 @@ struct Settings {
     int windowY = 100;
     int windowWidth = 380;
     int windowHeight = 760;
-    std::array<int, 4> columnWidths{{34, 135, 56, 114}};
+    std::array<int, 6> columnWidths{{34, 135, 56, 114, 56, 46}};
+    unsigned columns = 63; // Stable SortColumn IDs, independent of visible order.
+    bool alignNameRight = false, alignDateRight = false;
+    bool pauseOnBlur = true, video = false, grid = true, autoSync = false, autoScale = false;
+    bool showName = true, showDate = false, truncate = true;
+    int perRow = 0, lastColor = -1;
+    std::vector<std::wstring> saved, recent;
+    bool categories() const { return (columns & 1u) != 0; }
+    bool shows(SortColumn column) const { return (columns & (1u << static_cast<int>(column))) != 0; }
+    void visit(const std::wstring& folder);
+    int savedIndex(const std::wstring& folder) const;
     SortColumn sortColumn = SortColumn::Name;
     bool ascending = true;
     uint16_t categoryMask = kAllCategories;
@@ -57,12 +71,15 @@ private:
 struct ScanResult {
     std::wstring folder;
     std::vector<FileEntry> files;
+    bool cloud = false;
     std::wstring error;
 };
 
 std::wstring normalizeDirectoryInput(const std::wstring& input);
+std::wstring foldName(const std::wstring& value);
+bool isVideoFile(const std::wstring& filename);
 bool isAudioFile(const std::wstring& filename);
-ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadata);
+ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadata, bool video = false);
 // Natural filename order, including numeric segments (take2 before take10).
 int naturalCompare(const std::wstring& left, const std::wstring& right);
 void sortFiles(std::vector<FileEntry>& files, SortColumn column, bool ascending);
