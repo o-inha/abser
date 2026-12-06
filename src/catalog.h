@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -12,6 +13,8 @@ namespace abser {
 // Category zero is unassigned; the ten named colour categories are 1..10.
 constexpr unsigned kCategoryCount = 11;
 constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 1u;
+constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
+using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
 enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5 };
 
@@ -39,6 +42,7 @@ struct Settings {
     bool pauseOnBlur = true, video = false, grid = true, autoSync = false, autoScale = false;
     bool showName = true, showDate = false, truncate = true;
     int perRow = 0, lastColor = -1;
+    int videoMaxHeight = 320; // logical pixels at 96 DPI
     std::vector<std::wstring> saved, recent;
     bool categories() const { return (columns & 1u) != 0; }
     bool shows(SortColumn column) const { return (columns & (1u << static_cast<int>(column))) != 0; }
@@ -60,12 +64,15 @@ public:
     bool save(std::wstring* error = nullptr) const;
     int category(const std::wstring& fullPath) const;
     void setCategory(const std::wstring& fullPath, int category);
+    CategoryLabels labelsFor(const std::wstring& folder) const;
+    void setLabel(const std::wstring& folder, int category, const std::wstring& name);
     const std::filesystem::path& dataFile() const { return file_; }
     Settings settings;
 
 private:
     std::filesystem::path file_;
     std::unordered_map<std::wstring, int> categories_;
+    std::map<std::wstring, CategoryLabels> labels_;
 };
 
 struct ScanResult {

@@ -14,7 +14,7 @@ void Grid::create(HWND owner, int id) {
     RegisterClassW(&cls);
     window = CreateWindowW(cls.lpszClassName,
                            L"Video thumbnails",
-                           WS_CHILD | WS_TABSTOP,
+                           WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS,
                            0,
                            0,
                            0,
@@ -122,10 +122,23 @@ void Grid::layout(RECT area, int scaleDpi, HFONT font, const Settings& s, int co
     int target = reset ? 0 : offset;
     if (keep >= 0 && keep < items && (!wasTop || resizing || keep == selected()))
         target = (topOf(keep / across) + topOf(keep / across + 1) - height) / 2;
-    scroll(target, false);
+    scroll(target, false, false);
     MoveWindow(window, area.left, area.top, width, height, TRUE);
 }
-void Grid::scroll(int to, bool animate) {
+// Docking changes the visible height only. Preserve the pixel offset, wheel
+// animation and thumbnail measurements, including wrapped captions.
+void Grid::setViewportHeight(int pixels) {
+    if (height == pixels)
+        return;
+    height = pixels;
+    const int max = maxOffset();
+    offset = std::min(offset, max);
+    goal = std::min(goal, max);
+    from = std::min(from, max);
+    SetWindowPos(window, nullptr, 0, 0, width, height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    InvalidateRect(window, nullptr, FALSE);
+}
+void Grid::scroll(int to, bool animate, bool notify) {
     goal = std::clamp(to, 0, maxOffset());
     if (animate && goal != offset) {
         started = GetTickCount64();
@@ -134,6 +147,8 @@ void Grid::scroll(int to, bool animate) {
     } else {
         KillTimer(window, 1);
         offset = goal;
+        if (notify && scrolled)
+            scrolled();
         InvalidateRect(window, nullptr, FALSE);
     }
 }
@@ -203,6 +218,8 @@ LRESULT CALLBACK Grid::proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         g->offset = g->goal + int(std::lround((g->from - g->goal) * std::pow(1. - t, 3)));
         if (t >= 1.)
             KillTimer(hwnd, 1);
+        if (g->scrolled)
+            g->scrolled();
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }

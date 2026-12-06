@@ -2,6 +2,7 @@
 #include "browser.h"
 #include "ui.h"
 #include <windowsx.h>
+#include <commctrl.h>
 #include <dwmapi.h>
 
 namespace abser {
@@ -31,7 +32,7 @@ void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT 
     window = CreateWindowExW(WS_EX_TOOLWINDOW,
                              cls.lpszClassName,
                              L"Abser",
-                             WS_POPUP,
+                             WS_POPUP | WS_CLIPCHILDREN,
                              origin.x,
                              origin.y,
                              w,
@@ -47,14 +48,22 @@ void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT 
     DwmSetWindowAttribute(window, 34, &none, sizeof(none));
     refresh();
     ShowWindow(window, SW_SHOW);
-    SetFocus(window);
+    if (editor && items[editRow].kind == Option::Rename) {
+        SetFocus(editor);
+        SendMessageW(editor, EM_SETSEL, 0, -1);
+    } else
+        SetFocus(window);
     UpdateWindow(window);
 }
-void Popup::close(bool focus) {
+void Popup::close(bool focus, bool commit) {
     if (!window)
         return;
+    if (commit)
+        commitEditor();
     HWND hwnd = window;
-    window = nullptr;
+    window = editor = nullptr;
+    editRow = -1;
+    dragging = false;
     DestroyWindow(hwnd);
     if (focus && IsWindow(previous))
         SetFocus(previous);
@@ -74,7 +83,110 @@ void Popup::refresh() {
     y = std::clamp<int>(y, work.top, work.bottom - height);
     offset = std::clamp(offset, 0, content - height);
     SetWindowPos(window, HWND_TOP, x, y, width, height, SWP_NOACTIVATE);
+    layoutEditor();
     InvalidateRect(window, nullptr, FALSE);
+}
+// A settings menu has one numeric edit. The category popover uses the
+// same borderless native edit for normal Windows selection, paste and IME.
+void Popup::layoutEditor() {
+    if (!editor) {
+        for (int i = 0; i < int(items.size()); ++i) {
+            const auto& item = items[i];
+            const bool number = item.kind == Option::Height;
+            if (!number && item.kind != Option::Rename)
+                continue;
+            editRow = i;
+            const auto text = number ? std::to_wstring(item.value) : item.label;
+            editor = CreateWindowExW(0,
+                                     L"EDIT",
+                                     text.c_str(),
+                                     WS_CHILD | WS_VISIBLE | ES_AUTOHSCROLL | (number ? ES_NUMBER | ES_RIGHT : ES_LEFT),
+                                     0,
+                                     0,
+                                     0,
+                                     0,
+                                     window,
+                                     reinterpret_cast<HMENU>(static_cast<INT_PTR>(301)),
+                                     GetModuleHandleW(nullptr),
+                                     nullptr);
+            SetWindowSubclass(editor, editorProc, 1, reinterpret_cast<DWORD_PTR>(this));
+            SendMessageW(editor, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
+            SendMessageW(editor, EM_SETLIMITTEXT, number ? 4 : 128, 0);
+            SendMessageW(editor, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, 0);
+            break;
+        }
+    }
+    if (!editor)
+        return;
+    const bool number = items[editRow].kind == Option::Height;
+    const int x = number ? width - scale(74) : scale(39), end = width - scale(number ? 34 : 38);
+    MoveWindow(editor, x, editRow * rowHeight() - offset + scale(6), end - x, scale(16), TRUE);
+}
+void Popup::commitEditor() {
+    if (!editor)
+        return;
+    auto item = items[editRow];
+    wchar_t value[130]{};
+    GetWindowTextW(editor, value, 130);
+    if (item.kind == Option::Rename) {
+        if (item.label != value) {
+            item.label = value;
+            action(item, 0);
+        }
+    } else {
+        int n = *value ? _wtoi(value) : item.value;
+        setHeight(n);
+    }
+}
+void Popup::setHeight(int value) {
+    auto& item = items[editRow];
+    value = std::clamp(value, kMinVideoHeight, kMaxVideoHeight);
+    if (item.value != value) {
+        item.value = value;
+        action(item, value);
+    }
+    SetWindowTextW(editor, std::to_wstring(value).c_str());
+    InvalidateRect(window, nullptr, FALSE);
+}
+void Popup::dragHeight(int x) {
+    int start = scale(15), end = width - scale(94);
+    setHeight(kMinVideoHeight +
+              MulDiv(std::clamp(x, start, end) - start, kMaxVideoHeight - kMinVideoHeight, end - start));
+}
+LRESULT CALLBACK Popup::editorProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
+    auto& p = *reinterpret_cast<Popup*>(data);
+    if (msg == WM_GETDLGCODE)
+        return DLGC_WANTALLKEYS;
+    if (msg == WM_KEYDOWN && p.editor) {
+        if (w == VK_ESCAPE) {
+            p.close(true, false);
+            return 0;
+        }
+        if (w == VK_RETURN || w == VK_TAB) {
+            if (p.items[p.editRow].kind == Option::Rename)
+                p.close();
+            else {
+                p.commitEditor();
+                SetFocus(p.window);
+            }
+            return 0;
+        }
+        if (w == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
+        if ((w == VK_UP || w == VK_DOWN) && p.items[p.editRow].kind == Option::Height) {
+            p.commitEditor();
+            p.setHeight(p.items[p.editRow].value + (w == VK_UP ? 1 : -1));
+            SendMessageW(hwnd, EM_SETSEL, 0, -1);
+            return 0;
+        }
+    }
+    if (msg == WM_CHAR && (w == VK_RETURN || w == VK_TAB || w == VK_ESCAPE))
+        return 0;
+    if (msg == WM_MOUSEWHEEL && p.window)
+        return SendMessageW(p.window, msg, w, l);
+    return DefSubclassProc(hwnd, msg, w, l);
 }
 int Popup::indexAt(int y) const {
     if (y < 0 || y >= height)
@@ -92,6 +204,22 @@ void Popup::choose(int x, bool keyboard, int direction) {
     if (item.disabled || item.kind == Option::Title || item.kind == Option::Hint)
         return;
     int value = !item.value;
+    if (item.kind == Option::Rename) {
+        if (keyboard || x >= width - scale(32))
+            close();
+        else
+            SetFocus(editor);
+        return;
+    }
+    if (item.kind == Option::Height) {
+        if (keyboard && direction)
+            setHeight(item.value + direction * 8);
+        else {
+            SetFocus(editor);
+            SendMessageW(editor, EM_SETSEL, 0, -1);
+        }
+        return;
+    }
     if (item.kind == Option::Choice) {
         int count = static_cast<int>(item.choices.size());
         const int start = scale(9), w = width - 2 * start;
@@ -117,6 +245,7 @@ void Popup::move(int direction) {
     }
     mouseX = -1;
     offset = std::clamp(offset, std::max(0, (hot + 1) * rowHeight() - height), hot * rowHeight());
+    layoutEditor();
     InvalidateRect(window, nullptr, FALSE);
 }
 void Popup::paint(HDC dc) {
@@ -164,7 +293,24 @@ void Popup::paint(HDC dc) {
             textDraw(dc, item.label, label, ink);
             break;
         }
+        case Option::Height: {
+            int y = top + scale(14), start = scale(15), end = width - scale(94);
+            int x = start + MulDiv(item.value - kMinVideoHeight, end - start, kMaxVideoHeight - kMinVideoHeight);
+            line(dc, start, y, end, y, RGB(74, 81, 88), scale(3));
+            line(dc, start, y, x, y, ACCENT, scale(2));
+            fill(dc, {x - scale(3), top + scale(7), x + scale(4), top + scale(21)}, ACCENT);
+            fill(dc, {width - scale(79), top + scale(3), width - scale(29), top + scale(25)}, BG);
+            label.left = width - scale(25);
+            textDraw(dc, L"px", label, MUTED, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+            break;
+        }
+        case Option::Rename:
+            swatch(dc, {p, top + scale(7), p + scale(14), top + scale(21)}, item.id);
+            fill(dc, {scale(33), top + scale(3), width - scale(33), top + scale(25)}, BG);
+            icon(dc, {width - scale(33), top, width - scale(3), top + h}, Icon::Done, GREEN, scale(18));
+            break;
         case Option::Color:
+            label.right -= scale(21);
             swatch(dc, {p, top + scale(7), p + scale(14), top + scale(21)}, item.id);
             label.left += scale(23);
             textDraw(dc, item.label, label, ink);
@@ -208,6 +354,13 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (LOWORD(w) == WA_INACTIVE)
             p->close(false);
         return 0;
+    case WM_CTLCOLOREDIT: {
+        auto dc = reinterpret_cast<HDC>(w);
+        SetBkColor(dc, BG);
+        SetTextColor(dc, TEXT);
+        SetDCBrushColor(dc, BG);
+        return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+    }
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -221,6 +374,10 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         p->paint(reinterpret_cast<HDC>(w));
         return 0;
     case WM_MOUSEMOVE: {
+        if (p->dragging) {
+            p->dragHeight(GET_X_LPARAM(l));
+            return 0;
+        }
         TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
         TrackMouseEvent(&track);
         p->hot = p->indexAt(GET_Y_LPARAM(l));
@@ -236,9 +393,28 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     // The first click on a swatch opens this popup on button down. Its
     // matching button up must not immediately select the first option.
     case WM_LBUTTONDOWN:
+        if (p->editor && GetFocus() == p->editor && p->items[p->editRow].kind == Option::Height) {
+            p->commitEditor();
+            SetFocus(hwnd);
+        }
         p->pressed = p->indexAt(GET_Y_LPARAM(l));
+        if (p->pressed >= 0 && p->items[p->pressed].kind == Option::Height &&
+            GET_X_LPARAM(l) < p->width - p->scale(83)) {
+            p->dragging = true;
+            SetCapture(hwnd);
+            p->dragHeight(GET_X_LPARAM(l));
+        }
+        return 0;
+    case WM_CAPTURECHANGED:
+        p->dragging = false;
         return 0;
     case WM_LBUTTONUP:
+        if (p->dragging) {
+            p->dragHeight(GET_X_LPARAM(l));
+            p->pressed = -1;
+            ReleaseCapture();
+            return 0;
+        }
         p->hot = p->indexAt(GET_Y_LPARAM(l));
         if (p->hot != p->pressed) {
             p->pressed = -1;
@@ -252,16 +428,18 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                                0,
                                std::max(0, int(p->items.size()) * p->rowHeight() - p->height));
         p->hot = -1;
+        p->layoutEditor();
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_KEYDOWN:
         if (w == VK_ESCAPE || w == VK_TAB)
-            p->close();
+            p->close(true, w != VK_ESCAPE);
         else if (w == VK_UP || w == VK_DOWN)
             p->move(w == VK_UP ? -1 : 1);
         else if (w == VK_RETURN || w == VK_SPACE)
             p->choose(0, true);
-        else if ((w == VK_LEFT || w == VK_RIGHT) && p->hot >= 0 && p->items[p->hot].kind == Option::Choice)
+        else if ((w == VK_LEFT || w == VK_RIGHT) && p->hot >= 0 &&
+                 (p->items[p->hot].kind == Option::Choice || p->items[p->hot].kind == Option::Height))
             p->choose(0, true, w == VK_LEFT ? -1 : 1);
         else if (w == VK_DELETE && p->hot >= 0 && p->items[p->hot].kind == Option::Location)
             p->choose(p->width);

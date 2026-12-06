@@ -17,10 +17,12 @@ class Grid {
     std::function<void(HDC, int, const Tile&)> render;
     std::function<void(int, Hit, POINT)> click;
     std::function<void(HDC, RECT)> empty;
+    std::function<void()> scrolled;
     void create(HWND owner, int id);
     void layout(RECT area, int dpi, HFONT font, const Settings& settings, int count, bool cloud, bool reset = false);
     std::pair<int, int> range() const;
     void ensure(int index);
+    void setViewportHeight(int pixels);
     Tile tile(int index) const;
     int columns() const { return across; }
     void startResize();
@@ -33,7 +35,7 @@ class Grid {
     int rowAt(int y) const;
     int topOf(int row) const;
     int anchor() const;
-    void scroll(int to, bool animate);
+    void scroll(int to, bool animate, bool notify = true);
     void paint(HDC dc);
     RECT thumb() const;
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);

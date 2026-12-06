@@ -219,16 +219,18 @@ struct App {
         if (!closing)
             SetTimer(window, TIMER_SAVE, 500, nullptr);
     }
-    HWND search{}, bookmark{}, locations{}, music{}, movies{}, gear{}, surface{};
+    HWND search{}, bookmark{}, locations{}, music{}, movies{}, gear{}, videoClip{}, surface{};
     Grid grid;
     Popup popup;
     CategoryFilter filter;
+    CategoryLabels categoryLabels;
     VideoPlayer player;
     MediaJobs jobs;
     bool cloud = false, checked = false, autoPlayWhenReady = false, frame = false;
     std::wstring query, previous, current, awaiting;
     std::vector<SortColumn> columns;
     RECT view{}, preview{};
+    bool docked = false;
     double aspect = 16.0 / 9;
     std::pair<int, int> lastRange{-1, -1};
     int lastPriority = -1;
@@ -368,6 +370,7 @@ struct App {
             grid.layout(view, dpi, font, store.settings, static_cast<int>(visible.size()), cloud, reset);
             if (reset && restore >= 0)
                 grid.ensure(restore);
+            positionVideo();
         }
         headerSort();
         scrollbars.refresh();
@@ -384,8 +387,8 @@ struct App {
         audio.stop();
         player.stop();
         frame = false;
-        ShowWindow(surface, SW_HIDE);
         playback = {};
+        positionVideo();
         waveform = {};
         invalidateTransport();
         InvalidateRect(play, nullptr, FALSE);
@@ -446,9 +449,11 @@ struct App {
                 jobs.download(value, true);
         } else if (store.settings.video) {
             frame = false;
-            ShowWindow(surface, SW_HIDE);
+            ShowWindow(videoClip, SW_HIDE);
             player.play(surface, value, store.settings.volume);
             updateAudio();
+            if (!frame)
+                positionVideo();
         } else if (audioStarting) {
             queuedPlay = value;
             queuedPaused = false;
@@ -613,6 +618,55 @@ struct App {
         ClientToScreen(window, &p);
         return {alignLeft ? p.x : r.left, r.bottom + scale(3)};
     }
+    void refreshLabels() {
+        categoryLabels = store.labelsFor(folder);
+        SendMessageW(tooltip, TTM_POP, 0, 0);
+        for (int i = 0; i < int(kCategoryCount); ++i) {
+            auto& name = categoryLabels[i];
+            if (name.empty())
+                name = COLOR_NAMES[i];
+            SetWindowTextW(filters[i], (L"Show " + name + L" category").c_str());
+            TOOLINFOW ti{sizeof(ti)};
+            ti.uFlags = TTF_IDISHWND;
+            ti.hwnd = window;
+            ti.uId = reinterpret_cast<UINT_PTR>(filters[i]);
+            ti.lpszText = name.data();
+            SendMessageW(tooltip, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+        }
+    }
+    void renameCategory(int category) {
+        if (folder.empty() || loading)
+            return;
+        const auto target = folder;
+        auto point = below(filters[category]);
+        RECT client{};
+        GetClientRect(window, &client);
+        POINT edge{client.right, 0};
+        ClientToScreen(window, &edge);
+        const int width = std::min<int>(scale(236), client.right);
+        point.x = std::min<LONG>(point.x, edge.x - width);
+        SendMessageW(tooltip, TTM_POP, 0, 0);
+        popup.show(
+            window,
+            browser(),
+            dpi,
+            font,
+            smallFont,
+            point,
+            width,
+            [this, category] {
+                return Popup::Items{{Option::Title, L"RENAME CATEGORY"},
+                                    {Option::Rename, categoryLabels[category], category},
+                                    {Option::Hint, L"Clear to restore “" + std::wstring(COLOR_NAMES[category]) + L"”"}};
+            },
+            [this, target](const Option& item, int) {
+                store.setLabel(target, item.id, item.label == COLOR_NAMES[item.id] ? L"" : item.label);
+                if (folder == target)
+                    refreshLabels();
+                dirty();
+                return false;
+            });
+    }
     void showLocations() {
         RECT client{};
         GetClientRect(window, &client);
@@ -673,12 +727,14 @@ struct App {
                                     {Option::Toggle, L"Auto-sync on select", 3, s.autoSync},
                                     {Option::Choice, L"", 4, s.grid, {L"Details", L"Thumbnails"}},
                                     {Option::Toggle, L"Auto-scale preview", 5, s.autoScale},
+                                    {Option::Hint, L"Video player max height"},
+                                    {Option::Height, L"", 10, s.videoMaxHeight},
                                     {Option::Title, L"THUMBNAIL VIEW"},
                                     {Option::Toggle, L"Filename", 6, s.showName},
                                     {Option::Toggle, L"Date modified", 7, s.showDate},
                                     {Option::Toggle, L"Truncate filename", 8, s.truncate},
                                     {Option::Title, L"THUMBNAILS PER ROW"},
-                                    {Option::Choice, L"", 9, s.perRow, {L"Auto", L"1", L"2", L"3"}}};
+                                    {Option::Choice, L"", 9, s.perRow == 0 ? 0 : s.perRow - 1, {L"Auto", L"2", L"3"}}};
             },
             [this](const Option& item, int value) {
                 auto& s = store.settings;
@@ -708,8 +764,14 @@ struct App {
                     s.truncate = value != 0;
                     break;
                 case 9:
-                    s.perRow = value;
+                    s.perRow = value == 0 ? 0 : value + 1;
                     break;
+                case 10:
+                    s.videoMaxHeight = value;
+                    if (s.video)
+                        positionVideo(true);
+                    dirty();
+                    return true;
                 }
                 setColumns();
                 layout(*this);
@@ -784,11 +846,11 @@ struct App {
             font,
             smallFont,
             point,
-            scale(164),
-            [active] {
+            scale(214),
+            [this, active] {
                 Popup::Items items;
                 for (int i = 0; i < 11; ++i)
-                    items.push_back({Option::Color, COLOR_NAMES[i], i, active == i});
+                    items.push_back({Option::Color, categoryLabels[i], i, active == i});
                 return items;
             },
             [this, value](const Option& item, int) {
@@ -871,15 +933,11 @@ struct App {
             return;
         if (store.settings.video) {
             playback = player.snapshot();
-            if (player.frameReady() != frame || std::abs(player.aspect() - aspect) > .0001) {
-                bool rescale = store.settings.autoScale && std::abs(player.aspect() - aspect) > .0001;
+            const bool showFrame = player.frameReady() && playback.state != AudioState::Finished;
+            if (showFrame != frame || std::abs(player.aspect() - aspect) > .0001) {
                 aspect = player.aspect();
-                frame = player.frameReady();
-                if (rescale)
-                    layout(*this);
-                else
-                    positionVideo();
-                InvalidateRect(window, &preview, FALSE);
+                frame = showFrame;
+                positionVideo();
                 changed = true;
             }
             if (playback.durationSeconds > 0 && playback.durationSeconds != before.durationSeconds) {
@@ -910,17 +968,103 @@ struct App {
             SetPropW(
                 window, L"Abser.Smoke.AudioState", reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(playback.state) + 1));
     }
-    void positionVideo() {
-        if (!store.settings.video)
+    // Keep a single Media Engine surface throughout a preview. Only its
+    // clipping parent moves when a tile scrolls into or out of the viewport.
+    void browserBounds(bool bottomPlayer) {
+        RECT client{};
+        GetClientRect(window, &client);
+        const auto& s = store.settings;
+        const int width = client.right, height = client.bottom, padding = scale(10);
+        const int bottom = height - scale(98);
+        docked = bottomPlayer && s.video && frame;
+        int ph = s.video ? 0 : scale(46);
+        if (docked) {
+            const double ratio = s.autoScale ? aspect : 16. / 9;
+            const int available = std::max(1, height - listTop() - scale(166));
+            ph = std::clamp(
+                int(std::lround((width - 2 * padding) / ratio)), 1, std::min(scale(s.videoMaxHeight), available));
+        }
+        preview = {padding, bottom - ph, width - padding, bottom};
+        view = {0, listTop(), width, std::max<LONG>(listTop() + scale(50), preview.top - scale(8))};
+    }
+    RECT fitted(RECT box) const {
+        const int w = box.right - box.left, h = box.bottom - box.top;
+        const int limit = std::min(h, scale(store.settings.videoMaxHeight));
+        const int vw = std::max(1, std::min(w, int(std::lround(limit * aspect))));
+        const int vh = std::max(1, std::min(limit, int(std::lround(w / aspect))));
+        const int x = box.left + (w - vw) / 2, y = box.top + (h - vh) / 2;
+        return {x, y, x + vw, y + vh};
+    }
+    bool inlineBounds(RECT& tile, RECT& clip) const {
+        if (!thumbnails() || !frame)
+            return false;
+        // Filtering can clear the list selection while playback continues.
+        // Resolve the actual playing file in the filtered, sorted index.
+        const auto file = fileIndex.find(playback.path);
+        if (file == fileIndex.end())
+            return false;
+        const auto it = std::lower_bound(visible.begin(), visible.end(), file->second);
+        if (it == visible.end() || *it != file->second)
+            return false;
+        const int row = static_cast<int>(it - visible.begin());
+        auto [first, last] = grid.range();
+        if (row < first || row >= last)
+            return false;
+        tile = grid.tile(row).image;
+        OffsetRect(&tile, view.left, view.top);
+        RECT picture = fitted(tile), onScreen{};
+        return IntersectRect(&onScreen, &picture, &view) && IntersectRect(&clip, &tile, &view);
+    }
+    void positionVideo(bool heightChanged = false) {
+        if (!store.settings.video || !frame) {
+            ShowWindow(videoClip, SW_HIDE);
+            if (!docked)
+                return;
+        }
+        RECT box{}, clip{};
+        bool inGrid = inlineBounds(box, clip);
+        const bool needDock = store.settings.video && frame && !inGrid;
+        if (docked != needDock || (needDock && heightChanged)) {
+            browserBounds(needDock);
+            if (thumbnails()) {
+                grid.setViewportHeight(view.bottom - view.top);
+                // Growing the grid can clamp the scroll offset near the end.
+                if (inGrid)
+                    inlineBounds(box, clip);
+            } else
+                scrollbars.layout(view, dpi);
+            InvalidateRect(window, nullptr, FALSE);
+            InvalidateRect(browser(), nullptr, FALSE);
+            priority(true);
+        }
+        if (!frame || !store.settings.video)
             return;
-        const int w = preview.right - preview.left, h = preview.bottom - preview.top;
-        if (w <= 0 || h <= 0)
+        if (!inGrid)
+            clip = box = preview;
+        if (IsRectEmpty(&clip))
             return;
-        int vw = std::min(w, static_cast<int>(std::round(h * aspect)));
-        int vh = std::min(h, static_cast<int>(std::round(w / aspect)));
-        MoveWindow(surface, preview.left + (w - vw) / 2, preview.top + (h - vh) / 2, vw, vh, TRUE);
-        ShowWindow(surface, frame ? SW_SHOWNA : SW_HIDE);
-        player.resize();
+        const RECT picture = fitted(box);
+        const int w = picture.right - picture.left, h = picture.bottom - picture.top;
+        RECT old{};
+        GetClientRect(surface, &old);
+        // The child retains its full size while the parent clips a partially
+        // visible image. Scrolling never seeks, reopens or pauses the file.
+        SetWindowPos(videoClip,
+                     HWND_TOP,
+                     clip.left,
+                     clip.top,
+                     clip.right - clip.left,
+                     clip.bottom - clip.top,
+                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SetWindowPos(surface,
+                     nullptr,
+                     picture.left - clip.left,
+                     picture.top - clip.top,
+                     w,
+                     h,
+                     SWP_NOACTIVATE | SWP_NOZORDER | SWP_SHOWWINDOW);
+        if (old.right != w || old.bottom != h)
+            player.resize();
     }
     ULONGLONG lastSpin = 0, lastInspect = 0;
     void jobsTick() {
@@ -1077,6 +1221,15 @@ LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWO
 LRESULT CALLBACK ButtonProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR) {
     if (message == WM_ERASEBKGND)
         return 1;
+    const int id = GetDlgCtrlID(hwnd);
+    if (id >= ID_FILTER && id < ID_FILTER + int(kCategoryCount)) {
+        if (message == WM_RBUTTONDOWN)
+            return 0;
+        if (message == WM_RBUTTONUP || message == WM_CONTEXTMENU) {
+            app->renameCategory(id - ID_FILTER);
+            return 0;
+        }
+    }
     // Owner-drawn buttons normally turn a rapid second press into a
     // double-click notification. Each press should toggle the filter.
     if (message == WM_LBUTTONDBLCLK && GetDlgCtrlID(hwnd) >= ID_FILTER)
@@ -1297,11 +1450,13 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
     bool active = index == a.selected(), last = e->path == a.previous;
     fill(dc, t.cell, active ? SELECTED : last ? PREVIOUS : PANEL);
     fill(dc, t.image, RGB(17, 19, 21));
-    auto image = a.jobs.image(e->path);
-    if (image)
-        bitmapFit(dc, t.image, image);
-    else if (e->availability == Availability::OnlineOnly)
-        drawStatus(a, dc, t.image, *e);
+    if (!(a.frame && !a.docked && e->path == a.playback.path)) {
+        auto image = a.jobs.image(e->path);
+        if (image)
+            bitmapFit(dc, t.image, image);
+        else if (e->availability == Availability::OnlineOnly)
+            drawStatus(a, dc, t.image, *e);
+    }
     if (s.categories()) {
         auto rect = t.category;
         InflateRect(&rect, -a.scale(3), -a.scale(3));
@@ -1420,12 +1575,10 @@ void layout(App& a) {
     if (w <= 0 || h <= 0)
         return;
     auto& s = a.store.settings;
-    int x = p;
-    for (HWND b : {a.open, a.bookmark, a.locations}) {
-        MoveWindow(b, x, a.scale(8), bh, bh, TRUE);
-        x += a.scale(26);
-    }
-    MoveWindow(a.path, p + a.scale(86), a.scale(12), std::max(1, w - 2 * p - a.scale(92)), a.scale(16), TRUE);
+    MoveWindow(a.open, p, a.scale(8), bh, bh, TRUE);
+    MoveWindow(a.path, p + a.scale(36), a.scale(12), std::max(1, w - 2 * p - a.scale(98)), a.scale(16), TRUE);
+    MoveWindow(a.bookmark, w - p - a.scale(50), a.scale(8), bh, bh, TRUE);
+    MoveWindow(a.locations, w - p - bh, a.scale(8), bh, bh, TRUE);
     MoveWindow(a.music, p, a.scale(38), bh, bh, TRUE);
     MoveWindow(a.movies, p + bh, a.scale(38), bh, bh, TRUE);
     MoveWindow(a.search, p + a.scale(78), a.scale(42), std::max(1, w - 2 * p - a.scale(114)), a.scale(16), TRUE);
@@ -1435,24 +1588,14 @@ void layout(App& a) {
         MoveWindow(a.filters[i], p + i * cell, a.scale(67), cell - 1, a.scale(26), TRUE);
         ShowWindow(a.filters[i], s.categories() ? SW_SHOWNA : SW_HIDE);
     }
-    int listTop = a.listTop();
-    int ph = a.scale(46);
-    if (s.video) {
-        double ratio = s.autoScale ? a.aspect : 16. / 9;
-        ph = std::clamp(static_cast<int>(std::round((w - 2 * p) / ratio)), 1, std::max(1, h - listTop - a.scale(166)));
-    }
-    a.preview = {p, h - a.scale(98) - ph, w - p, h - a.scale(98)};
-    a.view = {0, listTop, w, std::max<LONG>(listTop + a.scale(50), a.preview.top - a.scale(8))};
+    a.browserBounds(a.docked);
     ShowWindow(a.scrollbars.host(), a.thumbnails() ? SW_HIDE : SW_SHOWNA);
     ShowWindow(a.grid.window, a.thumbnails() ? SW_SHOWNA : SW_HIDE);
     if (a.thumbnails())
         a.grid.layout(a.view, a.dpi, a.font, s, static_cast<int>(a.visible.size()), a.cloud);
     else
         a.scrollbars.layout(a.view, a.dpi);
-    if (s.video)
-        a.positionVideo();
-    else
-        ShowWindow(a.surface, SW_HIDE);
+    a.positionVideo();
     MoveWindow(a.play, p, h - a.scale(88), a.scale(26), a.scale(30), TRUE);
     MoveWindow(
         a.volume, p + a.scale(27), h - a.scale(36), std::max(a.scale(40), w - 2 * p - a.scale(71)), a.scale(24), TRUE);
@@ -1578,23 +1721,15 @@ void paint(App& a, HDC dc) {
     fill(dc, r, BG);
     SelectObject(dc, a.smallFont);
     int w = r.right, h = r.bottom, p = a.scale(10);
-    fill(dc, {p + a.scale(80), a.scale(8), w - p, a.scale(32)}, PANEL);
+    fill(dc, {p + a.scale(30), a.scale(8), w - p - a.scale(56), a.scale(32)}, PANEL);
     fill(dc, {p + a.scale(54), a.scale(38), w - p - a.scale(30), a.scale(62)}, PANEL);
     icon(dc, {p + a.scale(55), a.scale(38), p + a.scale(78), a.scale(62)}, Icon::Search, MUTED, a.scale(16));
     line(dc, 0, a.listTop() - a.scale(3), w, a.listTop() - a.scale(3), LINE);
     line(dc, 0, a.preview.top - a.scale(8), w, a.preview.top - a.scale(8), LINE);
-    if (a.store.settings.video) {
-        fill(dc, a.preview, RGB(15, 17, 19));
-        if (!a.frame && !a.playback.path.empty()) {
-            if (auto thumb = a.jobs.image(a.playback.path))
-                bitmapFit(dc, a.preview, thumb);
-            if (a.playback.state == AudioState::Loading || !a.awaiting.empty()) {
-                bool loading = a.awaiting.empty() || a.jobs.downloading(a.awaiting);
-                icon(dc, a.preview, loading ? Icon::Spinner : Icon::Cloud, ACCENT, a.scale(25));
-            }
-        }
-    } else
+    if (!a.store.settings.video)
         paintWaveform(a, dc, a.preview);
+    else if (a.docked)
+        fill(dc, a.preview, RGB(15, 17, 19));
     RECT now{p + a.scale(34), h - a.scale(89), w - p, h - a.scale(68)};
     std::wstring name, detail;
     if (!a.notice.empty()) {
@@ -1658,6 +1793,14 @@ void paint(App& a, HDC dc) {
     DeleteObject(b);
 }
 
+// Let the tile underneath keep its click, drag, context menu and wheel handling.
+LRESULT CALLBACK VideoProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
+    if (msg == WM_NCHITTEST)
+        return HTTRANSPARENT;
+    if (msg == WM_MOUSEWHEEL)
+        return SendMessageW(app->browser(), msg, w, l);
+    return DefSubclassProc(hwnd, msg, w, l);
+}
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     App* a = app;
     switch (message) {
@@ -1714,6 +1857,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->music = button(ID_AUDIO, L"Audio");
         a->movies = button(ID_VIDEO, L"Video");
         a->gear = button(ID_SETTINGS, L"Settings");
+        a->videoClip = CreateWindowW(L"STATIC",
+                                     L"",
+                                     WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS | SS_BLACKRECT,
+                                     0,
+                                     0,
+                                     1,
+                                     1,
+                                     hwnd,
+                                     nullptr,
+                                     nullptr,
+                                     nullptr);
         a->surface = CreateWindowW(L"STATIC",
                                    L"",
                                    WS_CHILD | WS_CLIPSIBLINGS | SS_BLACKRECT,
@@ -1721,11 +1875,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                                    0,
                                    1,
                                    1,
-                                   hwnd,
+                                   a->videoClip,
                                    reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_SURFACE)),
                                    nullptr,
                                    nullptr);
+        SetWindowSubclass(a->videoClip, VideoProc, 1, 0);
+        SetWindowSubclass(a->surface, VideoProc, 1, 0);
         a->grid.create(hwnd, ID_GRID);
+        a->grid.scrolled = [a] { a->positionVideo(); };
         a->grid.entry = [a](int row) { return a->entry(row); };
         a->grid.selected = [a] { return a->selected(); };
         a->grid.click = [a](int row, Grid::Hit hit, POINT point) { a->clickRow(row, hit, point); };
@@ -1971,7 +2128,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                     text = e->name;
                     break;
                 case SortColumn::Category:
-                    text = COLOR_NAMES[e->category];
+                    text = a->categoryLabels[e->category];
                     break;
                 case SortColumn::Duration:
                     text = durationText(e->duration);
@@ -1994,7 +2151,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             if (auto e = a->entry(tip->iItem)) {
                 std::wstring value = e->name + L"\n";
                 if (a->store.settings.categories())
-                    value += std::wstring(COLOR_NAMES[e->category]) + L"  ·  ";
+                    value += a->categoryLabels[e->category] + L"  ·  ";
                 value += durationText(e->duration) + L"\nModified " + modifiedText(e->modified);
                 lstrcpynW(tip->pszText, value.c_str(), tip->cchTextMax);
             }
@@ -2113,6 +2270,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->folder = result->result.folder;
         a->store.settings.lastFolder = a->folder;
         a->store.settings.visit(a->folder);
+        a->refreshLabels();
         a->updateBookmark();
         SetWindowTextW(a->path, a->folder.c_str());
         SendMessageW(a->path, EM_SETSEL, a->folder.size(), a->folder.size());
@@ -2163,6 +2321,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             auto row = a->entry(static_cast<int>(lParam));
             return row && a->jobs.image(row->path) != nullptr;
         }
+        if (wParam == 8)
+            return a->docked;
+        if (wParam == 9)
+            return static_cast<LRESULT>(std::lround(a->player.snapshot().positionSeconds * 1000));
+        if (wParam == 10)
+            return a->store.settings.videoMaxHeight;
         if (wParam == 5)
             return a->store.settings.categoryMask;
         if (wParam == 6) {
@@ -2328,7 +2492,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         auto& a = application;
-        if (a.popup.handle() && msg.hwnd == a.popup.handle()) {
+        if (a.popup.handle() && (msg.hwnd == a.popup.handle() || IsChild(a.popup.handle(), msg.hwnd))) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             continue;

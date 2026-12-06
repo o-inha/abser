@@ -194,7 +194,9 @@ void readSetting(std::istringstream& line, Settings& settings) {
     } else if (name == "columns") {
         if (readNumber(line, n) && n >= 0 && n <= 63) settings.columns = n | 2;
     } else if (name == "perRow") {
-        if (readNumber(line, n) && n >= 0 && n <= 3) settings.perRow = n;
+        if (readNumber(line, n) && n >= 0 && n <= 3) settings.perRow = n == 1 ? 0 : n;
+    } else if (name == "videoMaxHeight") {
+        if (readNumber(line, n)) settings.videoMaxHeight = std::clamp(n, kMinVideoHeight, kMaxVideoHeight);
     } else if (name == "lastColor") {
         if (readNumber(line, n) && n >= -1 && n <= 10) settings.lastColor = n;
     } else if (name == "volume") {
@@ -249,6 +251,7 @@ bool MetadataStore::load(std::wstring* error) {
         return false;
     }
     Settings loadedSettings;
+    std::map<std::wstring, CategoryLabels> loadedLabels;
     std::unordered_map<std::wstring, int> loadedCategories;
     std::string raw;
     while (std::getline(input, raw)) {
@@ -259,7 +262,17 @@ bool MetadataStore::load(std::wstring* error) {
         if (!(line >> type)) continue;
         try {
             if (type == 'S') readSetting(line, loadedSettings);
-            else if (type == 'C') {
+            else if (type == 'L') {
+                unsigned category;
+                std::string path, label;
+                if ((line >> category >> std::quoted(path) >> std::quoted(label)) && onlyWhitespace(line) &&
+                    category < kCategoryCount && !path.empty() && !label.empty()) {
+                    const auto key = categoryKey(wide(path));
+                    auto name = trim(wide(label));
+                    if (!key.empty() && !name.empty() && name.size() <= 128 && name.find_first_of(L"\r\n") == name.npos)
+                        loadedLabels[key][category] = std::move(name);
+                }
+            } else if (type == 'C') {
                 int category = 0;
                 std::string path;
                 if ((line >> category >> std::quoted(path)) && onlyWhitespace(line) &&
@@ -278,6 +291,7 @@ bool MetadataStore::load(std::wstring* error) {
     }
     settings = std::move(loadedSettings);
     categories_ = std::move(loadedCategories);
+    labels_ = std::move(loadedLabels);
     return true;
 }
 
@@ -308,10 +322,15 @@ bool MetadataStore::save(std::wstring* error) const {
             out << "S col" << i << ' ' << settings.columnWidths[i] << '\n';
         out << "S columns " << settings.columns << '\n'
             << "S perRow " << settings.perRow << '\n'
+            << "S videoMaxHeight " << settings.videoMaxHeight << '\n'
             << "S lastColor " << settings.lastColor << '\n';
         for (auto [key, field] : toggles) out << "S " << key << ' ' << settings.*field << '\n';
         for (const auto& path : settings.saved) out << "S saved " << std::quoted(utf8(path)) << '\n';
         for (const auto& path : settings.recent) out << "S recent " << std::quoted(utf8(path)) << '\n';
+        for (const auto& [folder, labels] : labels_)
+            for (size_t i = 0; i < labels.size(); ++i)
+                if (!labels[i].empty())
+                    out << "L " << i << ' ' << std::quoted(utf8(folder)) << ' ' << std::quoted(utf8(labels[i])) << '\n';
         // Stable ordering makes the human-readable store easy to inspect or back up.
         std::vector<std::pair<std::wstring, int>> records(categories_.begin(), categories_.end());
         std::sort(records.begin(), records.end());
@@ -347,6 +366,23 @@ void MetadataStore::setCategory(const std::wstring& path, int category) {
     if (key.empty()) return;
     if (category == 0) categories_.erase(key);
     else categories_[key] = category;
+}
+
+CategoryLabels MetadataStore::labelsFor(const std::wstring& folder) const {
+    auto found = labels_.find(categoryKey(folder));
+    return found == labels_.end() ? CategoryLabels{} : found->second;
+}
+
+void MetadataStore::setLabel(const std::wstring& folder, int category, const std::wstring& name) {
+    if (category < 0 || category >= int(kCategoryCount)) return;
+    auto key = categoryKey(folder);
+    if (key.empty()) return;
+    std::wstring value = trim(name);
+    if (value.size() > 128 || value.find_first_of(L"\r\n") != value.npos) return;
+    auto& labels = labels_[key];
+    labels[category] = std::move(value);
+    if (std::all_of(labels.begin(), labels.end(), [](const auto& label){return label.empty();}))
+        labels_.erase(key);
 }
 
 std::wstring normalizeDirectoryInput(const std::wstring& input) {

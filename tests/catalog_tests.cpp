@@ -17,7 +17,8 @@ using namespace abser;
 
 namespace {
 void require(bool condition, const char* message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition)
+        throw std::runtime_error(message);
 }
 
 std::wstring asWide(const fs::path& value) {
@@ -33,14 +34,19 @@ std::wstring asWide(const fs::path& value) {
 void writeText(const fs::path& file, const std::string& contents) {
     std::ofstream out(file, std::ios::binary | std::ios::trunc);
     out << contents;
-    if (!out) throw std::runtime_error("Could not create fixture");
+    if (!out)
+        throw std::runtime_error("Could not create fixture");
 }
 
 struct Fixture {
-    fs::path root = fs::temp_directory_path() /
+    fs::path root =
+        fs::temp_directory_path() /
         ("abser-catalog-tests-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     Fixture() { fs::create_directories(root); }
-    ~Fixture() { std::error_code ec; fs::remove_all(root, ec); }
+    ~Fixture() {
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
 };
 
 void testEnumerationAndInput(const fs::path& root) {
@@ -60,14 +66,17 @@ void testEnumerationAndInput(const fs::path& root) {
     require(result.error.empty(), "Valid directory scan failed");
     require(result.files.size() == 4, "Scan included directories, unsupported files or nested files");
     require(result.files[0].name == L"clip.OGG" && result.files[2].name == L"take2.mp3" &&
-            result.files[3].name == L"take10.WAV", "Scan natural order incorrect");
+                result.files[3].name == L"take10.WAV",
+            "Scan natural order incorrect");
     for (const auto& file : result.files) {
         require(file.duration == -1.0, "Directory scan must not decode audio");
         require(file.modified > 0, "File modification date missing");
     }
     require(!fs::exists(audio / "metadata.txt"), "Category file leaked into audio directory");
-    require(!scanDirectory(asWide(audio / "missing"), metadata).error.empty(), "Missing directory should report an error");
-    require(!scanDirectory(asWide(audio / "readme.txt"), metadata).error.empty(), "File path should not be a directory");
+    require(!scanDirectory(asWide(audio / "missing"), metadata).error.empty(),
+            "Missing directory should report an error");
+    require(!scanDirectory(asWide(audio / "readme.txt"), metadata).error.empty(),
+            "File path should not be a directory");
     require(!scanDirectory(L"", metadata).error.empty(), "Empty input should report an error");
     require(isAudioFile(L"audio.WAVE") && !isAudioFile(L"audio.wav.exe"), "Extension filter is incorrect");
     require(isAudioFile(L"audio.AIF") && isAudioFile(L"audio.AIFF") && isAudioFile(L"audio.AIFC"),
@@ -106,13 +115,15 @@ void testMetadataRoundtrip(const fs::path& root) {
     require(metadata.save(&error) && error.empty(), "Metadata save failed");
     MetadataStore loaded(state);
     require(loaded.load(&error) && error.empty(), "Metadata reload failed");
-    require(loaded.category(file) == 10 && loaded.category(other) == 0, "Unicode/quoted category path did not roundtrip");
+    require(loaded.category(file) == 10 && loaded.category(other) == 0,
+            "Unicode/quoted category path did not roundtrip");
     require(std::fabs(loaded.settings.volume - 0.37f) < 0.00001f && loaded.settings.windowX == -600 &&
-            loaded.settings.windowWidth == 320, "Window or volume settings did not roundtrip");
+                loaded.settings.windowWidth == 320,
+            "Window or volume settings did not roundtrip");
     require(loaded.settings.columnWidths == metadata.settings.columnWidths &&
-            loaded.settings.lastFolder == metadata.settings.lastFolder &&
-            loaded.settings.categoryMask == metadata.settings.categoryMask &&
-            loaded.settings.sortColumn == SortColumn::Modified && !loaded.settings.ascending,
+                loaded.settings.lastFolder == metadata.settings.lastFolder &&
+                loaded.settings.categoryMask == metadata.settings.categoryMask &&
+                loaded.settings.sortColumn == SortColumn::Modified && !loaded.settings.ascending,
             "Filter/column/folder settings did not roundtrip");
     loaded.setCategory(file, 2);
     require(loaded.save(), "Atomic metadata replacement failed");
@@ -141,7 +152,7 @@ void testDamagedMetadata(const fs::path& root) {
     MetadataStore loaded(state);
     require(loaded.load() && loaded.category(file) == 4, "Bad rows discarded valid metadata");
     require(loaded.settings.volume == 0.8f && loaded.settings.windowWidth == 380 &&
-            loaded.settings.categoryMask == kAllCategories && loaded.settings.sortColumn == SortColumn::Name,
+                loaded.settings.categoryMask == kAllCategories && loaded.settings.sortColumn == SortColumn::Name,
             "Out-of-range settings were accepted");
     writeText(state, "INVALID FILE\nC 3 \"valid.wav\"\n");
     std::wstring error;
@@ -154,12 +165,10 @@ void testDamagedMetadata(const fs::path& root) {
 }
 
 void testSortingAndFiltering() {
-    std::vector<FileEntry> files{
-        {L"a/take10.wav", L"take10.wav", 2, 1.5, 500},
-        {L"a/take2.wav", L"take2.wav", 0, 5.0, 100},
-        {L"a/take1.wav", L"take1.wav", 10, -1.0, 200},
-        {L"a/take3.wav", L"take3.wav", 2, 1.5, 300}
-    };
+    std::vector<FileEntry> files{{L"a/take10.wav", L"take10.wav", 2, 1.5, 500},
+                                 {L"a/take2.wav", L"take2.wav", 0, 5.0, 100},
+                                 {L"a/take1.wav", L"take1.wav", 10, -1.0, 200},
+                                 {L"a/take3.wav", L"take3.wav", 2, 1.5, 300}};
     sortFiles(files, SortColumn::Name, true);
     require(files[0].name == L"take1.wav" && files[1].name == L"take2.wav" && files[3].name == L"take10.wav",
             "Natural ascending name order failed");
@@ -184,7 +193,7 @@ void testSortingAndFiltering() {
     require(naturalCompare(L"take99999999999999999999998", L"take99999999999999999999999") < 0,
             "Equal-length long numeric IDs were compared incorrectly");
     require(naturalCompare(L"take00000000000000000000002b2", L"TAKE2b3") < 0 &&
-            naturalCompare(L"TAKE02", L"take2") == 0,
+                naturalCompare(L"TAKE02", L"take2") == 0,
             "Leading zeroes or case-insensitive natural sorting failed");
     require(naturalCompare(L"take!2", L"take1") < 0 && naturalCompare(L"take_2", L"take1") > 0,
             "Punctuation adjacent to numeric runs sorted incorrectly");
@@ -204,7 +213,7 @@ void testBrowser(const fs::path& root) {
     require(scan.files.size() == 2 && scan.files[0].name == L"clip2.MP4" && scan.files[1].name == L"clip10.mov",
             "Video enumeration failed");
     require(s.pauseOnBlur && !s.autoSync && !s.autoScale && s.grid && s.showName && s.truncate && !s.showDate &&
-                !s.perRow,
+                !s.perRow && s.videoMaxHeight == 320,
             "View defaults changed");
     require(matches(scan.files[0], s, L"z") && matches(scan.files[0], s, foldName(L"P2")) &&
                 !matches(scan.files[1], s, L"p2"),
@@ -230,6 +239,11 @@ void testBrowser(const fs::path& root) {
     s.showName = false;
     s.showDate = true;
     s.perRow = 3;
+    s.videoMaxHeight = 253;
+    data.setLabel(asWide(dir), 1, L"  Good \"takes\" 日本語  ");
+    data.setLabel(asWide(root), 1, L"Discard");
+    data.setLabel(asWide(root), 10, L"Reset");
+    data.setLabel(asWide(root), 10, L" ");
     s.lastColor = 8;
     s.alignNameRight = true;
     s.alignDateRight = true;
@@ -248,13 +262,22 @@ void testBrowser(const fs::path& root) {
     MetadataStore restored(data.dataFile());
     require(data.save() && restored.load(), "Settings save failed");
     auto& r = restored.settings;
+    require(r.videoMaxHeight == 253 && restored.labelsFor(asWide(dir / "."))[1] == L"Good \"takes\" 日本語" &&
+                restored.labelsFor(asWide(root))[1] == L"Discard" && restored.labelsFor(asWide(root))[10].empty() &&
+                restored.labelsFor(asWide(dir / "other"))[1].empty(),
+            "Folder labels or player height did not round-trip");
+    writeText(root / "old.txt", "ABSER 1\nS perRow 1\nS videoMaxHeight 10000\n");
+    MetadataStore legacy(root / "old.txt");
+    require(legacy.load() && !legacy.settings.perRow && legacy.settings.videoMaxHeight == kMaxVideoHeight,
+            "Invalid height or retired one-column setting was not normalized");
     require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video && !r.grid && r.autoScale &&
                 r.autoSync && !r.truncate && !r.showName && r.showDate && r.perRow == 3 && r.lastColor == 8 &&
                 r.alignNameRight && r.alignDateRight && !r.pauseOnBlur,
             "View preferences not restored");
     require(gridColumns(264, 264, 520, 0) == 1 && gridColumns(527, 264, 520, 0) == 1 &&
                 gridColumns(528, 264, 520, 0) == 2 && gridColumns(2800, 264, 520, 0) == 10 &&
-                gridColumns(320, 264, 520, 3) == 3 && gridColumns(1700, 264, 520, 1) == 4,
+                gridColumns(320, 264, 520, 3) == 3 && gridColumns(1700, 264, 520, 2) == 4 &&
+                gridColumns(1700, 264, 520, 1) == 6,
             "Responsive grid incorrect");
     auto measure = [](const std::wstring& v) { return static_cast<int>(v.size()); };
     auto name = abbreviate(L"VeryVeryLongName.mp4", 11, measure);

@@ -49,7 +49,7 @@ inline bool matches(const FileEntry& file, const Settings& settings, const std::
 
 inline int gridColumns(int clientWidth, int target, int maximum, int chosen) {
     const int automatic = std::max(1, clientWidth / std::max(1, target));
-    if (chosen == 0)
+    if (chosen <= 1)
         return automatic;
     return std::max(chosen, (clientWidth + maximum - 1) / maximum);
 }

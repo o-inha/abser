@@ -509,9 +509,16 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-default.bmp");
     RECT pathRect{}, playRect{}, volumeRect{};
     GetWindowRect(path, &pathRect);
+    RECT openRect{}, saveRect{}, locationsRect{};
+    GetWindowRect(childControl(process.window, 102), &openRect);
+    GetWindowRect(childControl(process.window, 106), &saveRect);
+    GetWindowRect(childControl(process.window, 107), &locationsRect);
+    require(openRect.right <= pathRect.left && pathRect.right <= saveRect.left && saveRect.right <= locationsRect.left,
+            "Toolbar order must be folder, path, save, locations");
     require(pathRect.bottom - pathRect.top <= MulDiv(24, dpi, 96), "Address field is not compact");
     require((GetWindowLongPtrW(path, GWL_EXSTYLE) & WS_EX_CLIENTEDGE) == 0 &&
-            (GetWindowLongPtrW(path, GWL_STYLE) & WS_BORDER) == 0, "Address field still has a native border");
+                (GetWindowLongPtrW(path, GWL_STYLE) & WS_BORDER) == 0,
+            "Address field still has a native border");
     HWND play = childControl(process.window, kPlay), volume = childControl(process.window, kVolume);
     require(play && volume, "Transport or volume control is missing");
     GetWindowRect(play, &playRect); GetWindowRect(volume, &volumeRect);
@@ -585,6 +592,30 @@ int run(const std::filesystem::path& executable) {
     require(count() == 1, "Immediate case-insensitive search failed");
     SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L""));
     require(count() == kFixtureCount, "Clearing search did not reset list");
+    HWND red = childControl(process.window, kFilter + 1);
+    auto redCaption = [&] {
+        wchar_t name[256]{};
+        SendMessageW(red, WM_GETTEXT, 256, reinterpret_cast<LPARAM>(name));
+        return std::wstring(name);
+    };
+    auto rename = [&](const wchar_t* label, bool cancel = false) {
+        SendMessageW(red, WM_RBUTTONUP, 0, MAKELPARAM(8, 9));
+        HWND popup = getPopup(), input = GetDlgItem(popup, 301);
+        require(input && IsWindowVisible(input), "Missing category label editor");
+        SendMessageW(input, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(label));
+        if (!cancel)
+            captureWindow(popup, L"ui-smoke-rename.bmp");
+        key(input, cancel ? VK_ESCAPE : VK_RETURN);
+        waitFor([&] { return !IsWindow(popup); }, "Rename editor did not close");
+    };
+    rename(L"Favourites");
+    require(redCaption() == L"Show Favourites category", "Right-click rename did not change the label");
+    rename(L"Cancelled", true);
+    require(redCaption() == L"Show Favourites category", "Escape committed an unwanted rename");
+    openByEnter(process, path, list, empty, 0);
+    require(redCaption() == L"Show Red category", "Custom label leaked into a different folder");
+    openByEnter(process, path, list, audio, kFixtureCount);
+    require(redCaption() == L"Show Favourites category", "Custom label was not restored for this folder");
     button(106);
     button(107);
     HWND locations = getPopup();
@@ -755,6 +786,16 @@ int run(const std::filesystem::path& executable) {
     HWND grid = childControl(process.window, 112), surface = childControl(process.window, 113);
     waitFor([&] { return grid && IsWindowVisible(grid) && count() == 14; }, "Video grid did not load");
     require(!IsWindowVisible(list) && query(1) == 1, "Narrow thumbnail mode did not default to one per row");
+    RECT full{}, transport{}, picture{}, viewport{};
+    GetWindowRect(grid, &full);
+    GetWindowRect(play, &transport);
+    require(!IsWindowVisible(surface) && !query(8) && transport.top - full.bottom <= MulDiv(22, dpi, 96),
+            "Empty player reserved space before the first video");
+    captureWindow(process.window, L"ui-smoke-idle.bmp");
+    auto wheel = [&](int ticks) {
+        SendMessageW(grid, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(ticks * WHEEL_DELTA)), 0);
+        pumpFor(230);
+    };
     focusControl(process.window, grid);
     key(grid, VK_DOWN);
     waitFor(
@@ -762,6 +803,28 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return surface && IsWindowVisible(surface); }, "Preview surface never became visible");
     pumpFor(400);
     captureWindow(process.window, L"ui-smoke-video.bmp");
+    GetWindowRect(surface, &picture);
+    GetWindowRect(grid, &viewport);
+    require(!query(8) && picture.top >= viewport.top && picture.bottom < viewport.bottom &&
+                viewport.bottom == full.bottom,
+            "Video did not play inside its thumbnail");
+    const auto startTime = query(9);
+    wheel(-4);
+    GetWindowRect(surface, &picture);
+    GetWindowRect(grid, &viewport);
+    require(query(8) && picture.top >= viewport.bottom && viewport.bottom < full.bottom && IsWindowVisible(surface),
+            "Video did not dock when scrolled out of view");
+    const auto dockTime = query(9);
+    require(dockTime > startTime + 60 && audioState(process) == 3, "Playback restarted or stalled on docking");
+    captureWindow(process.window, L"ui-smoke-docked.bmp");
+    wheel(4);
+    GetWindowRect(surface, &picture);
+    GetWindowRect(grid, &viewport);
+    require(!query(8) && picture.top >= viewport.top && picture.bottom < viewport.bottom &&
+                viewport.bottom == full.bottom,
+            "Returning to the thumbnail did not restore the viewport");
+    require(query(9) > dockTime + 60 && audioState(process) == 3,
+            "Playback restarted or stalled on return to thumbnail");
     key(grid, VK_SPACE);
     waitAudioState(process, 4, "Space failed to pause video");
     key(grid, VK_SPACE);
@@ -778,9 +841,25 @@ int run(const std::filesystem::path& executable) {
         "Portrait video did not fit inside the default preview");
     SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
     waitAudioState(process, 4, "Switching apps did not pause video");
+    wheel(-6);
+    require(query(8) && audioState(process) == 4, "Paused frame did not follow scrolling");
     button(111);
     settings = getPopup();
     menuClick(settings, 5);
+    HWND heightField = GetDlgItem(settings, 301);
+    require(heightField && IsWindowVisible(heightField) && query(10) == 320, "Missing maximum-height field or default");
+    menuClick(settings, 7, 13);
+    require(query(10) < 260, "Height slider did not jump to the clicked position");
+    auto setHeight = [&](const wchar_t* value, int expected) {
+        focusControl(settings, heightField);
+        SendMessageW(heightField, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(value));
+        key(heightField, VK_RETURN);
+        waitFor([&] { return query(10) == expected; }, "Typed height did not apply");
+    };
+    setHeight(L"189", 189);
+    GetClientRect(surface, &picture);
+    require(std::abs(int(picture.bottom) - MulDiv(189, dpi, 96)) <= 1, "Maximum height was ignored");
+    setHeight(L"400", 400);
     dismiss(settings);
     RECT expanded{};
     GetClientRect(surface, &expanded);
@@ -793,6 +872,8 @@ int run(const std::filesystem::path& executable) {
     settings = getPopup();
     menuClick(settings, 5);
     dismiss(settings);
+    wheel(8);
+    require(!query(8), "Visible portrait video stayed docked");
     SendMessageW(process.window, WM_ENTERSIZEMOVE, 0, 0);
     SetWindowPos(process.window, nullptr, 20, 20, MulDiv(640, dpi, 96), MulDiv(740, dpi, 96), SWP_NOZORDER);
     SendMessageW(process.window, WM_EXITSIZEMOVE, 0, 0);
@@ -808,9 +889,11 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-grid.bmp");
     button(111);
     settings = getPopup();
-    menuClick(settings, 8);
-    menuClick(settings, 9);
-    menuClick(settings, 11, 65);
+    menuClick(settings, 10);
+    menuClick(settings, 11);
+    menuClick(settings, 13, 85);
+    require(query(1) == 3, "Three thumbnails per row setting failed");
+    menuClick(settings, 13, 50);
     require(query(1) == 2, "Fixed thumbnail count was not applied");
     captureWindow(process.window, L"ui-smoke-wrapped.bmp");
     menuClick(settings, 4, 20);
@@ -819,6 +902,9 @@ int run(const std::filesystem::path& executable) {
     dismiss(settings);
     captureWindow(process.window, L"ui-smoke-video-details.bmp");
     waitFor([&] { return query(4, 1) != 0; }, "Windows did not supply a thumbnail for local MP4", 5000);
+    require(query(8) && IsWindowVisible(surface), "Details view did not show the active player");
+    key(list, VK_ESCAPE);
+    waitFor([&] { return !query(8) && !IsWindowVisible(surface); }, "Stop left an empty preview slot");
     button(108);
     waitFor([&] { return IsWindowVisible(list) && count() == 0 && !IsWindowVisible(surface); },
             "Audio mode did not hide video");
@@ -862,6 +948,8 @@ int run(const std::filesystem::path& executable) {
     require(saved.find("ABSER 1") == 0, "Saved metadata format is invalid");
     require(saved.find("S saved ") != std::string::npos && saved.find("S recent ") != std::string::npos,
             "Saved or recent locations not persisted");
+    require(saved.find("S videoMaxHeight 400")!=std::string::npos && saved.find("Favourites")!=std::string::npos,
+            "Player height or custom label missing from AppData");
     require(saved.find("S folder ") != std::string::npos, "Last folder was not remembered");
     require(saved.find("S col1 ") != std::string::npos, "Column width was not remembered");
     require(saved.find("S alignNameRight 1") != std::string::npos,
