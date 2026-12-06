@@ -830,14 +830,23 @@ int run(const std::filesystem::path& executable) {
     waitFor([&]{return IsWindowVisible(zoom);},"Inline enlarge button missing on hover");
     RECT original{}, large{}, after{};
     GetWindowRect(process.window,&original);
-    SendMessageW(zoom,WM_LBUTTONUP,0,0);
+    auto clickControl=[&](HWND target){
+        RECT r{};
+        GetWindowRect(target,&r);
+        clickScreen({(r.left+r.right)/2,(r.top+r.bottom)/2});
+        pumpFor(70);
+    };
+    captureWindow(process.window,L"ui-smoke-hover.bmp");
+    clickControl(zoom);
     GetWindowRect(surface,&large);
     GetWindowRect(process.window,&after);
     require(query(13) && EqualRect(&original,&after) && large.right-large.left>picture.right-picture.left &&
             (large.right>original.right || large.left<original.left), "Enlarged video must overflow without resizing Abser");
-    SendMessageW(surface,WM_LBUTTONUP,0,0);
+    clickControl(surface);
     require(!query(13) && IsWindowVisible(surface), "Inline collapse failed");
     RECT track{}; GetClientRect(bar,&track);
+    clickControl(bar);
+    waitFor([&]{return query(9)>2850 && query(9)<3750;},"Clicking the seek bar did not skip to the midpoint");
     SendMessageW(bar,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(track.right/2,1));
     SendMessageW(bar,WM_MOUSEMOVE,MK_LBUTTON,MAKELPARAM(track.right/3,1));
     SendMessageW(bar,WM_LBUTTONUP,0,MAKELPARAM(track.right/5,1));
@@ -856,9 +865,9 @@ int run(const std::filesystem::path& executable) {
     require(query(8) && picture.top >= viewport.bottom && viewport.bottom < full.bottom && IsWindowVisible(surface),
             "Video did not dock when scrolled out of view");
     require(IsWindowVisible(bar),"Docked seek bar missing");
-    SendMessageW(surface,WM_LBUTTONUP,0,0);
+    clickControl(surface);
     require(query(13),"Docked video did not enlarge");
-    SendMessageW(surface,WM_LBUTTONUP,0,0);
+    clickControl(surface);
     require(!query(13),"Docked video did not collapse");
     const auto dockTime = query(9);
     require(dockTime > startTime + 60 && audioState(process) == 3, "Playback restarted or stalled on docking");
@@ -963,7 +972,7 @@ int run(const std::filesystem::path& executable) {
     key(list, VK_ESCAPE);
     waitFor([&] { return !query(8) && !IsWindowVisible(surface); }, "Stop left an empty preview slot");
     button(108);
-    waitFor([&] { return IsWindowVisible(list) && count() == 0 && !IsWindowVisible(surface); },
+    waitFor([&] { return IsWindowVisible(list) && count() == 0 && !IsWindowVisible(surface) && !query(14); },
             "Audio mode did not hide video");
     openByEnter(process,path,list,audio,kFixtureCount);
     button(109);
@@ -1031,6 +1040,28 @@ int run(const std::filesystem::path& executable) {
     calendar=openCalendar();
     calendarClick(calendar,60,360);
     waitFor([&]{return count()==2;},"Clear date filter failed");
+    std::filesystem::create_directories(videos/L"Subvideos");
+    std::filesystem::create_directories(videos/L"Empty");
+    makeVideo(videos/L"Subvideos"/L"Nested movie.mp4",false);
+    button(109);
+    waitFor([&]{return count()==15;},"Did not find the nested video");
+    button(111);
+    settings=getPopup();
+    menuClick(settings,7,80);
+    menuClick(settings,16,85);
+    dismiss(settings);
+    captureWindow(process.window,L"ui-smoke-nested-videos.bmp");
+    button(111);
+    settings=getPopup();
+    menuClick(settings,3);
+    dismiss(settings);
+    waitFor([&]{return count()==16 && query(1)==3;},"Video folders missing from grid");
+    captureWindow(process.window,L"ui-smoke-folder-grid.bmp");
+    GetWindowRect(grid,&viewport);
+    clickScreen({viewport.left+MulDiv(33,dpi,96),viewport.top+MulDiv(18,dpi,96)});
+    waitFor([&]{return count()==1;},"Click did not open first folder in descending order");
+    key(grid,VK_BACK);
+    waitFor([&]{return count()==16;},"Backspace did not return to the parent");
     std::cout << "Saved locations, immediate search, settings, columns, MP4 grid, preview, focus pause and resize "
                  "anchors passed.\n";
     PostMessageW(process.window, WM_CLOSE, 0, 0);

@@ -51,7 +51,7 @@ constexpr UINT WM_SCAN = WM_APP + 1, WM_DURATION = WM_APP + 2, WM_AUDIO = WM_APP
 constexpr UINT TIMER_UI = 1, TIMER_SAVE = 2, TIMER_CHECK = 3;
 constexpr int ID_PATH = 101, ID_CALENDAR = 102, ID_LIST = 103, ID_VOLUME = 104, ID_PLAY = 105, ID_FILTER = 200;
 constexpr int ID_MUTE = 106, ID_LOCATIONS = 107, ID_AUDIO = 108, ID_VIDEO = 109, ID_SEARCH = 110, ID_SETTINGS = 111,
-              ID_GRID = 112, ID_SURFACE = 113, ID_NAME_SORT = 114, ID_DATE_SORT = 115;
+              ID_GRID = 112, ID_NAME_SORT = 114, ID_DATE_SORT = 115;
 constexpr const wchar_t* names[] = {L"Cat", L"Filename", L"Duration", L"Date modified", L"Preview", L"Status", L"Path"};
 struct App;
 void layout(App& a);
@@ -209,7 +209,7 @@ struct App {
     AudioSnapshot playback;
     WaveformSnapshot waveform;
     uint64_t dragSerial = 0;
-    std::wstring savedSelection;
+    std::wstring savedSelection, addressAtScanStart;
     int scale(int value) const { return MulDiv(value, static_cast<int>(dpi), 96); }
     int logical(int value) const { return MulDiv(value, 96, static_cast<int>(dpi)); }
     int selected() const { return ListView_GetNextItem(list, -1, LVNI_SELECTED); }
@@ -572,6 +572,7 @@ struct App {
             return;
         notice.clear();
         loading = true;
+        addressAtScanStart = contents(path);
         savedSelection.clear();
         if (auto f = entry(selected()))
             savedSelection = f->path;
@@ -971,7 +972,7 @@ struct App {
             }
             return;
         }
-        if (hit == Grid::Hit::Cloud) {
+        if (hit == Grid::Hit::Cloud && (!thumbnails() || file->availability != Availability::Local)) {
             if (onlineOnly(row)) {
                 jobs.download(file->path);
                 InvalidateRect(browser(), nullptr, FALSE);
@@ -1146,7 +1147,6 @@ struct App {
         }
         if (!inGrid)
             box = clip = preview;
-        // Leave the letterbox area to the dark grid or transport background.
         if (heightChanged && inGrid)
             InvalidateRect(grid.window, nullptr, FALSE);
         if (IsRectEmpty(&clip))
@@ -2383,8 +2383,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->store.settings.visit(a->folder);
         a->refreshLabels();
         a->updateBookmark();
-        SetWindowTextW(a->path, a->folder.c_str());
-        SendMessageW(a->path, EM_SETSEL, a->folder.size(), a->folder.size());
+        // The user may already be entering the next location while the
+        // background scan finishes. Keep newer text and keyboard focus.
+        if (contents(a->path) == a->addressAtScanStart) {
+            SetWindowTextW(a->path, a->folder.c_str());
+            SendMessageW(a->path, EM_SETSEL, a->folder.size(), a->folder.size());
+        }
         a->cloud = result->result.cloud;
         a->files = std::move(result->result.files);
         for (auto& file : a->files)
@@ -2396,7 +2400,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         std::wstring title = L"Abser  ·  " + std::filesystem::path(a->folder).filename().wstring();
         SetWindowTextW(hwnd, title.c_str());
         a->dirty();
-        if (!a->popup.handle() && GetFocus() != a->search && GetActiveWindow() == hwnd)
+        if (!a->popup.handle() && GetFocus() != a->search && GetFocus() != a->path && GetActiveWindow() == hwnd)
             SetFocus(a->browser());
         return 0;
     }
@@ -2432,6 +2436,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             auto row = a->entry(static_cast<int>(lParam));
             return row && a->jobs.image(row->path) != nullptr;
         }
+        if (wParam == 14)
+            return a->loading;
         if (wParam == 12)
             return a->store.settings.muted;
         if (wParam == 13)
