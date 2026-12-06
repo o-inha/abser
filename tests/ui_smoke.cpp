@@ -844,6 +844,23 @@ int run(const std::filesystem::path& executable) {
     require(query(13) && EqualRect(&original, &after) && large.right - large.left > picture.right - picture.left &&
                 (large.right > original.right || large.left < original.left),
             "Enlarged video must overflow without resizing Abser");
+    MONITORINFO monitor{sizeof(monitor)};
+    GetMonitorInfoW(MonitorFromWindow(process.window, MONITOR_DEFAULTTONEAREST), &monitor);
+    const auto work = monitor.rcWork;
+    if (work.right - work.left > large.right - large.left + MulDiv(50, dpi, 96)) {
+        const int width = original.right - original.left;
+        for (bool right : {false, true}) {
+            SetWindowPos(process.window, nullptr, right ? work.right - width : work.left, original.top,
+                         0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            GetWindowRect(surface, &large);
+            GetWindowRect(process.window, &after);
+            require(large.left >= work.left && large.right <= work.right &&
+                        (right ? large.left < after.left : large.right > after.right),
+                    "Preview did not expand away from screen edge");
+        }
+        SetWindowPos(process.window, nullptr, original.left, original.top, 0, 0,
+                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
     clickControl(surface);
     require(!query(13) && IsWindowVisible(surface), "Inline collapse failed");
     RECT track{};
@@ -1036,14 +1053,20 @@ int run(const std::filesystem::path& executable) {
                 return calendar && IsWindowVisible(calendar);
             },
             "Calendar popup missing");
+        pumpFor(60);
         return calendar;
     };
     auto calendarClick = [&](HWND c, int x, int y) {
-        SendMessageW(c, WM_LBUTTONUP, 0, MAKELPARAM(MulDiv(x, dpi, 96), MulDiv(y, dpi, 96)));
+        POINT pt{MulDiv(x, dpi, 96), MulDiv(y, dpi, 96)};
+        ClientToScreen(c, &pt);
+        clickScreen(pt);
+        pumpFor(70);
     };
     HWND calendar = openCalendar();
     calendarClick(calendar, 220, 21);
     SendMessageW(GetDlgItem(calendar, 412), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"18:00"));
+    RedrawWindow(calendar, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+    pumpFor(60);
     captureWindow(calendar, L"ui-smoke-calendar.bmp");
     calendarClick(calendar, 220, 360);
     waitFor([&] { return count() == 1; }, "Daily filename time filter failed");
@@ -1072,6 +1095,15 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return count() == 1; }, "Click did not open first folder in descending order");
     key(grid, VK_BACK);
     waitFor([&] { return count() == 16; }, "Backspace did not return to the parent");
+    auto remoteClip = videos / L"Online only video.mp4";
+    makeVideo(remoteClip, false);
+    require(SetFileAttributesW(remoteClip.c_str(), FILE_ATTRIBUTE_OFFLINE), "Cannot mark video offline");
+    key(grid, VK_F5);
+    waitFor([&] { return count() == 17 && query(6, 2); }, "Video placeholder not detected");
+    pumpFor(200);
+    captureWindow(process.window, L"ui-smoke-video-badges.bmp");
+    require(GetFileAttributesW(remoteClip.c_str()) & FILE_ATTRIBUTE_OFFLINE, "Viewing a tile hydrated its file");
+    SetFileAttributesW(remoteClip.c_str(), FILE_ATTRIBUTE_NORMAL);
     std::cout << "Saved locations, immediate search, settings, columns, MP4 grid, preview, focus pause and resize "
                  "anchors passed.\n";
     PostMessageW(process.window, WM_CLOSE, 0, 0);
