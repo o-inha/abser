@@ -595,8 +595,9 @@ int run(const std::filesystem::path& executable) {
     waitAudioState(process,3,"Down did not audition after filter changes");
     SendMessageW(process.window,WM_ACTIVATEAPP,FALSE,0);
     waitAudioState(process,4,"Switching apps did not pause the audio");
-    require(PostMessageW(list, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(list), MAKELPARAM(-1, -1)) != FALSE,
-            "Could not open category context menu");
+    RECT firstRect=remoteRect(process,list,LVM_GETITEMRECT,0,{LVIR_BOUNDS,0,0,0});
+    POINT firstCat{MulDiv(16,dpi,96),(firstRect.top+firstRect.bottom)/2};
+    ClientToScreen(list,&firstCat);clickScreen(firstCat);
     HWND popup=getPopup();
     captureWindow(popup,L"ui-smoke-menu.bmp");
     menuClick(popup,1);
@@ -640,6 +641,7 @@ int run(const std::filesystem::path& executable) {
         modifierClick(modifier,childControl(process.window,kFilter+1));
         require(count()==2&&query(5)==2,"Modifier click did not solo the chosen colour");
         modifierClick(modifier,childControl(process.window,kFilter+1));
+        if(query(5)!=oldMask)std::cerr<<"Modifier "<<modifier<<" mask "<<query(5)<<" expected "<<oldMask<<" count "<<count()<<"\n";
         require(count()==kFixtureCount&&query(5)==oldMask,"Ending solo did not restore the previous filters");
     }
     button(kFilter+2);
@@ -701,7 +703,7 @@ int run(const std::filesystem::path& executable) {
     dismiss(cols);
     auto videos=root/L"Video files";
     std::filesystem::create_directories(videos);
-    for(int i=1;i<=14;++i)makeVideo(videos/(L"Example long video filename with a number "+std::to_wstring(i)+L".mp4"));
+    for(int i=1;i<=14;++i)makeVideo(videos/(L"Example long video filename with a number "+std::to_wstring(i)+L".mp4"),i==13);
     openByEnter(process,path,list,videos,0);
     button(109);
     HWND grid=childControl(process.window,112),surface=childControl(process.window,113);
@@ -715,7 +717,17 @@ int run(const std::filesystem::path& executable) {
     key(grid,VK_SPACE);waitAudioState(process,3,"Space failed to resume video");
     key(grid,VK_DOWN);
     waitFor([&]{return SendMessageW(list,LVM_GETNEXTITEM,-1,LVNI_SELECTED)==1 && query(3);},"Video arrow navigation failed");
+    RECT contained{};
+    waitFor([&]{GetClientRect(surface,&contained);return contained.bottom>contained.right && contained.right>0;},
+        "Portrait video did not fit inside the default preview");
     SendMessageW(process.window,WM_ACTIVATEAPP,FALSE,0);waitAudioState(process,4,"Switching apps did not pause video");
+    button(111);settings=getPopup();menuClick(settings,5);dismiss(settings);
+    RECT expanded{};
+    GetClientRect(surface,&expanded);GetClientRect(process.window,&client);
+    require(expanded.bottom>contained.bottom && expanded.right>=client.right-MulDiv(22,dpi,96)
+        && std::abs(expanded.right*4-expanded.bottom*3)<=4,"Auto-scale should expand a portrait video at its original aspect ratio");
+    captureWindow(process.window,L"ui-smoke-portrait.bmp");
+    button(111);settings=getPopup();menuClick(settings,5);dismiss(settings);
     SendMessageW(process.window,WM_ENTERSIZEMOVE,0,0);
     SetWindowPos(process.window,nullptr,20,20,MulDiv(640,dpi,96),MulDiv(740,dpi,96),SWP_NOZORDER);
     SendMessageW(process.window,WM_EXITSIZEMOVE,0,0);

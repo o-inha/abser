@@ -67,9 +67,18 @@ public:
     ~FolderWorker() { { std::lock_guard<std::mutex> lock(mutex_); quit_ = true; ++generation_; } cv_.notify_one(); thread_.join(); }
     uint64_t request(std::wstring path, const MetadataStore& store) {
         std::lock_guard<std::mutex> lock(mutex_); path_ = std::move(path); store_ = store; pending_ = true;
+        durations_ = needsDuration(store.settings);
         auto result = ++generation_; cv_.notify_one(); return result;
     }
+    void setView(const Settings& s) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        durations_ = needsDuration(s);
+        if(durations_)cv_.notify_one();
+    }
 private:
+    static bool needsDuration(const Settings& s) {
+        return s.sortColumn==SortColumn::Duration || (!(s.video && s.grid) && s.shows(SortColumn::Duration));
+    }
     void run() {
         struct ComApartment {
             HRESULT result=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -87,6 +96,12 @@ private:
             auto batch = std::make_unique<DurationMessage>(); batch->generation = generation;
             auto lastPost = std::chrono::steady_clock::now();
             for (const auto& file : files) {
+                // The thumbnail grid has no duration label. Do not open
+                // every local video for metadata while browsing in it.
+                if (!durations_) {
+                    std::unique_lock<std::mutex> lock(mutex_);
+                    cv_.wait(lock,[&]{return durations_ || generation_.load()!=generation;});
+                }
                 if (generation_.load() != generation) break;
                 if(file.availability==Availability::OnlineOnly ||
                    (file.availability==Availability::Synced && recallRequired(GetFileAttributesW(file.path.c_str()))))continue;
@@ -102,7 +117,7 @@ private:
         }
     }
     HWND window_; std::mutex mutex_; std::condition_variable cv_; bool quit_ = false, pending_ = false;
-    std::atomic<uint64_t> generation_{0}; std::wstring path_; MetadataStore store_; std::thread thread_;
+    std::atomic<uint64_t> generation_{0}; std::atomic<bool> durations_{true}; std::wstring path_; MetadataStore store_; std::thread thread_;
 };
 
 struct App {
@@ -161,6 +176,7 @@ struct App {
     }
     void headerSort(){InvalidateRect(ListView_GetHeader(list),nullptr,FALSE);}
     void setColumns(bool force=false){
+        if(worker)worker->setView(store.settings);
         auto next=visibleColumns(store.settings,cloud);
         if(!force && next==columns)return;
         if(!force)rememberWidths();
@@ -574,6 +590,9 @@ LRESULT CALLBACK EditProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PT
 }
 LRESULT CALLBACK ButtonProc(HWND hwnd,UINT message,WPARAM wParam,LPARAM lParam,UINT_PTR,DWORD_PTR) {
     if(message==WM_ERASEBKGND)return 1;
+    // Owner-drawn buttons normally turn a rapid second press into a
+    // double-click notification. Each press should toggle the filter.
+    if(message==WM_LBUTTONDBLCLK && GetDlgCtrlID(hwnd)>=ID_FILTER)message=WM_LBUTTONDOWN;
     return DefSubclassProc(hwnd,message,wParam,lParam);
 }
 RECT volumeChannel(HWND hwnd) {
@@ -630,7 +649,7 @@ LRESULT CALLBACK HeaderProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_
         if(msg==WM_RBUTTONUP)ClientToScreen(hwnd,&pt);
         app->columnMenu(pt);return 0;
     }
-    if(msg==WM_LBUTTONDOWN && (modifiedClick() || (w&(MK_CONTROL|MK_SHIFT)))){
+    if((msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK) && (modifiedClick() || (w&(MK_CONTROL|MK_SHIFT)))){
         HDHITTESTINFO hit{};hit.pt={GET_X_LPARAM(l),GET_Y_LPARAM(l)};
         int i=static_cast<int>(SendMessageW(hwnd,HDM_HITTEST,0,reinterpret_cast<LPARAM>(&hit)));
         if(i>=0 && i<static_cast<int>(app->columns.size()) && (hit.flags&HHT_ONHEADER)) {
@@ -994,6 +1013,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT message,WPARAM wParam,LPARAM lParam) 
             if(i<0||i>=int(a->columns.size()))return 0;
             auto col=a->columns[i];auto& s=a->store.settings;
             if(col==s.sortColumn)s.ascending=!s.ascending;else{s.sortColumn=col;s.ascending=true;}
+            a->worker->setView(s);
             a->rebuild();a->dirty();return 0;
         }
         case NM_CUSTOMDRAW:{
