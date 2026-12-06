@@ -203,37 +203,56 @@ void testSortingAndFiltering() {
             "Windows Unicode case-insensitive text comparison failed");
 #endif
 }
-void testFoldersAndDates(const fs::path& root){
-    const auto dir=root/"tree";
-    fs::create_directories(dir/"Alpha"/"inside");
-    fs::create_directories(dir/"Zulu");
-    writeText(dir/"track.wav","x");
-    writeText(dir/"Alpha"/"inside"/"song.wav","x");
-    writeText(dir/"Alpha"/"inside"/"clip.mp4","x");
-    MetadataStore db(root/"folders.txt");
-    auto& s=db.settings;
-    require(!s.scanFolders && !s.showFolders && s.separatePaths,"Wrong folder defaults");
-    s.showFolders=true;s.ascending=false;
-    auto result=scanDirectory(asWide(dir),db);
-    require(result.files.size()==3 && result.files[0].name==L"Zulu" && result.files[1].directory && !result.files[2].directory,"Folders-first descending sort failed");
-    s.scanFolders=true;
-    result=scanDirectory(asWide(dir),db,true);
-    require(result.files.size()==1 && result.files[0].subdir==asWide(fs::path("Alpha")/"inside"),"Relative video path failed");
-    result=scanDirectory(asWide(dir),db);
-    require(result.files.size()==2 && !result.files[0].directory && !result.files[1].directory,"Scan did not override Show");
-    require(scanDirectory(asWide(dir),db,false,[]{return true;}).files.empty(),"Scan cancellation failed");
-    s.remember(asWide(dir));s.video=true;s.remember(asWide(dir/"Alpha"));s.muted=true;
+void testFoldersAndDates(const fs::path& root) {
+    const auto dir = root / "tree";
+    fs::create_directories(dir / "Alpha" / "inside");
+    fs::create_directories(dir / "Zulu");
+    writeText(dir / "track.wav", "x");
+    writeText(dir / "Alpha" / "inside" / "song.wav", "x");
+    writeText(dir / "Alpha" / "inside" / "clip.mp4", "x");
+    MetadataStore db(root / "folders.txt");
+    auto& s = db.settings;
+    require(!s.scanFolders && !s.showFolders && s.separatePaths, "Wrong folder defaults");
+    s.showFolders = true;
+    s.ascending = false;
+    auto result = scanDirectory(asWide(dir), db);
+    require(result.files.size() == 3 && result.files[0].name == L"Zulu" && result.files[1].directory &&
+                !result.files[2].directory,
+            "Folders-first descending sort failed");
+    s.scanFolders = true;
+    result = scanDirectory(asWide(dir), db, true);
+    require(result.files.size() == 1 && result.files[0].subdir == asWide(fs::path("Alpha") / "inside"),
+            "Relative video path failed");
+    result = scanDirectory(asWide(dir), db);
+    require(result.files.size() == 2 && !result.files[0].directory && !result.files[1].directory,
+            "Scan did not override Show");
+    require(scanDirectory(asWide(dir), db, false, [] { return true; }).files.empty(), "Scan cancellation failed");
+    s.remember(asWide(dir));
+    s.video = true;
+    s.remember(asWide(dir / "Alpha"));
+    s.muted = true;
     MetadataStore saved(db.dataFile());
-    require(db.save() && saved.load() && saved.settings.pathFor(false)==asWide(dir) && saved.settings.pathFor(true)==asWide(dir/"Alpha") && saved.settings.scanFolders && saved.settings.showFolders && saved.settings.muted,"Mode state persistence failed");
-    s.separatePaths=false;s.remember(L"shared");
-    require(s.pathFor(false)==L"shared" && s.pathFor(true)==L"shared","Shared folder failed");
-    auto a=filenameStamp(L"2024-04-28 13.41.03.mp4"),b=filenameStamp(L"VID_20260417_183312.mp4");
-    require(a.day==20240428 && a.minute==821 && b.day==20260417 && b.minute==1113,"Camera timestamp formats failed");
-    require(!filenameStamp(L"20230229_120000.mp4").day && validDay(20240229) && parseClock(L"24:00")==-2,"Invalid date handling failed");
-    DateFilter dates;dates.from=1200;
-    require(!dates.accepts(b) && dates.accepts({20250101,1200}),"Time-only filtering failed");
-    dates.to=120;dates.first=20240101;dates.last=20250101;
-    require(dates.accepts({20240101,60}) && dates.accepts({20250101,1210}) && !dates.accepts({20260101,1210}) && !dates.accepts(a),"Overnight/daily date range failed");
+    require(db.save() && saved.load() && saved.settings.pathFor(false) == asWide(dir) &&
+                saved.settings.pathFor(true) == asWide(dir / "Alpha") && saved.settings.scanFolders &&
+                saved.settings.showFolders && saved.settings.muted,
+            "Mode state persistence failed");
+    s.separatePaths = false;
+    s.remember(L"shared");
+    require(s.pathFor(false) == L"shared" && s.pathFor(true) == L"shared", "Shared folder failed");
+    auto a = filenameStamp(L"2024-04-28 13.41.03.mp4"), b = filenameStamp(L"VID_20260417_183312.mp4");
+    require(a.day == 20240428 && a.minute == 821 && b.day == 20260417 && b.minute == 1113,
+            "Camera timestamp formats failed");
+    require(!filenameStamp(L"20230229_120000.mp4").day && validDay(20240229) && parseClock(L"24:00") == -2,
+            "Invalid date handling failed");
+    DateFilter dates;
+    dates.from = 1200;
+    require(!dates.accepts(b) && dates.accepts({20250101, 1200}), "Time-only filtering failed");
+    dates.to = 120;
+    dates.first = 20240101;
+    dates.last = 20250101;
+    require(dates.accepts({20240101, 60}) && dates.accepts({20250101, 1210}) && !dates.accepts({20260101, 1210}) &&
+                !dates.accepts(a),
+            "Overnight/daily date range failed");
 }
 void testBrowser(const fs::path& root) {
     const auto dir = root / "video";

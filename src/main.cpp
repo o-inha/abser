@@ -1133,8 +1133,8 @@ struct App {
             if (thumbnails()) {
                 grid.setViewportHeight(view.bottom - view.top);
                 // Growing the grid can clamp the scroll offset near the end.
-                if (inGrid)
-                    inlineBounds(box, clip);
+                if (!needDock)
+                    inGrid = inlineBounds(box, clip);
             } else
                 scrollbars.layout(view, dpi);
             InvalidateRect(window, nullptr, FALSE);
@@ -1514,7 +1514,7 @@ void paintEmpty(App& a, HDC dc, RECT r) {
     std::wstring kind = a.store.settings.video ? L"video" : L"audio";
     std::wstring msg = a.loading ? L"Opening folder…"
                        : a.folder.empty()
-                           ? L"Open a folder\n\nPaste a path above and press Enter,\nor click the folder button."
+                           ? L"Open a folder\n\nPaste a path above and press Enter,\nor use the folders menu."
                        : a.files.empty() ? L"No " + kind + L" files in this folder"
                                          : L"No files match your filters";
     SelectObject(dc, a.font);
@@ -1633,7 +1633,8 @@ void drawCell(App& a, NMLVCUSTOMDRAW* cd) {
                              : col == SortColumn::Duration ? durationText(e->duration)
                                                            : modifiedText(e->modified);
         bool right = col == SortColumn::Duration ||
-                     (col == SortColumn::Name ? a.store.settings.alignNameRight : a.store.settings.alignDateRight);
+                     (col == SortColumn::Name && a.store.settings.alignNameRight) ||
+                     (col == SortColumn::Modified && a.store.settings.alignDateRight);
         textDraw(dc,
                  value,
                  r,
