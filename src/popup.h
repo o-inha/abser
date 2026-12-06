@@ -21,9 +21,10 @@ class Popup {
 public:
     using Items=std::vector<Option>;
     using Action=std::function<bool(const Option&,int)>;
-    void show(HWND owner, HWND restore, UINT dpi, HFONT font, HFONT small, POINT origin,
+    void show(HWND owner, HWND restore, UINT dpi, HFONT font, HFONT captionFont, POINT origin,
               int width, std::function<Items()> options, Action act);
     void close(bool focus=true);
+    void restoreTo(HWND control){previous=control;}
     HWND handle()const {return window;}
 private:
     static LRESULT CALLBACK proc(HWND,UINT,WPARAM,LPARAM);
@@ -35,7 +36,7 @@ private:
     int rowHeight() const {return scale(28);}
     int indexAt(int y) const;
     HWND window{}, previous{};
-    HFONT font{},small{};
+    HFONT font{},captionFont{};
     int dpi=96,width=0,height=0,hot=-1,offset=0,mouseX=-1;
     POINT anchor{};
     Items items;

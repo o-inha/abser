@@ -26,6 +26,7 @@ public:
     HBITMAP image(const std::wstring& path);
     bool collect(std::vector<DownloadResult>& results);
     void download(const std::wstring& path);
+    bool busy() const;
     bool downloading(const std::wstring& path) const;
     void retryImage(const std::wstring& path);
 private:

@@ -377,6 +377,7 @@ struct App {
             }
             setColumns();layout(*this);
             if(item.id==2)rebuild(false);
+            if(item.id==4)popup.restoreTo(browser());
             if(item.id==4 && selected()>=0){
                 if(thumbnails())grid.ensure(selected());else ListView_EnsureVisible(list,selected(),FALSE);
             }
@@ -452,8 +453,9 @@ struct App {
         if(store.settings.video){
             playback=player.snapshot();
             if(player.frameReady()!=frame || std::abs(player.aspect()-aspect)>.0001){
+                bool rescale=store.settings.autoScale && std::abs(player.aspect()-aspect)>.0001;
                 aspect=player.aspect();frame=player.frameReady();
-                positionVideo();
+                if(rescale)layout(*this);else positionVideo();
                 changed=true;
             }
             if(playback.durationSeconds>0 && playback.durationSeconds!=before.durationSeconds){
@@ -473,16 +475,14 @@ struct App {
     }
     void positionVideo(){
         if(!store.settings.video)return;
-        RECT r{};GetClientRect(window,&r);
-        double target=store.settings.autoScale?aspect:16.0/9;
-        const int w=r.right-scale(20),available=std::max(1,static_cast<int>(r.bottom)-listTop()-scale(106+60));
-        const int h=std::clamp(int(std::round(w/target)),1,available);
-        if(preview.bottom-preview.top!=h){layout(*this);return;}
+        const int w=preview.right-preview.left,h=preview.bottom-preview.top;
+        if(w<=0||h<=0)return;
         int vw=std::min(w,static_cast<int>(std::round(h*aspect)));
         int vh=std::min(h,static_cast<int>(std::round(w/aspect)));
         MoveWindow(surface,preview.left+(w-vw)/2,preview.top+(h-vh)/2,vw,vh,TRUE);
         ShowWindow(surface,frame?SW_SHOWNA:SW_HIDE);player.resize();
     }
+    ULONGLONG lastSpin=0;
     void jobsTick(){
         std::vector<DownloadResult> results;
         bool repaint=jobs.collect(results);
@@ -504,7 +504,10 @@ struct App {
                 invalidateTransport();
             }
         }
-        if(!awaiting.empty() && jobs.downloading(awaiting))invalidateTransport();
+        if(jobs.busy() && GetTickCount64()-lastSpin>=65){
+            lastSpin=GetTickCount64();repaint=true;
+            if(!awaiting.empty() && jobs.downloading(awaiting))invalidateTransport();
+        }
         if(repaint)InvalidateRect(browser(),nullptr,FALSE);
         priority();
     }
@@ -847,13 +850,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT message,WPARAM wParam,LPARAM lParam) 
         BOOL dark=TRUE; DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));
         a->path=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,0,0,0,0,hwnd,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_PATH)),nullptr,nullptr);
         SendMessageW(a->path,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Folder path")); SetWindowSubclass(a->path,EditProc,1,0);
-        a->search=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,0,0,0,0,hwnd,reinterpret_cast<HMENU>(ID_SEARCH),nullptr,nullptr);
+        a->search=CreateWindowExW(0,L"EDIT",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|ES_AUTOHSCROLL,0,0,0,0,hwnd,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_SEARCH)),nullptr,nullptr);
         SetWindowSubclass(a->search,EditProc,1,0);
         SendMessageW(a->search,EM_SETCUEBANNER,TRUE,reinterpret_cast<LPARAM>(L"Search"));
         auto button=[&](int id,const wchar_t* name){return CreateWindowW(L"BUTTON",name,WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_OWNERDRAW,0,0,0,0,hwnd,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),nullptr,nullptr);};
         a->bookmark=button(ID_SAVE,L"Save this location");a->locations=button(ID_LOCATIONS,L"Saved and recent locations");
         a->music=button(ID_AUDIO,L"Audio");a->movies=button(ID_VIDEO,L"Video");a->gear=button(ID_SETTINGS,L"Settings");
-        a->surface=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_CLIPSIBLINGS|SS_BLACKRECT,0,0,1,1,hwnd,reinterpret_cast<HMENU>(ID_SURFACE),nullptr,nullptr);
+        a->surface=CreateWindowW(L"STATIC",L"",WS_CHILD|WS_CLIPSIBLINGS|SS_BLACKRECT,0,0,1,1,hwnd,reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_SURFACE)),nullptr,nullptr);
         a->grid.create(hwnd,ID_GRID);
         a->grid.entry=[a](int row){return a->entry(row);};
         a->grid.selected=[a]{return a->selected();};
@@ -1014,7 +1017,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd,UINT message,WPARAM wParam,LPARAM lParam) 
         for(auto& file:a->files)file.category=a->store.category(file.path);
         a->jobs.clearImages();a->setColumns();a->rebuild(true,true);a->savedSelection.clear();
         std::wstring title=L"Abser  ·  "+std::filesystem::path(a->folder).filename().wstring();SetWindowTextW(hwnd,title.c_str());
-        a->dirty();if(!a->popup.handle() && GetFocus()!=a->search)SetFocus(a->browser());return 0;
+        a->dirty();if(!a->popup.handle() && GetFocus()!=a->search && GetActiveWindow()==hwnd)SetFocus(a->browser());return 0;
     }
     case WM_DURATION:{
         std::unique_ptr<DurationMessage> result(reinterpret_cast<DurationMessage*>(lParam));if(result->generation!=a->generation)return 0;

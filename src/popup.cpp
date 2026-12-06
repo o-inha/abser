@@ -8,7 +8,7 @@ namespace abser {
 using namespace ui;
 void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT smallFont, POINT origin,
                  int w, std::function<Items()> options, Action act) {
-    close(false); previous=restore; dpi=scaleDpi; font=mainFont;small=smallFont;
+    close(false); previous=restore; dpi=scaleDpi; font=mainFont;captionFont=smallFont;
     width=w;anchor=origin;offset=0;hot=-1;mouseX=-1;
     source=std::move(options);action=std::move(act);
     WNDCLASSW cls{};cls.lpfnWndProc=proc;cls.hInstance=GetModuleHandleW(nullptr);
@@ -88,7 +88,7 @@ void Popup::paint(HDC dc){
         switch(item.kind) {
         case Option::Title:
         case Option::Hint:
-            SelectObject(dc,small);
+            SelectObject(dc,captionFont);
             if(i && item.kind==Option::Title)line(dc,p,top,width-p,top,RGB(57,63,68));
             textDraw(dc,item.label,label,MUTED);break;
         case Option::Choice: {

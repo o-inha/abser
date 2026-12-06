@@ -3,35 +3,50 @@
 > [!IMPORTANT]  
 > This is a 100% vibe-coded adhoc app prompted over the course of a few minutes. No human has written or reviewed a single line of code.
 
-Extremely small and lightweight, portable Windows x64 audio browser. Open a folder and audition its audio files with a click or the arrow keys. Designed for a tall, narrow window beside your main app (DAW, video editor, etc).
+A small, portable Windows x64 audio and video browser. Open a folder and preview its files with a click or the arrow keys. Designed for a tall, narrow window beside your DAW or video editor.
 
 ## Run
 
-Extract the ZIP and launch **Abser.exe**. No installer, administrator access, or separate runtime is required. Keep the extracted folder wherever you prefer.
+Extract the ZIP and launch **Abser.exe**. No installer or administrator access is required. Keep the extracted folder wherever you prefer.
 
-Supported audio: WAV/WAVE, AIFF/AIFC (PCM and floating point), MP3, FLAC, and Ogg Vorbis. Only files directly inside the chosen folder are listed.
+- **Audio** supports WAV/WAVE, AIFF/AIFC (PCM and floating point), MP3, FLAC and Ogg Vorbis.
+- **Video** uses Windows Media Foundation. MP4 with H.264 is the recommended format. Abser also lists MOV, M4V, MKV, AVI, WMV, WebM and other common video containers. Playback and thumbnail support depend on the codecs available in Windows. No video codecs are bundled.
 
-## Use
+## Folders and search
 
-- Paste or type a folder path and press **Enter**, or use the folder icon to choose a directory.
-- Click a filename or use **Up/Down** to select and immediately play it. Switching files stops the previous one.
-- Press **Space** to pause or resume. At the end of a file, Space plays it again.
-- Click a file's **Cat** cell to choose one of ten colours or clear its category.
-- The colour checkboxes above the list control which categories appear. Unassigned files have their own filter.
-- Click a column heading to sort; click it again to reverse. Drag column dividers to resize. Scroll horizontally to reach columns beyond the current window width.
-- Use the slim horizontal and vertical scrollbar thumbs to move around the list. Mouse-wheel scrolling is animated; arrow-key auditioning responds immediately.
-- The waveform and playback cursor appear above the transport controls. Waveform previews load in the background while audio plays.
-- Click anywhere on the volume slider to jump to that level, or drag it to adjust playback volume.
-- Drag an audio file from the list to Explorer, desktop, app, etc. Windows negotiates the drag operation with the destination, including copy, move, and link where supported.
-- Starting a file drag pauses the preview. Cancelling a drag does not resume it automatically.
+- Use the folder icon or paste a path and press **Enter**. Long paths show the end when the field is idle.
+- The star saves the current folder. A green tick confirms it, then the trash icon removes it from saved locations.
+- The stacked folders open saved locations and the last ten distinct folders. Hover a row and click its trash icon to remove only that entry. This never deletes a folder from disk.
+- The music and video camera buttons switch modes in the same directory. Search filters filenames in the current folder from the second character, ignoring case. It does not scan subdirectories.
+- **Ctrl+L** focuses the path, **Ctrl+O** opens the folder chooser, **Ctrl+F** focuses search and **F5** refreshes. You can also drop a folder or file onto the window.
 
-Shortcuts: **Ctrl+L** focuses the path, **Ctrl+O** opens the folder chooser, **F5** refreshes the directory, **C** opens the selected file's category picker, and **Escape** stops playback while the list has focus. You can also drop a folder or audio file onto the window to open its directory.
+## Preview
 
-Categories and preferences are stored in **%LOCALAPPDATA%\Abser**. Abser does not write metadata into your audio folders. Copying the app to another machine does not copy its categories; copy the Abser settings folder separately if needed.
+- Click a file or use **Up/Down** to start playback. In a grid, **Left/Right** step through individual files and **Up/Down** move by row. The previous selection stays faintly highlighted.
+- **Space** pauses, resumes or replays a finished file. **Escape** stops while browsing, or clears the active search field.
+- The waveform is generated after audio starts. Video replaces it with a 16∶9 preview. Enable **Auto-scale preview** in the gear menu to match the selected video's aspect ratio. Very tall previews are constrained to keep the browser and transport accessible.
+- Click or drag on the volume bar. Audio and video share the volume setting.
+- Drag a file to Explorer or another app. Windows negotiates copy, move or link with the destination. Moving far enough to start a drag pauses the preview, even if the drop is cancelled. Switching apps also pauses playback by default. Turn that off in the gear menu.
 
-Duration metadata is read in the background. Playback streams audio directly and does not wait for waveform generation or loudness analysis. Actual switching latency also depends on the storage device, audio driver, and file format.
+## Categories, columns and thumbnails
 
-MP3 files without duration/seek metadata show a dash for duration, avoiding a full-file scan just to fill that column.
+- Click a category square to apply the last used colour. The first click opens a picker with ten colours and an unassigned option. Right-click or press **C** to choose another colour.
+- Click the colour filters to toggle them. Hold **Alt**, **Ctrl** or **Shift** and click a colour to isolate it. Repeat to restore the previous combination.
+- Right-click a Details heading to show or hide columns. Filename stays visible. Hiding Cat also hides the filter row and temporarily bypasses category filters. Your tags and previous filters are preserved.
+- Click a heading to sort, click again to reverse, or drag its edge to resize. **Alt**, **Ctrl** or **Shift** plus a click on Filename or Date modified switches which end of the text stays visible.
+- In the gear menu, choose **Details** for compact video rows with a small Preview column, or **Thumbnails** for a responsive grid. Toggle filenames, dates and middle truncation independently. The grid can use one, two, three or automatically sized columns. Very wide windows add columns to keep thumbnails manageable.
+
+## Cloud folders
+
+In Windows sync folders, a cloud means online only and a tick means locally available. Click the status icon to download a file without selecting or playing it. This requests a local copy from the sync provider without permanently pinning it.
+
+**Auto-sync on select** is off by default. With it off, select an online-only item and press **Space** or Play to download and preview it. With it on, selection starts the download and the file plays when available if still selected. Scrolling only requests already cached images for online-only files. An uncached tile can stay blank until download. The sync provider must expose its status to Windows.
+
+## Data and performance
+
+Preferences, locations and colour tags are saved in **%LOCALAPPDATA%\Abser**. Abser never writes metadata into media folders. Copy this settings folder separately to move preferences to another computer.
+
+Audio streams directly without waiting for waveform generation. The video player opens independently of thumbnail requests. Thumbnails use the Windows cache, with separate workers for the selection and visible files. Duration is read in the background. A dash indicates unavailable metadata, including MP3 files without seek information.
 
 ## Build
 

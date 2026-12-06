@@ -208,5 +208,6 @@ void MediaJobs::download(const std::wstring& path) {
     if(!p.sync.joinable())p.sync=std::thread([&p]{p.syncFiles();});
     p.wake.notify_all();
 }
+bool MediaJobs::busy() const{return !impl_->downloading.empty();}
 bool MediaJobs::downloading(const std::wstring& path)const{return impl_->downloading.count(path)!=0;}
 } // namespace abser
