@@ -3,7 +3,7 @@
 > [!IMPORTANT]  
 > This is a 100% vibe-coded adhoc app prompted over the course of a few minutes. No human has written or reviewed a single line of code.
 
-A small, portable Windows x64 audio and video browser. Open a folder and preview its files with a click or the arrow keys. Designed for a tall, narrow window beside your DAW or video editor.
+A small, portable Windows x64 audio, video and image browser. Open a folder and preview its files with a click or the arrow keys. Designed for a tall, narrow window beside your DAW or video editor.
 
 ## Run
 
@@ -11,24 +11,26 @@ Extract the ZIP and launch **Abser.exe**. No installer or administrator access i
 
 - **Audio** supports WAV/WAVE, AIFF/AIFC (PCM and floating point), MP3, FLAC and Ogg Vorbis.
 - **Video** uses Windows Media Foundation. MP4 with H.264 is the recommended format. Abser also lists MOV, M4V, MKV, AVI, WMV, WebM and other common video containers. Playback and thumbnail support depend on the codecs available in Windows. No video codecs are bundled.
+- **Image** uses the full window for browsing. Click or use the arrow keys to select a picture, tag it or drag it to another app. Video and Image share the Thumbnails and Details layout settings. Image mode hides playback controls and the Duration column. Abser lists JPEG, PNG, GIF, BMP, TIFF, WebP, HEIC, AVIF and several camera RAW formats, among others. Thumbnails depend on the handlers installed in Windows.
 
 ## Folders and search
 
 - Paste a path and press **Enter**, or use the stacked folders menu for **Open directory…**, **Save this location**, saved folders and the last ten distinct locations. Hover an entry and click its trash icon to remove it from that list. Your folders stay on disk.
-- **Separate audio/video paths** is on by default. Each mode remembers the last folder you opened in it. Turn it off in Settings to share one folder.
+- **Separate audio/video/image paths** is on by default. Each mode remembers the last folder you opened in it. Turn it off in Settings to share one folder.
 - Turn on **Show subfolders** to see a full-width row for each folder. Click the row or press **Enter** on it to expand or collapse its contents in place. You can open several folders, including nested ones. A folder heading stays at the top as you scroll through its contents. Click the pinned heading to collapse that section.
 - Abser reads a folder when you expand it and keeps its contents until you change or refresh the root folder. **F5** refreshes the folder and closes the sections. **Backspace** goes to the parent of the path in the address field.
 - Search filters filenames as soon as you type two characters. Use the calendar to add any combination of inclusive date and time limits. Choose **Created**, **Modified** (local time) or **Filename**. The latter reads names such as `2024-04-28 13.41.03.mp4` and `20260417_183312.mp4`. A filename without a readable timestamp is excluded when that information is required.
 - Click a date field and pick a day or type **YYYY-MM-DD**. Times apply every day. A start of **20:00** alone finds evening files, and **22:00** through **02:00** spans midnight. Choose **Apply** or press **Enter**. **Clear** removes the date and time filter.
-- **Ctrl+L** focuses the path, **Ctrl+O** opens the folder chooser, **Ctrl+F** focuses search and **F5** refreshes. You can also drop a folder or file onto the window.
+- **Ctrl+N** opens another instance in the current folder. **Ctrl+L** focuses the path, **Ctrl+O** opens the folder chooser, **Ctrl+F** focuses search and **F5** refreshes. You can also drop a folder or file onto the window.
 
 ## Preview
 
-- Click a file or use **Up/Down** to start playback. In a grid, **Left/Right** step through individual files and **Up/Down** move by row. The previous selection stays faintly highlighted.
+- In Audio or Video, click a file or use **Up/Down** to start playback. In a grid, **Left/Right** step through individual files and **Up/Down** move by row. The previous selection stays faintly highlighted.
 - **Space** pauses, resumes or replays a finished file. **Escape** stops while browsing, or clears the active search field.
 - The waveform is generated after audio starts. In **Thumbnails**, video plays in place. Scroll the picture out of view and the same player moves above the controls. Scroll back to return it to the grid. Pausing hides the bottom player and keeps your position. An inline preview keeps its paused frame. Stopping or finishing a video releases the space.
-- Click or drag the thin bar along the bottom edge of the video to seek. Click the bottom player or use the expand icon that appears when hovering over a playing thumbnail to enlarge it. The preview uses the configured maximum height, fits the monitor work area and extends toward the side with more room. Click the enlarged picture to restore it. Your size choice applies to both player positions and lasts across video changes and pauses until you toggle it again or exit Abser.
-- **Details** uses the bottom player while a video is active. The bottom player uses a 16∶9 area by default. Enable **Auto-scale preview** to match the video's aspect ratio. In settings, drag **Video player max height** or type a value and press **Enter**. The default is 320 px, adjustable from 96 to 1080 px at 100% display scaling. The picture stays proportional and leaves room for browsing.
+- Click the filename above the volume slider to scroll to the current file without restarting it. Abser reopens collapsed parent folders and temporarily shows a filtered-out file until you change the filter.
+- Click or drag the thin bar along the bottom edge of the video to seek. Click the bottom player or use the expand icon that appears when hovering over a playing thumbnail to enlarge it. The preview extends toward the side with more room. Drag its outer left or right edge to resize it proportionally between the original picture size and **Video player max height**, within the monitor work area. Click the enlarged picture to restore it. Abser remembers the enlarged height across both player positions and video changes until you exit.
+- **Details** uses the bottom player while a video is active. The bottom player uses a 16∶9 area by default. Enable **Taller player for portrait videos** to match the video's aspect ratio. In settings, drag **Video player max height** or type a value and press **Enter**. The default is 320 px, adjustable from 96 to 1080 px at 100% display scaling. The picture stays proportional and leaves room for browsing.
 - Click or drag on the volume bar. Click the speaker to mute or restore the previous level. Audio and video share the volume setting.
 - Drag a file to Explorer or another app. Windows negotiates copy, move or link with the destination. Moving far enough to start a drag pauses the preview, even if the drop is cancelled. Switching apps also pauses playback by default. Turn that off in the gear menu.
 
@@ -36,16 +38,16 @@ Extract the ZIP and launch **Abser.exe**. No installer or administrator access i
 
 - Click a category square to apply the last used colour. The first click opens a picker with ten colours and an unassigned option. Right-click or press **C** to choose another colour.
 - Click the colour filters to toggle them. Hold **Alt**, **Ctrl** or **Shift** and click a colour to isolate it. Repeat to restore the previous combination.
-- Right-click a filter in the colour bar to name it for the current folder. Press **Enter** or click the tick to save, **Escape** to cancel, or clear the field and save to restore the colour name. Hover over a filter to see its name. Audio and video share names within the same folder.
+- Right-click a filter in the colour bar to name it for the current folder. Press **Enter** or click the tick to save, **Escape** to cancel, or clear the field and save to restore the colour name. Hover over a filter to see its name. All three modes share names within the same folder.
 - Right-click a Details heading to show or hide columns. Filename stays visible. Hiding Cat also hides the filter row and temporarily bypasses category filters. Your tags and previous filters are preserved.
 - Click a heading to sort and click again to reverse. Thumbnails has **Filename** and **Date modified** sorting. Drag a Details heading edge to resize its column. **Alt**, **Ctrl** or **Shift** plus a click on Filename or Date modified switches which end of the text stays visible.
-- In the gear menu, choose **Details** for compact video rows with a small Preview column, or **Thumbnails** for a responsive grid. Toggle filenames, dates and middle truncation independently. Choose **Auto**, **2** or **3** thumbnails per row. Auto starts at one column in a narrow window. Very wide windows add columns to keep thumbnails manageable.
+- In the gear menu, choose **Details** for compact video or image rows with a small Preview column, or **Thumbnails** for a responsive grid. Toggle filenames, dates and middle truncation independently. Choose **Auto**, **2** or **3** thumbnails per row. Auto starts at one column in a narrow window. Very wide windows add columns to keep thumbnails manageable.
 
 ## Cloud folders
 
-In Windows sync folders, a cloud means online only and a filled green check means locally available. In Thumbnails these badges appear at the upper right of each video. Click the status icon to download a file without selecting or playing it. This requests a local copy from the sync provider without permanently pinning it.
+In Windows sync folders, a cloud means online only and a filled green check means locally available. In Thumbnails these badges appear at the upper right of each thumbnail. Click the status icon to download a file without selecting or playing it. This requests a local copy from the sync provider without permanently pinning it.
 
-**Auto-sync on select** is off by default. With it off, select an online-only item and press **Space** or Play to download and preview it. With it on, selection starts the download and the file plays when available if still selected. Moving to another selection cancels an outstanding preview request. Downloads you started with the cloud icon continue independently. Scrolling only requests already cached images for online-only files. An uncached tile can stay blank until download. Abser checks visible files for status changes using just their Windows attributes. The sync provider must expose its status to Windows.
+**Auto-sync on select** is off by default. With it off, click the cloud icon to download a picture. For audio and video, select an online-only item and press **Space** or Play to download and preview it. With it on, selection starts the download and selected audio or video plays when available. Moving to another selection cancels an outstanding preview request. Downloads you started with the cloud icon continue independently. Scrolling only requests already cached images for online-only files. An uncached tile can stay blank until download. Abser checks visible files for status changes using just their Windows attributes. The sync provider must expose its status to Windows.
 
 ## Data and performance
 

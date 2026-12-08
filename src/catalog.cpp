@@ -8,6 +8,7 @@
 #include <cwctype>
 #include <fstream>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <locale>
 #include <sstream>
@@ -203,12 +204,14 @@ void readSetting(std::istringstream& line, Settings& settings) {
             settings.columns = (n & 63) | 2;
     } else if (name == "mode" || name == "video") {
         // Releases before 0.7 stored the selected mode as a video flag.
-        if (readNumber(line,n) && n>=0 && n<=(name=="mode"?2:1))
-            settings.mode=static_cast<MediaMode>(n);
-    } else if (name == "audioFolder" || name == "videoFolder" || name=="imageFolder") {
+        if (readNumber(line, n) && n >= 0 && n <= (name == "mode" ? 2 : 1))
+            settings.mode = static_cast<MediaMode>(n);
+    } else if (name == "audioFolder" || name == "videoFolder" || name == "imageFolder") {
         std::string path;
         if ((line >> std::quoted(path)) && onlyWhitespace(line))
-            (name=="imageFolder" ? settings.imageFolder : name == "audioFolder" ? settings.audioFolder : settings.videoFolder) = wide(path);
+            (name == "imageFolder"   ? settings.imageFolder
+             : name == "audioFolder" ? settings.audioFolder
+                                     : settings.videoFolder) = wide(path);
     } else if (name == "perRow") {
         if (readNumber(line, n) && n >= 0 && n <= 3) settings.perRow = n == 1 ? 0 : n;
     } else if (name == "videoMaxHeight") {
@@ -307,16 +310,113 @@ bool MetadataStore::load(std::wstring* error) {
         return false;
     }
     // Pre-0.5 metadata did not have mode-specific locations.
-    if (loadedSettings.audioFolder.empty() && loadedSettings.videoFolder.empty() && loadedSettings.imageFolder.empty()) {
+    if (loadedSettings.audioFolder.empty() && loadedSettings.videoFolder.empty() &&
+        loadedSettings.imageFolder.empty()) {
         loadedSettings.remember(loadedSettings.lastFolder);
     }
     settings = std::move(loadedSettings);
+    previous_ = settings;
+    categoryEdits_.clear();
+    labelEdits_.clear();
     categories_ = std::move(loadedCategories);
     labels_ = std::move(loadedLabels);
     return true;
 }
 
-bool MetadataStore::save(std::wstring* error) const {
+bool MetadataStore::save(std::wstring* error) {
+#ifdef _WIN32
+    // Saving is debounced. Serialize only the read/merge/replace transaction,
+    // never folder scans, thumbnail generation or playback.
+    struct WriteLock {
+        HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\Abser.Metadata.Write");
+        DWORD status = mutex ? WaitForSingleObject(mutex, 2000) : WAIT_FAILED;
+        bool acquired() const { return status == WAIT_OBJECT_0 || status == WAIT_ABANDONED; }
+        ~WriteLock() {
+            if (acquired())
+                ReleaseMutex(mutex);
+            if (mutex)
+                CloseHandle(mutex);
+        }
+    } lock;
+    if (!lock.acquired()) {
+        setError(error, L"Could not save settings while another window was writing them.");
+        return false;
+    }
+#endif
+    MetadataStore latest(file_);
+    if (!latest.load(error))
+        return false;
+    for (const auto& [key, category] : categoryEdits_)
+        latest.setCategory(key, category);
+    for (const auto& [key, label] : labelEdits_)
+        latest.setLabel(key.first, key.second, label);
+
+    // Keep this window's view independent. Only commit preferences it edited.
+    auto& out = latest.settings;
+    auto update = [&](auto field) {
+        if (settings.*field != previous_.*field)
+            out.*field = settings.*field;
+    };
+    for (const auto& item : toggles)
+        update(item.second);
+    update(&Settings::volume);
+    update(&Settings::columnWidths);
+    update(&Settings::columns);
+    update(&Settings::perRow);
+    update(&Settings::lastColor);
+    update(&Settings::videoMaxHeight);
+    update(&Settings::sortColumn);
+    update(&Settings::ascending);
+    update(&Settings::categoryMask);
+    update(&Settings::audioFolder);
+    update(&Settings::videoFolder);
+    update(&Settings::imageFolder);
+    // The last window saved determines what a new window opens.
+    out.mode = settings.mode;
+    out.lastFolder = settings.lastFolder;
+    out.windowX = settings.windowX;
+    out.windowY = settings.windowY;
+    out.windowWidth = settings.windowWidth;
+    out.windowHeight = settings.windowHeight;
+    if (settings.saved != previous_.saved) {
+        for (const auto& p : previous_.saved) {
+            const int pos = out.savedIndex(p);
+            if (pos >= 0 && settings.savedIndex(p) < 0)
+                out.saved.erase(out.saved.begin() + pos);
+        }
+        for (const auto& p : settings.saved)
+            if (previous_.savedIndex(p) < 0 && out.savedIndex(p) < 0)
+                out.saved.push_back(p);
+    }
+    if (settings.recent != previous_.recent) {
+        const auto& recent = settings.recent;
+        const auto& old = previous_.recent;
+        for (const auto& p : old)
+            if (std::find(recent.begin(), recent.end(), p) == recent.end())
+                out.recent.erase(std::remove(out.recent.begin(), out.recent.end(), p), out.recent.end());
+        // Replay only this window's newly visited prefix in chronological order.
+        auto end = recent.end(), it = old.end();
+        while (end != recent.begin()) {
+            auto found = std::find(std::make_reverse_iterator(it), old.rend(), *(end - 1));
+            if (found == old.rend())
+                break;
+            it = found.base() - 1;
+            --end;
+        }
+        while (end != recent.begin())
+            out.visit(*--end);
+    }
+    if (!latest.writeFile(error))
+        return false;
+    categories_ = std::move(latest.categories_);
+    labels_ = std::move(latest.labels_);
+    previous_ = settings;
+    categoryEdits_.clear();
+    labelEdits_.clear();
+    return true;
+}
+
+bool MetadataStore::writeFile(std::wstring* error) const {
     if (error) error->clear();
     std::filesystem::path temporary;
     try {
@@ -389,6 +489,7 @@ void MetadataStore::setCategory(const std::wstring& path, int category) {
     if (category < 0 || category >= static_cast<int>(kCategoryCount) || path.empty()) return;
     const std::wstring key = categoryKey(path);
     if (key.empty()) return;
+    categoryEdits_[key] = category;
     if (category == 0) categories_.erase(key);
     else categories_[key] = category;
 }
@@ -404,6 +505,7 @@ void MetadataStore::setLabel(const std::wstring& folder, int category, const std
     if (key.empty()) return;
     std::wstring value = trim(name);
     if (value.size() > 128 || value.find_first_of(L"\r\n") != value.npos) return;
+    labelEdits_[{key, category}] = value;
     auto& labels = labels_[key];
     labels[category] = std::move(value);
     if (std::all_of(labels.begin(), labels.end(), [](const auto& label){return label.empty();}))
@@ -453,13 +555,15 @@ int Settings::savedIndex(const std::wstring& folder) const {
 }
 
 bool isImageFile(const std::wstring& filename) {
-    auto dot=filename.find_last_of(L'.');
-    if(dot==std::wstring::npos)return false;
-    const auto ext=lowercase(filename.substr(dot));
-    for(auto known:{L".jpg",L".jpeg",L".jfif",L".jpe",L".png",L".bmp",L".gif",L".tif",L".tiff",
-                    L".webp",L".heic",L".heif",L".avif",L".ico",L".jxr",L".dng",L".cr2",L".cr3",
-                    L".nef",L".arw",L".orf",L".raf",L".rw2",L".svg"})
-        if(ext==known)return true;
+    auto dot = filename.find_last_of(L'.');
+    if (dot == std::wstring::npos)
+        return false;
+    const auto ext = lowercase(filename.substr(dot));
+    for (auto known : {L".jpg",  L".jpeg", L".jfif", L".jpe",  L".png",  L".bmp", L".gif", L".tif",
+                       L".tiff", L".webp", L".heic", L".heif", L".avif", L".ico", L".jxr", L".dng",
+                       L".cr2",  L".cr3",  L".nef",  L".arw",  L".orf",  L".raf", L".rw2", L".svg"})
+        if (ext == known)
+            return true;
     return false;
 }
 bool isVideoFile(const std::wstring& filename) {
@@ -484,7 +588,7 @@ bool isAudioFile(const std::wstring& filename) {
 
 ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadata, MediaMode mode,
                          const std::function<bool()>& cancelled) {
-    const auto accepts = mode==MediaMode::Image ? isImageFile : mode==MediaMode::Video ? isVideoFile : isAudioFile;
+    const auto accepts = mode == MediaMode::Image ? isImageFile : mode == MediaMode::Video ? isVideoFile : isAudioFile;
     ScanResult result;
     result.folder = normalizeDirectoryInput(input);
     if (result.folder.empty()) {

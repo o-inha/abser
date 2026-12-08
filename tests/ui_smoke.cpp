@@ -85,7 +85,9 @@ struct Process {
                 WaitForSingleObject(info.hProcess, 1000);
             }
         }
-        if (info.hThread) CloseHandle(info.hThread); CloseHandle(info.hProcess);
+        if (info.hThread)
+            CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
     }
     bool alive() const { return WaitForSingleObject(info.hProcess, 0) == WAIT_TIMEOUT; }
 };
@@ -441,7 +443,8 @@ void key(HWND window, UINT code) {
     PostMessageW(window, WM_KEYUP, code, static_cast<LPARAM>(0xc0000001u));
 }
 
-void openByEnter(Process& process, HWND path, HWND list, const std::filesystem::path& folder, int expectedCount, HWND browser=nullptr) {
+void openByEnter(Process& process, HWND path, HWND list, const std::filesystem::path& folder, int expectedCount,
+                 HWND browser = nullptr) {
     require(SendMessageW(path, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(folder.c_str())) != FALSE, "Could not set address field");
     wchar_t entered[32768]{};
     SendMessageW(path, WM_GETTEXT, 32768, reinterpret_cast<LPARAM>(entered));
@@ -459,8 +462,12 @@ void openByEnter(Process& process, HWND path, HWND list, const std::filesystem::
         throw;
     }
     const DWORD thread = GetWindowThreadProcessId(process.window, nullptr);
-    waitFor([&] { GUITHREADINFO state{sizeof(state)}; return GetGUIThreadInfo(thread, &state) && state.hwndFocus == (browser ? browser : list); },
-            "Opening a folder did not return focus to file list");
+    waitFor(
+        [&] {
+            GUITHREADINFO state{sizeof(state)};
+            return GetGUIThreadInfo(thread, &state) && state.hwndFocus == (browser ? browser : list);
+        },
+        "Opening a folder did not return focus to file list");
 }
 
 std::string readText(const std::filesystem::path& path) {
@@ -844,22 +851,22 @@ int run(const std::filesystem::path& executable) {
     require(query(13) && EqualRect(&original, &after) && large.right - large.left > picture.right - picture.left &&
                 (large.right > original.right || large.left < original.left),
             "Enlarged video must overflow without resizing Abser");
-    auto dragEdge=[&](bool onLeft,int delta){
-        RECT before{},resized{};
-        GetWindowRect(surface,&before);
-        POINT edge{onLeft?before.left+2:before.right-3,(before.top+before.bottom)/2};
+    auto dragEdge = [&](bool onLeft, int delta) {
+        RECT before{}, resized{};
+        GetWindowRect(surface, &before);
+        POINT edge{onLeft ? before.left + 2 : before.right - 3, (before.top + before.bottom) / 2};
         moveScreen(edge);
         pumpFor(25);
         mouseButton(MOUSEEVENTF_LEFTDOWN);
         pumpFor(25);
-        moveScreen({edge.x+(onLeft?-delta:delta),edge.y});
+        moveScreen({edge.x + (onLeft ? -delta : delta), edge.y});
         pumpFor(55);
         mouseButton(MOUSEEVENTF_LEFTUP);
         pumpFor(45);
-        GetWindowRect(surface,&resized);
-        require(query(13) && (onLeft?resized.right==before.right:resized.left==before.left),
+        GetWindowRect(surface, &resized);
+        require(query(13) && (onLeft ? resized.right == before.right : resized.left == before.left),
                 "Resizing moved the anchored edge or toggled the preview");
-        require(std::abs(9*(resized.right-resized.left)-16*(resized.bottom-resized.top))<=10,
+        require(std::abs(9 * (resized.right - resized.left) - 16 * (resized.bottom - resized.top)) <= 10,
                 "Resizing distorted the video");
         return resized;
     };
@@ -876,15 +883,15 @@ int run(const std::filesystem::path& executable) {
             require(large.left >= work.left && large.right <= work.right &&
                         (right ? large.left < after.left : large.right > after.right),
                     "Preview did not expand away from screen edge");
-            auto resized=dragEdge(right,-100);
-            require(std::abs((large.right-large.left)-(resized.right-resized.left)-100)<=4,
+            auto resized = dragEdge(right, -100);
+            require(std::abs((large.right - large.left) - (resized.right - resized.left) - 100) <= 4,
                     "Dragging the outer edge did not resize the video");
-            captureWindow(GetAncestor(surface,GA_ROOT),L"ui-smoke-resized.bmp");
-            auto minimum=dragEdge(right,-480);
-            require(std::abs((minimum.bottom-minimum.top)-(picture.bottom-picture.top))<=1,
+            captureWindow(GetAncestor(surface, GA_ROOT), L"ui-smoke-resized.bmp");
+            auto minimum = dragEdge(right, -480);
+            require(std::abs((minimum.bottom - minimum.top) - (picture.bottom - picture.top)) <= 1,
                     "Player shrank below the default video size");
-            auto maximum=dragEdge(right,420);
-            require(std::abs((maximum.bottom-maximum.top)-(large.bottom-large.top))<=1,
+            auto maximum = dragEdge(right, 420);
+            require(std::abs((maximum.bottom - maximum.top) - (large.bottom - large.top)) <= 1,
                     "Player exceeded its configured maximum height");
         }
         SetWindowPos(process.window, nullptr, original.left, original.top, 0, 0,
@@ -916,20 +923,27 @@ int run(const std::filesystem::path& executable) {
     require(IsWindowVisible(bar), "Docked seek bar missing");
     clickControl(surface);
     require(query(13), "Docked video did not enlarge");
+    RECT dockedLarge{};
+    GetWindowRect(surface, &dockedLarge);
+    auto dockedCustom = dragEdge(dockedLarge.left < original.left, -52);
+    require(dockedCustom.bottom - dockedCustom.top < dockedLarge.bottom - dockedLarge.top,
+            "The docked player's outer edge did not resize it");
     key(grid,VK_SPACE);
     waitFor([&]{return !query(8)&&!IsWindowVisible(surface);},"Paused enlarged player did not hide");
     key(grid,VK_SPACE);
     waitFor([&]{return query(8)&&query(13)&&IsWindowVisible(surface);},"Resume forgot enlarged player size");
+    GetWindowRect(surface, &after);
+    require(EqualRect(&after, &dockedCustom), "Resume lost the custom docked dimensions");
     clickControl(surface);
     require(!query(13), "Docked video did not collapse");
     const auto dockTime = query(9);
     require(dockTime > startTime + 60 && audioState(process) == 3, "Playback restarted or stalled on docking");
     captureWindow(process.window, L"ui-smoke-docked.bmp");
-    auto jumpToFile=[&]{
+    auto jumpToFile = [&] {
         RECT r{};
-        GetClientRect(process.window,&r);
-        POINT pt{MulDiv(72,dpi,96),r.bottom-MulDiv(79,dpi,96)};
-        ClientToScreen(process.window,&pt);
+        GetClientRect(process.window, &r);
+        POINT pt{MulDiv(72, dpi, 96), r.bottom - MulDiv(79, dpi, 96)};
+        ClientToScreen(process.window, &pt);
         clickScreen(pt);
         pumpFor(120);
     };
@@ -944,7 +958,8 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"absent"));
     require(count() == 0 && query(8), "Filtering away the current file did not dock the video");
     jumpToFile();
-    require(count()==1 && !query(8) && SendMessageW(filter,WM_GETTEXTLENGTH,0,0)==6,"Reveal failed to retain active search");
+    require(count() == 1 && !query(8) && SendMessageW(filter, WM_GETTEXTLENGTH, 0, 0) == 6,
+            "Reveal failed to retain active search");
     SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L""));
     require(!query(8) && SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == 0 && query(9) > dockTime,
             "Restoring the current file did not preserve playback and selection");
@@ -957,6 +972,9 @@ int run(const std::filesystem::path& executable) {
     waitFor([&]{return IsWindowVisible(zoom);},"Missing zoom after docking");
     clickControl(zoom);
     require(query(13),"Zoom did not engage");
+    GetWindowRect(surface, &after);
+    require(after.bottom - after.top == dockedCustom.bottom - dockedCustom.top,
+            "The inline player forgot the custom height from the dock");
     key(grid,VK_ESCAPE);
     waitFor([&]{return !IsWindowVisible(surface);},"Stop did not hide enlarged player");
     key(grid,VK_SPACE);
@@ -1198,69 +1216,87 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-video-badges.bmp");
     require(GetFileAttributesW(remoteClip.c_str()) & FILE_ATTRIBUTE_OFFLINE, "Viewing a tile hydrated its file");
     SetFileAttributesW(remoteClip.c_str(), FILE_ATTRIBUTE_NORMAL);
-    auto images=root/L"Pictures";
+    auto images = root / L"Pictures";
     std::filesystem::create_directories(images);
-    for(int id=0;id<6;++id) {
-        constexpr int w=128,h=80;
-        BITMAPINFOHEADER info{}; info.biSize=sizeof(info);info.biWidth=w;info.biHeight=h;
-        info.biPlanes=1;info.biBitCount=32;
-        BITMAPFILEHEADER file{};file.bfType=0x4d42;file.bfOffBits=sizeof(file)+sizeof(info);file.bfSize=file.bfOffBits+w*h*4;
-        std::ofstream out(images/(L"Photo "+std::to_wstring(id)+L".bmp"),std::ios::binary);
-        out.write(reinterpret_cast<const char*>(&file),sizeof(file));
-        out.write(reinterpret_cast<const char*>(&info),sizeof(info));
-        for(int y=0;y<h;++y)for(int x=0;x<w;++x){
-            DWORD pixel=RGB(80+id*25,60+x,60+y+id*10);
-            out.write(reinterpret_cast<const char*>(&pixel),sizeof(pixel));
-        }
+    for (int id = 0; id < 6; ++id) {
+        constexpr int w = 128, h = 80;
+        BITMAPINFOHEADER info{};
+        info.biSize = sizeof(info);
+        info.biWidth = w;
+        info.biHeight = h;
+        info.biPlanes = 1;
+        info.biBitCount = 32;
+        BITMAPFILEHEADER file{};
+        file.bfType = 0x4d42;
+        file.bfOffBits = sizeof(file) + sizeof(info);
+        file.bfSize = file.bfOffBits + w * h * 4;
+        std::ofstream out(images / (L"Photo " + std::to_wstring(id) + L".bmp"), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(&file), sizeof(file));
+        out.write(reinterpret_cast<const char*>(&info), sizeof(info));
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x) {
+                DWORD pixel = RGB(80 + id * 25, 60 + x, 60 + y + id * 10);
+                out.write(reinterpret_cast<const char*>(&pixel), sizeof(pixel));
+            }
     }
-    makeWave(images/L"Ignore.wav");
-    makeVideo(images/L"Ignore.mp4",false);
+    makeWave(images / L"Ignore.wav");
+    makeVideo(images / L"Ignore.mp4", false);
     button(120);
-    waitFor([&]{return !query(14)&&IsWindowVisible(grid)&&!IsWindowVisible(play);},"Image mode not active");
-    openByEnter(process,path,list,images,6,grid);
-    require(!IsWindowVisible(volume) && !IsWindowVisible(childControl(process.window,106)) &&
-            !IsWindowVisible(surface) && !query(8),"Image mode still shows transport");
-    RECT gridRect{},winClient{};
-    GetWindowRect(grid,&gridRect);GetClientRect(process.window,&winClient);
-    MapWindowPoints(process.window,nullptr,reinterpret_cast<POINT*>(&winClient),2);
-    require(gridRect.bottom==winClient.bottom,"Image mode reserved player space");
-    focusControl(process.window,grid);
-    key(grid,VK_DOWN);
-    waitFor([&]{return query(4,0)&&query(4,5);},"Image previews did not load");
-    require(SendMessageW(list,LVM_GETNEXTITEM,-1,LVNI_SELECTED)==0 && !query(3) && audioState(process)!=3,
+    waitFor([&] { return !query(14) && IsWindowVisible(grid) && !IsWindowVisible(play); }, "Image mode not active");
+    openByEnter(process, path, list, images, 6, grid);
+    require(!IsWindowVisible(volume) && !IsWindowVisible(childControl(process.window, 106)) &&
+                !IsWindowVisible(surface) && !query(8),
+            "Image mode still shows transport");
+    RECT gridRect{}, winClient{};
+    GetWindowRect(grid, &gridRect);
+    GetClientRect(process.window, &winClient);
+    MapWindowPoints(process.window, nullptr, reinterpret_cast<POINT*>(&winClient), 2);
+    require(gridRect.bottom == winClient.bottom, "Image mode reserved player space");
+    focusControl(process.window, grid);
+    key(grid, VK_DOWN);
+    waitFor([&] { return query(4, 0) && query(4, 5); }, "Image previews did not load");
+    require(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == 0 && !query(3) && audioState(process) != 3,
             "Image selection tried to play media");
     pumpFor(100);
-    captureWindow(process.window,L"ui-smoke-images.bmp");
+    captureWindow(process.window, L"ui-smoke-images.bmp");
     button(111);
-    settings=getPopup();
-    RECT menu{};GetClientRect(settings,&menu);
-    require(menu.bottom>=MulDiv(16*28+5,dpi,96),"Settings bottom padding is missing");
-    menuClick(settings,6,20);
+    settings = getPopup();
+    RECT menu{};
+    GetClientRect(settings, &menu);
+    require(menu.bottom >= MulDiv(16 * 28 + 5, dpi, 96), "Settings bottom padding is missing");
+    menuClick(settings, 6, 20);
     dismiss(settings);
-    require(IsWindowVisible(list)&& SendMessageW(header,HDM_GETITEMCOUNT,0,0)==4,"Image details needs preview and no duration");
-    captureWindow(process.window,L"ui-smoke-image-details.bmp");
+    require(IsWindowVisible(list) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4,
+            "Image details needs preview and no duration");
+    captureWindow(process.window, L"ui-smoke-image-details.bmp");
     button(109);
-    waitFor([&]{return count()==17&&IsWindowVisible(play);},"Video path or controls lost after images");
+    waitFor([&] { return count() == 17 && IsWindowVisible(play); }, "Video path or controls lost after images");
     button(120);
-    waitFor([&]{return count()==6&&!IsWindowVisible(play);},"Image path was not remembered");
-    focusControl(process.window,list);
+    waitFor([&] { return count() == 6 && !IsWindowVisible(play); }, "Image path was not remembered");
+    focusControl(process.window, list);
     INPUT keys[4]{};
-    for(int i=0;i<4;i++){
-        keys[i].type=INPUT_KEYBOARD;
-        keys[i].ki.wVk=(i==0||i==3)?VK_CONTROL:'N';
-        keys[i].ki.dwFlags=i>=2?KEYEVENTF_KEYUP:0;
+    for (int i = 0; i < 4; i++) {
+        keys[i].type = INPUT_KEYBOARD;
+        keys[i].ki.wVk = (i == 0 || i == 3) ? VK_CONTROL : 'N';
+        keys[i].ki.dwFlags = i >= 2 ? KEYEVENTF_KEYUP : 0;
     }
-    require(SendInput(4,keys,sizeof(INPUT))==4,"Could not press Ctrl+N");
-    waitFor([&]{return query(17)!=0;},"Ctrl+N did not launch another instance");
+    require(SendInput(4, keys, sizeof(INPUT)) == 4, "Could not press Ctrl+N");
+    waitFor([&] { return query(17) != 0; }, "Ctrl+N did not launch another instance");
     Process other;
-    other.info.dwProcessId=DWORD(query(17));
-    require(other.info.dwProcessId!=process.info.dwProcessId,"Second window is not a new process");
-    other.info.hProcess=OpenProcess(SYNCHRONIZE|PROCESS_TERMINATE,FALSE,other.info.dwProcessId);
-    waitFor([&]{EnumWindows(findWindow,reinterpret_cast<LPARAM>(&other));return other.window!=nullptr;},"New window missing");
-    waitFor([&]{return SendMessageW(childControl(other.window,kList),LVM_GETITEMCOUNT,0,0)==6;},
+    other.info.dwProcessId = DWORD(query(17));
+    require(other.info.dwProcessId != process.info.dwProcessId, "Second window is not a new process");
+    other.info.hProcess = OpenProcess(SYNCHRONIZE | PROCESS_TERMINATE, FALSE, other.info.dwProcessId);
+    waitFor(
+        [&] {
+            EnumWindows(findWindow, reinterpret_cast<LPARAM>(&other));
+            return other.window != nullptr;
+        },
+        "New window missing");
+    waitFor([&] { return SendMessageW(childControl(other.window, kList), LVM_GETITEMCOUNT, 0, 0) == 6; },
             "New window did not reopen current image location");
-    PostMessageW(other.window,WM_CLOSE,0,0);
-    require(WaitForSingleObject(other.info.hProcess,5000)==WAIT_OBJECT_0 && process.alive(),"Ctrl+N did not create an independent instance");
+    PostMessageW(other.window, WM_CLOSE, 0, 0);
+    require(WaitForSingleObject(other.info.hProcess, 5000) == WAIT_OBJECT_0 && process.alive(),
+            "Ctrl+N did not create an independent instance");
     std::cout << "Saved locations, immediate search, settings, columns, MP4 grid, preview, focus pause and resize "
                  "anchors passed.\n";
     PostMessageW(process.window, WM_CLOSE, 0, 0);

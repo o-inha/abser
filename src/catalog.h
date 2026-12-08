@@ -84,8 +84,8 @@ class MetadataStore {
     MetadataStore();
     explicit MetadataStore(std::filesystem::path file);
     bool load(std::wstring* error = nullptr);
-    // Writes a temporary file and atomically replaces the previous store.
-    bool save(std::wstring* error = nullptr) const;
+    // Merge edits from other instances before atomically replacing the store.
+    bool save(std::wstring* error = nullptr);
     int category(const std::wstring& fullPath) const;
     void setCategory(const std::wstring& fullPath, int category);
     CategoryLabels labelsFor(const std::wstring& folder) const;
@@ -94,6 +94,10 @@ class MetadataStore {
     Settings settings;
 
   private:
+    bool writeFile(std::wstring* error) const;
+    Settings previous_;
+    std::unordered_map<std::wstring, int> categoryEdits_;
+    std::map<std::pair<std::wstring, int>, std::wstring> labelEdits_;
     std::filesystem::path file_;
     std::unordered_map<std::wstring, int> categories_;
     std::map<std::wstring, CategoryLabels> labels_;

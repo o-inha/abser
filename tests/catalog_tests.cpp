@@ -140,6 +140,40 @@ void testMetadataRoundtrip(const fs::path& root) {
 #endif
 }
 
+void testMultipleWindows(const fs::path& root) {
+    const auto path = root / "shared.txt";
+    MetadataStore first(path), second(path), verify(path);
+    first.settings.saved = {L"remove"};
+    first.settings.visit(L"initial");
+    first.setCategory(L"old", 9);
+    first.setLabel(L"shared", 1, L"old");
+    require(first.save() && second.load(), "Cannot open a shared store");
+    first.settings.saved = {L"first"};
+    first.settings.visit(L"first");
+    first.settings.imageFolder = L"pictures";
+    first.settings.grid = false;
+    first.setCategory(L"old", 0);
+    first.setCategory(L"photo.jpg", 5);
+    first.setLabel(L"shared", 1, L"");
+    require(first.save(), "First window could not save");
+    second.settings.saved.push_back(L"second");
+    second.settings.visit(L"second");
+    second.settings.audioFolder = L"music";
+    second.settings.volume = 0.4f;
+    second.setCategory(L"sample.wav", 6);
+    second.setLabel(L"shared", 2, L"keep");
+    require(second.save() && first.save() && verify.load(), "Could not merge window edits");
+    const auto& s = verify.settings;
+    require(s.saved == std::vector<std::wstring>{L"first", L"second"} &&
+                s.recent == std::vector<std::wstring>{L"second", L"first", L"initial"} &&
+                s.imageFolder == L"pictures" && s.audioFolder == L"music" && !s.grid && s.volume == 0.4f,
+            "Concurrent location or preference edits lost");
+    auto labels = verify.labelsFor(L"shared");
+    require(!verify.category(L"old") && verify.category(L"photo.jpg") == 5 && verify.category(L"sample.wav") == 6 &&
+                labels[1].empty() && labels[2] == L"keep",
+            "Concurrent tag or label edits lost");
+}
+
 void testDamagedMetadata(const fs::path& root) {
     fs::path state = root / "damaged.txt";
     const std::wstring file = asWide(root / "valid.wav");
@@ -261,19 +295,21 @@ void testFoldersAndDates(const fs::path& root) {
     require(view.size()==5,"Nested state did not survive a collapse");
     sections.flatten(files,view,[](const auto& f){return f.name==L"song.wav";});
     require(view.size()==3 && files[view[0]].name==L"Alpha","Search lost ancestor headings");
-    require(scanDirectory(asWide(dir), db, MediaMode::Audio, [] { return true; }).files.empty(), "Scan cancellation failed");
+    require(scanDirectory(asWide(dir), db, MediaMode::Audio, [] { return true; }).files.empty(),
+            "Scan cancellation failed");
     s.remember(asWide(dir));
     s.mode = MediaMode::Video;
     s.remember(asWide(dir / "Alpha"));
     s.muted = true;
     MetadataStore saved(db.dataFile());
     require(db.save() && saved.load() && saved.settings.pathFor(MediaMode::Audio) == asWide(dir) &&
-                saved.settings.pathFor(MediaMode::Video) == asWide(dir / "Alpha") &&
-                saved.settings.showFolders && saved.settings.muted,
+                saved.settings.pathFor(MediaMode::Video) == asWide(dir / "Alpha") && saved.settings.showFolders &&
+                saved.settings.muted,
             "Mode state persistence failed");
     s.separatePaths = false;
     s.remember(L"shared");
-    require(s.pathFor(MediaMode::Audio) == L"shared" && s.pathFor(MediaMode::Video) == L"shared", "Shared folder failed");
+    require(s.pathFor(MediaMode::Audio) == L"shared" && s.pathFor(MediaMode::Video) == L"shared",
+            "Shared folder failed");
     auto a = filenameStamp(L"2024-04-28 13.41.03.mp4"), b = filenameStamp(L"VID_20260417_183312.mp4");
     require(a.day == 20240428 && a.minute == 821 && b.day == 20260417 && b.minute == 1113,
             "Camera timestamp formats failed");
@@ -289,29 +325,45 @@ void testFoldersAndDates(const fs::path& root) {
                 !dates.accepts(a),
             "Overnight/daily date range failed");
 }
-void testImages(const fs::path& root){
-    const auto dir=root/"photos";
+void testImages(const fs::path& root) {
+    const auto dir = root / "photos";
     fs::create_directories(dir);
-    for(auto name:{"cat.jpg","2.PNG","3.BmP","pic.HEIC","pic.webp","1.avif","5.gif","song.wav","movie.mp4","fake.png.txt"})
-        writeText(dir/name,"test");
-    MetadataStore data(root/"photos.txt");
-    auto& s=data.settings;
-    s.mode=MediaMode::Image;
+    for (auto name : {"cat.jpg",
+                      "2.PNG",
+                      "3.BmP",
+                      "pic.HEIC",
+                      "pic.webp",
+                      "1.avif",
+                      "5.gif",
+                      "song.wav",
+                      "movie.mp4",
+                      "fake.png.txt"})
+        writeText(dir / name, "test");
+    MetadataStore data(root / "photos.txt");
+    auto& s = data.settings;
+    s.mode = MediaMode::Image;
     s.remember(asWide(dir));
-    auto scan=scanDirectory(asWide(dir),data,s.mode);
-    require(scan.files.size()==7,"Image enumeration mixed file types");
-    s.mode=MediaMode::Video;s.remember(L"video");
-    s.mode=MediaMode::Audio;s.remember(L"audio");
-    s.mode=MediaMode::Image;s.remember(asWide(dir));
-    s.grid=false;
-    auto cols=visibleColumns(s,false);
-    require(cols.size()==4 && cols[1]==SortColumn::Preview && cols.back()==SortColumn::Modified,"Image Details columns incorrect");
+    auto scan = scanDirectory(asWide(dir), data, s.mode);
+    require(scan.files.size() == 7, "Image enumeration mixed file types");
+    s.mode = MediaMode::Video;
+    s.remember(L"video");
+    s.mode = MediaMode::Audio;
+    s.remember(L"audio");
+    s.mode = MediaMode::Image;
+    s.remember(asWide(dir));
+    s.grid = false;
+    auto cols = visibleColumns(s, false);
+    require(cols.size() == 4 && cols[1] == SortColumn::Preview && cols.back() == SortColumn::Modified,
+            "Image Details columns incorrect");
     MetadataStore saved(data.dataFile());
-    require(data.save()&&saved.load()&&saved.settings.image() && saved.settings.pathFor(MediaMode::Image)==asWide(dir) &&
-            saved.settings.pathFor(MediaMode::Audio)==L"audio"&&saved.settings.pathFor(MediaMode::Video)==L"video","Image mode or paths lost");
-    writeText(root/"legacy06.txt","ABSER 1\nS video 1\n");
-    MetadataStore old(root/"legacy06.txt");
-    require(old.load() && old.settings.video(),"Legacy video setting did not migrate");
+    require(data.save() && saved.load() && saved.settings.image() &&
+                saved.settings.pathFor(MediaMode::Image) == asWide(dir) &&
+                saved.settings.pathFor(MediaMode::Audio) == L"audio" &&
+                saved.settings.pathFor(MediaMode::Video) == L"video",
+            "Image mode or paths lost");
+    writeText(root / "legacy06.txt", "ABSER 1\nS video 1\n");
+    MetadataStore old(root / "legacy06.txt");
+    require(old.load() && old.settings.video(), "Legacy video setting did not migrate");
 }
 void testBrowser(const fs::path& root) {
     const auto dir = root / "video";
@@ -381,9 +433,9 @@ void testBrowser(const fs::path& root) {
     MetadataStore legacy(root / "old.txt");
     require(legacy.load() && !legacy.settings.perRow && legacy.settings.videoMaxHeight == kMaxVideoHeight,
             "Invalid height or retired one-column setting was not normalized");
-    require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid && r.autoScale &&
-                r.autoSync && !r.truncate && !r.showName && r.showDate && r.perRow == 3 && r.lastColor == 8 &&
-                r.alignNameRight && r.alignDateRight && !r.pauseOnBlur,
+    require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid &&
+                r.autoScale && r.autoSync && !r.truncate && !r.showName && r.showDate && r.perRow == 3 &&
+                r.lastColor == 8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur,
             "View preferences not restored");
     require(gridColumns(264, 264, 520, 0) == 1 && gridColumns(527, 264, 520, 0) == 1 &&
                 gridColumns(528, 264, 520, 0) == 2 && gridColumns(2800, 264, 520, 0) == 10 &&
@@ -410,6 +462,7 @@ int main() {
         Fixture fixture;
         testEnumerationAndInput(fixture.root);
         testMetadataRoundtrip(fixture.root);
+        testMultipleWindows(fixture.root);
         testDamagedMetadata(fixture.root);
         testSortingAndFiltering();
         testBrowser(fixture.root);

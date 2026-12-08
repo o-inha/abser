@@ -13,7 +13,7 @@ void Grid::create(HWND owner, int id) {
     cls.lpszClassName = L"Abser.Grid";
     RegisterClassW(&cls);
     window = CreateWindowW(cls.lpszClassName,
-                           L"Video thumbnails",
+                           L"Thumbnails",
                            WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS,
                            0,
                            0,

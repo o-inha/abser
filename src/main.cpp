@@ -1682,7 +1682,8 @@ void paintEmpty(App& a, HDC dc, RECT r) {
     r.left = a.scale(12);
     r.right -= a.scale(12);
     std::wstring kind = a.store.settings.image() ? L"image" : a.store.settings.video() ? L"video" : L"audio";
-    std::wstring msg = a.loading ? L"Opening folder…"
+    std::wstring msg = a.loading                                       ? L"Opening folder…"
+                       : a.store.settings.image() && !a.notice.empty() ? a.notice
                        : a.folder.empty()
                            ? L"Open a folder\n\nPaste a path above and press Enter,\nor use the folders menu."
                        : a.files.empty() ? L"No " + kind + L" files in this folder"
