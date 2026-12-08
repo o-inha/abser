@@ -181,7 +181,6 @@ constexpr std::pair<const char*, bool Settings::*> toggles[] = {
                                                                 {"alignNameRight", &Settings::alignNameRight},
                                                                 {"alignDateRight", &Settings::alignDateRight},
                                                                 {"pauseOnBlur", &Settings::pauseOnBlur},
-                                                                {"video", &Settings::video},
                                                                 {"grid", &Settings::grid},
                                                                 {"autoSync", &Settings::autoSync},
                                                                 {"autoScale", &Settings::autoScale},
@@ -202,10 +201,14 @@ void readSetting(std::istringstream& line, Settings& settings) {
     } else if (name == "columns") {
         if (readNumber(line, n) && n >= 0 && n <= 127)
             settings.columns = (n & 63) | 2;
-    } else if (name == "audioFolder" || name == "videoFolder") {
+    } else if (name == "mode" || name == "video") {
+        // Releases before 0.7 stored the selected mode as a video flag.
+        if (readNumber(line,n) && n>=0 && n<=(name=="mode"?2:1))
+            settings.mode=static_cast<MediaMode>(n);
+    } else if (name == "audioFolder" || name == "videoFolder" || name=="imageFolder") {
         std::string path;
         if ((line >> std::quoted(path)) && onlyWhitespace(line))
-            (name == "audioFolder" ? settings.audioFolder : settings.videoFolder) = wide(path);
+            (name=="imageFolder" ? settings.imageFolder : name == "audioFolder" ? settings.audioFolder : settings.videoFolder) = wide(path);
     } else if (name == "perRow") {
         if (readNumber(line, n) && n >= 0 && n <= 3) settings.perRow = n == 1 ? 0 : n;
     } else if (name == "videoMaxHeight") {
@@ -304,7 +307,7 @@ bool MetadataStore::load(std::wstring* error) {
         return false;
     }
     // Pre-0.5 metadata did not have mode-specific locations.
-    if (loadedSettings.audioFolder.empty() && loadedSettings.videoFolder.empty()) {
+    if (loadedSettings.audioFolder.empty() && loadedSettings.videoFolder.empty() && loadedSettings.imageFolder.empty()) {
         loadedSettings.remember(loadedSettings.lastFolder);
     }
     settings = std::move(loadedSettings);
@@ -327,6 +330,8 @@ bool MetadataStore::save(std::wstring* error) const {
         out.imbue(std::locale::classic());
         if (!out) throw std::runtime_error("Cannot create metadata temporary file");
         out << "ABSER 1\n"
+            << "S mode " << static_cast<int>(settings.mode) << '\n'
+            << "S imageFolder " << std::quoted(utf8(settings.imageFolder)) << '\n'
             << "S audioFolder " << std::quoted(utf8(settings.audioFolder)) << '\n'
             << "S videoFolder " << std::quoted(utf8(settings.videoFolder)) << '\n'
             << "S volume " << std::setprecision(9) << settings.volume << '\n'
@@ -447,6 +452,16 @@ int Settings::savedIndex(const std::wstring& folder) const {
     return -1;
 }
 
+bool isImageFile(const std::wstring& filename) {
+    auto dot=filename.find_last_of(L'.');
+    if(dot==std::wstring::npos)return false;
+    const auto ext=lowercase(filename.substr(dot));
+    for(auto known:{L".jpg",L".jpeg",L".jfif",L".jpe",L".png",L".bmp",L".gif",L".tif",L".tiff",
+                    L".webp",L".heic",L".heif",L".avif",L".ico",L".jxr",L".dng",L".cr2",L".cr3",
+                    L".nef",L".arw",L".orf",L".raf",L".rw2",L".svg"})
+        if(ext==known)return true;
+    return false;
+}
 bool isVideoFile(const std::wstring& filename) {
     const auto dot = filename.find_last_of(L'.');
     if (dot == std::wstring::npos) return false;
@@ -467,9 +482,9 @@ bool isAudioFile(const std::wstring& filename) {
            ext == L".aiff" || ext == L".aifc";
 }
 
-ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadata, bool video,
+ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadata, MediaMode mode,
                          const std::function<bool()>& cancelled) {
-    const auto accepts = video ? isVideoFile : isAudioFile;
+    const auto accepts = mode==MediaMode::Image ? isImageFile : mode==MediaMode::Video ? isVideoFile : isAudioFile;
     ScanResult result;
     result.folder = normalizeDirectoryInput(input);
     if (result.folder.empty()) {

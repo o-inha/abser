@@ -33,7 +33,9 @@ inline std::vector<SortColumn> visibleColumns(const Settings& s, bool cloud) {
                    SortColumn::Status,
                    SortColumn::Duration,
                    SortColumn::Modified}) {
-        if (c == SortColumn::Preview && (!s.video || s.grid))
+        if (c == SortColumn::Duration && s.image())
+            continue;
+        if (c == SortColumn::Preview && (s.audio() || s.grid))
             continue;
         if (c == SortColumn::Status && !cloud)
             continue;

@@ -261,19 +261,19 @@ void testFoldersAndDates(const fs::path& root) {
     require(view.size()==5,"Nested state did not survive a collapse");
     sections.flatten(files,view,[](const auto& f){return f.name==L"song.wav";});
     require(view.size()==3 && files[view[0]].name==L"Alpha","Search lost ancestor headings");
-    require(scanDirectory(asWide(dir), db, false, [] { return true; }).files.empty(), "Scan cancellation failed");
+    require(scanDirectory(asWide(dir), db, MediaMode::Audio, [] { return true; }).files.empty(), "Scan cancellation failed");
     s.remember(asWide(dir));
-    s.video = true;
+    s.mode = MediaMode::Video;
     s.remember(asWide(dir / "Alpha"));
     s.muted = true;
     MetadataStore saved(db.dataFile());
-    require(db.save() && saved.load() && saved.settings.pathFor(false) == asWide(dir) &&
-                saved.settings.pathFor(true) == asWide(dir / "Alpha") &&
+    require(db.save() && saved.load() && saved.settings.pathFor(MediaMode::Audio) == asWide(dir) &&
+                saved.settings.pathFor(MediaMode::Video) == asWide(dir / "Alpha") &&
                 saved.settings.showFolders && saved.settings.muted,
             "Mode state persistence failed");
     s.separatePaths = false;
     s.remember(L"shared");
-    require(s.pathFor(false) == L"shared" && s.pathFor(true) == L"shared", "Shared folder failed");
+    require(s.pathFor(MediaMode::Audio) == L"shared" && s.pathFor(MediaMode::Video) == L"shared", "Shared folder failed");
     auto a = filenameStamp(L"2024-04-28 13.41.03.mp4"), b = filenameStamp(L"VID_20260417_183312.mp4");
     require(a.day == 20240428 && a.minute == 821 && b.day == 20260417 && b.minute == 1113,
             "Camera timestamp formats failed");
@@ -289,6 +289,30 @@ void testFoldersAndDates(const fs::path& root) {
                 !dates.accepts(a),
             "Overnight/daily date range failed");
 }
+void testImages(const fs::path& root){
+    const auto dir=root/"photos";
+    fs::create_directories(dir);
+    for(auto name:{"cat.jpg","2.PNG","3.BmP","pic.HEIC","pic.webp","1.avif","5.gif","song.wav","movie.mp4","fake.png.txt"})
+        writeText(dir/name,"test");
+    MetadataStore data(root/"photos.txt");
+    auto& s=data.settings;
+    s.mode=MediaMode::Image;
+    s.remember(asWide(dir));
+    auto scan=scanDirectory(asWide(dir),data,s.mode);
+    require(scan.files.size()==7,"Image enumeration mixed file types");
+    s.mode=MediaMode::Video;s.remember(L"video");
+    s.mode=MediaMode::Audio;s.remember(L"audio");
+    s.mode=MediaMode::Image;s.remember(asWide(dir));
+    s.grid=false;
+    auto cols=visibleColumns(s,false);
+    require(cols.size()==4 && cols[1]==SortColumn::Preview && cols.back()==SortColumn::Modified,"Image Details columns incorrect");
+    MetadataStore saved(data.dataFile());
+    require(data.save()&&saved.load()&&saved.settings.image() && saved.settings.pathFor(MediaMode::Image)==asWide(dir) &&
+            saved.settings.pathFor(MediaMode::Audio)==L"audio"&&saved.settings.pathFor(MediaMode::Video)==L"video","Image mode or paths lost");
+    writeText(root/"legacy06.txt","ABSER 1\nS video 1\n");
+    MetadataStore old(root/"legacy06.txt");
+    require(old.load() && old.settings.video(),"Legacy video setting did not migrate");
+}
 void testBrowser(const fs::path& root) {
     const auto dir = root / "video";
     fs::create_directories(dir);
@@ -296,7 +320,7 @@ void testBrowser(const fs::path& root) {
         writeText(dir / name, "dummy");
     MetadataStore data(root / "browser.txt");
     auto& s = data.settings;
-    auto scan = scanDirectory(asWide(dir), data, true);
+    auto scan = scanDirectory(asWide(dir), data, MediaMode::Video);
     require(scan.files.size() == 2 && scan.files[0].name == L"clip2.MP4" && scan.files[1].name == L"clip10.mov",
             "Video enumeration failed");
     require(s.pauseOnBlur && !s.autoSync && !s.autoScale && s.grid && s.showName && s.truncate && !s.showDate &&
@@ -318,7 +342,7 @@ void testBrowser(const fs::path& root) {
     require(visibleColumns(s, false).size() == 4 && visibleColumns(s, true).size() == 5, "Unexpected audio columns");
     s.columns &= ~1u;
     require(matches(scan.files[0], s, L""), "Hidden categories still filter files");
-    s.video = true;
+    s.mode = MediaMode::Video;
     s.grid = false;
     s.autoScale = true;
     s.autoSync = true;
@@ -357,7 +381,7 @@ void testBrowser(const fs::path& root) {
     MetadataStore legacy(root / "old.txt");
     require(legacy.load() && !legacy.settings.perRow && legacy.settings.videoMaxHeight == kMaxVideoHeight,
             "Invalid height or retired one-column setting was not normalized");
-    require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video && !r.grid && r.autoScale &&
+    require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid && r.autoScale &&
                 r.autoSync && !r.truncate && !r.showName && r.showDate && r.perRow == 3 && r.lastColor == 8 &&
                 r.alignNameRight && r.alignDateRight && !r.pauseOnBlur,
             "View preferences not restored");
@@ -389,6 +413,7 @@ int main() {
         testDamagedMetadata(fixture.root);
         testSortingAndFiltering();
         testBrowser(fixture.root);
+        testImages(fixture.root);
         testFoldersAndDates(fixture.root);
         std::cout << "Catalog tests passed\n";
         return 0;

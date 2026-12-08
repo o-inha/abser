@@ -53,7 +53,7 @@ constexpr UINT WM_SCAN = WM_APP + 1, WM_DURATION = WM_APP + 2, WM_AUDIO = WM_APP
 constexpr UINT TIMER_UI = 1, TIMER_SAVE = 2, TIMER_CHECK = 3;
 constexpr int ID_PATH = 101, ID_CALENDAR = 102, ID_LIST = 103, ID_VOLUME = 104, ID_PLAY = 105, ID_FILTER = 200;
 constexpr int ID_MUTE = 106, ID_LOCATIONS = 107, ID_AUDIO = 108, ID_VIDEO = 109, ID_SEARCH = 110, ID_SETTINGS = 111,
-              ID_GRID = 112, ID_NAME_SORT = 114, ID_DATE_SORT = 115;
+              ID_GRID = 112, ID_NAME_SORT = 114, ID_DATE_SORT = 115, ID_IMAGE = 120;
 constexpr const wchar_t* names[] = {L"Cat", L"Filename", L"Duration", L"Date modified", L"Preview", L"Status"};
 struct App;
 void layout(App& a);
@@ -115,7 +115,8 @@ class FolderWorker {
 
   private:
     static bool needsDuration(const Settings& s) {
-        return s.sortColumn == SortColumn::Duration || (!(s.video && s.grid) && s.shows(SortColumn::Duration));
+        return !s.image() &&
+               (s.sortColumn == SortColumn::Duration || (!(s.video() && s.grid) && s.shows(SortColumn::Duration)));
     }
     void run() {
         struct ComApartment {
@@ -157,11 +158,11 @@ class FolderWorker {
                 scan->generation = generation;
                 scan->section = request.first;
                 scan->result = scanDirectory(
-                    request.second, store, store.settings.video, [&] { return generation_.load() != generation; });
+                    request.second, store, store.settings.mode, [&] { return generation_.load() != generation; });
                 if (generation_.load() != generation)
                     continue;
                 for (const auto& file : scan->result.files)
-                    if (!file.directory && file.availability != Availability::OnlineOnly)
+                    if (!store.settings.image() && !file.directory && file.availability != Availability::OnlineOnly)
                         probes.push_back({file.path, file.availability});
                 if (PostMessageW(window_, WM_SCAN, 0, reinterpret_cast<LPARAM>(scan.get())))
                     scan.release();
@@ -180,7 +181,7 @@ class FolderWorker {
                 probes.pop_front();
                 if (file.availability == Availability::Synced && recallRequired(GetFileAttributesW(file.path.c_str())))
                     continue;
-                const double duration = store.settings.video ? videoDuration(file.path) : probeDuration(file.path);
+                const double duration = store.settings.video() ? videoDuration(file.path) : probeDuration(file.path);
                 batch->values.emplace_back(std::move(file.path), duration);
                 if (batch->values.size() >= 16 ||
                     std::chrono::steady_clock::now() - start > std::chrono::milliseconds(140))
@@ -230,6 +231,7 @@ struct App {
     AudioSnapshot playback;
     WaveformSnapshot waveform;
     uint64_t dragSerial = 0;
+    DWORD launchedPid = 0;
     std::wstring savedSelection, addressAtScanStart;
     int scale(int value) const { return MulDiv(value, static_cast<int>(dpi), 96); }
     int logical(int value) const { return MulDiv(value, 96, static_cast<int>(dpi)); }
@@ -243,7 +245,7 @@ struct App {
         if (!closing)
             SetTimer(window, TIMER_SAVE, 500, nullptr);
     }
-    HWND search{}, mute{}, nameSort{}, dateSort{}, locations{}, music{}, movies{}, gear{};
+    HWND search{}, mute{}, nameSort{}, dateSort{}, locations{}, music{}, movies{}, photos{}, gear{};
     PlayerView videoView;
     Grid grid;
     Popup popup;
@@ -289,22 +291,24 @@ struct App {
     VideoPlayer player;
     MediaJobs jobs;
     bool cloud = false, checked = false, autoPlayWhenReady = false, frame = false;
-    std::wstring query, previous, current, awaiting;
+    std::wstring query, previous, current, awaiting, revealed;
     std::vector<SortColumn> columns;
     RECT view{}, preview{};
     bool docked = false;
     double aspect = 16.0 / 9;
     std::pair<int, int> lastRange{-1, -1};
     int lastPriority = -1;
-    bool thumbnails() const { return store.settings.video && store.settings.grid; }
+    bool thumbnails() const { return !store.settings.audio() && store.settings.grid; }
     HWND browser() const { return thumbnails() ? grid.window : list; }
     int listTop() const { return scale(store.settings.categories() ? 98 : 68); }
     void invalidateTransport() {
+        if (store.settings.image())
+            return;
         RECT r{};
         GetClientRect(window, &r);
         // The Media Engine owns the video surface once its first frame is
         // ready. Progress updates only need a small transport-sized bitmap.
-        r.top = std::max(0L, store.settings.video ? (frame ? preview.bottom : preview.top) : r.bottom - scale(152));
+        r.top = std::max(0L, store.settings.video() ? (frame ? preview.bottom : preview.top) : r.bottom - scale(152));
         r.bottom -= scale(44);
         InvalidateRect(window, &r, FALSE);
     }
@@ -371,7 +375,7 @@ struct App {
     }
     void priority(bool force = false) {
         const auto& s = store.settings;
-        if (!s.video)
+        if (s.audio())
             return;
         const int count = static_cast<int>(visible.size());
         int first = 0, end = 0;
@@ -431,6 +435,36 @@ struct App {
                      SWP_NOACTIVATE | SWP_SHOWWINDOW);
         InvalidateRect(pinned, nullptr, FALSE);
     }
+    RECT filenameBounds() const {
+        RECT client{};
+        GetClientRect(window, &client);
+        return {scale(44), client.bottom - scale(89), client.right - scale(10), client.bottom - scale(68)};
+    }
+    bool overFilename(POINT pt) const {
+        RECT r = filenameBounds();
+        return !store.settings.image() && notice.empty() && !playback.path.empty() &&
+               playback.state != AudioState::Error && PtInRect(&r, pt);
+    }
+    void revealPlaying() {
+        auto found = fileIndex.find(playback.path);
+        if (found == fileIndex.end())
+            return;
+        const size_t index = found->second;
+        if (sections.positions[index] < 0) {
+            for (auto parent = files[index].parent; parent; parent = sections.nodes[parent].parent)
+                sections.nodes[parent].expanded = true;
+            // Keep the search, date and colour filters intact. The current
+            // file can be revealed until the next filter change.
+            revealed = playback.path;
+            rebuild(false, false, true);
+        }
+        const int row = sections.positions[index];
+        if (row < 0)
+            return;
+        SetFocus(browser());
+        ensureRow(row);
+        priority(true);
+    }
     void ensureRow(int row) {
         const auto* f = entry(row);
         if (!f)
@@ -474,6 +508,8 @@ struct App {
         updatePins();
     }
     void rebuild(bool sort = true, bool reset = false, bool preserve = false) {
+        if (reset || (!sort && !preserve))
+            revealed.clear();
         std::wstring selectedPath;
         if (auto f = entry(selected()))
             selectedPath = f->path;
@@ -492,8 +528,9 @@ struct App {
                 fileIndex.emplace(files[i].path, i);
             sections.index(files);
         }
-        sections.flatten(
-            files, visible, [&](const auto& f) { return matches(f, store.settings, query) && dates.matches(f); });
+        sections.flatten(files, visible, [&](const auto& f) {
+            return (!revealed.empty() && f.path == revealed) || (matches(f, store.settings, query) && dates.matches(f));
+        });
         const auto found = fileIndex.find(selectedPath);
         int restore = found == fileIndex.end() ? -1 : sections.positions[found->second];
         ListView_SetItemCountEx(list, static_cast<int>(visible.size()), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
@@ -535,10 +572,12 @@ struct App {
         InvalidateRect(play, nullptr, FALSE);
     }
     void pause() {
+        if (store.settings.image())
+            return;
         if (!awaiting.empty()) {
             autoPlayWhenReady = false;
             playback.state = AudioState::Paused;
-        } else if (store.settings.video)
+        } else if (store.settings.video())
             player.pause();
         else if (audioStarting) {
             if (!queuedPlay.empty()) {
@@ -587,6 +626,13 @@ struct App {
         notice.clear();
         autoPlayWhenReady = false;
         awaiting.clear();
+        if (store.settings.image()) {
+            if (store.settings.autoSync && onlineOnly(row))
+                jobs.download(value, true);
+            InvalidateRect(browser(), nullptr, FALSE);
+            priority(true);
+            return;
+        }
         if (onlineOnly(row)) {
             stop();
             awaiting = value;
@@ -594,7 +640,7 @@ struct App {
             playback = {value, L"", autoPlayWhenReady ? AudioState::Loading : AudioState::Paused, -1, 0};
             if (autoPlayWhenReady)
                 jobs.download(value, true);
-        } else if (store.settings.video) {
+        } else if (store.settings.video()) {
             frame = false;
             videoView.hide();
             player.play(videoView.surface, value, effectiveVolume());
@@ -629,6 +675,8 @@ struct App {
         SetFocus(browser());
     }
     void togglePlay() {
+        if (store.settings.image())
+            return;
         if (!awaiting.empty()) {
             if (jobs.downloading(awaiting)) {
                 autoPlayWhenReady = !autoPlayWhenReady;
@@ -637,7 +685,7 @@ struct App {
                 playRow(selected(), true);
             return;
         }
-        if (!store.settings.video && audioStarting && !queuedPlay.empty()) {
+        if (!store.settings.video() && audioStarting && !queuedPlay.empty()) {
             queuedPaused = !queuedPaused;
             playback.state = queuedPaused ? AudioState::Paused : AudioState::Loading;
             invalidateTransport();
@@ -652,7 +700,7 @@ struct App {
                 return;
             }
             playRow(row, true);
-        } else if (store.settings.video)
+        } else if (store.settings.video())
             player.togglePause();
         else
             audio.togglePause();
@@ -671,13 +719,13 @@ struct App {
         generation = worker->request(input, store);
         InvalidateRect(window, nullptr, FALSE);
     }
-    void switchMode(bool video) {
-        if (store.settings.video == video) {
+    void switchMode(MediaMode mode) {
+        if (store.settings.mode == mode) {
             SetFocus(browser());
             return;
         }
         stop();
-        store.settings.video = video;
+        store.settings.mode = mode;
         aspect = 16. / 9;
         durationSortDirty = false;
         current.clear();
@@ -687,12 +735,13 @@ struct App {
         sections = {};
         fileIndex.clear();
         jobs.clearImages();
-        if (!video && store.settings.sortColumn == SortColumn::Preview)
+        if ((store.settings.audio() && store.settings.sortColumn == SortColumn::Preview) ||
+            (store.settings.image() && store.settings.sortColumn == SortColumn::Duration))
             store.settings.sortColumn = SortColumn::Name;
         setColumns();
         layout(*this);
         rebuild(false, true);
-        auto input = store.settings.pathFor(video);
+        auto input = store.settings.pathFor(mode);
         if (input.empty())
             input = loading ? contents(path) : folder;
         if (!input.empty()) {
@@ -701,6 +750,27 @@ struct App {
         }
         SetFocus(browser());
         dirty();
+    }
+    void newInstance() {
+        std::wstring exe(32768, 0);
+        const auto length = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+        if (!length || length >= exe.size())
+            return;
+        exe.resize(length);
+        save();
+        std::wstring command = L"\"" + exe + L"\"";
+        if (smokeTest)
+            command += L" --smoke-test-data \"" + store.dataFile().wstring() + L"\"";
+        command += L" --new-window";
+        STARTUPINFOW startup{sizeof(startup)};
+        PROCESS_INFORMATION process{};
+        if (CreateProcessW(
+                exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
+            launchedPid = process.dwProcessId;
+            CloseHandle(process.hThread);
+            CloseHandle(process.hProcess);
+        } else
+            MessageBoxW(window, L"Could not open a new window.", L"Abser", MB_ICONERROR | MB_OK);
     }
     void browse() {
         IFileOpenDialog* dialog = nullptr;
@@ -878,14 +948,14 @@ struct App {
             width,
             [this] {
                 const auto& s = store.settings;
-                return Popup::Items{{Option::Toggle, L"Pause when switching apps", 1, s.pauseOnBlur},
-                                    {Option::Toggle, L"Display categories", 2, s.categories()},
+                return Popup::Items{{Option::Toggle, L"Pause playback when switching apps", 1, s.pauseOnBlur},
+                                    {Option::Toggle, L"Show categories", 2, s.categories()},
                                     {Option::Toggle, L"Show subfolders", 11, s.showFolders},
-                                    {Option::Toggle, L"Separate audio/video paths", 13, s.separatePaths},
-                                    {Option::Title, L"VIDEO BROWSING VIEW"},
+                                    {Option::Toggle, L"Separate audio/video/image paths", 13, s.separatePaths},
+                                    {Option::Title, L"VIDEO AND IMAGE BROWSING"},
                                     {Option::Toggle, L"Auto-sync on select", 3, s.autoSync},
                                     {Option::Choice, L"", 4, s.grid, {L"Details", L"Thumbnails"}},
-                                    {Option::Toggle, L"Auto-scale preview", 5, s.autoScale},
+                                    {Option::Toggle, L"Taller player for portrait videos", 5, s.autoScale},
                                     {Option::Hint, L"Video player max height"},
                                     {Option::Height, L"", 10, s.videoMaxHeight},
                                     {Option::Title, L"THUMBNAIL VIEW"},
@@ -940,7 +1010,7 @@ struct App {
                     return true;
                 case 10:
                     s.videoMaxHeight = value;
-                    if (s.video)
+                    if (s.video())
                         positionVideo(true);
                     dirty();
                     return true;
@@ -959,7 +1029,8 @@ struct App {
                 }
                 dirty();
                 return true;
-            });
+            },
+            7);
     }
     void columnMenu(POINT point) {
         popup.show(
@@ -973,7 +1044,9 @@ struct App {
             [this] {
                 Popup::Items items;
                 for (int i : {0, 4, 1, 5, 2, 3}) {
-                    if (i == 4 && (!store.settings.video || thumbnails()))
+                    if (i == 2 && store.settings.image())
+                        continue;
+                    if (i == 4 && (store.settings.audio() || thumbnails()))
                         continue;
                     items.push_back(
                         {Option::Toggle, names[i], i, store.settings.shows(static_cast<SortColumn>(i)), {}, i == 1});
@@ -1104,11 +1177,13 @@ struct App {
             load(folder);
     }
     void updateAudio() {
+        if (store.settings.image())
+            return;
         const auto before = playback;
         bool changed = false;
         if (!awaiting.empty())
             return;
-        if (store.settings.video) {
+        if (store.settings.video()) {
             playback = player.snapshot();
             const bool showFrame = player.frameReady() && playback.state != AudioState::Finished;
             if (showFrame != frame || before.state != playback.state || std::abs(player.aspect() - aspect) > .0001) {
@@ -1157,9 +1232,15 @@ struct App {
         GetClientRect(window, &client);
         const auto& s = store.settings;
         const int width = client.right, height = client.bottom, padding = scale(10);
+        if (s.image()) {
+            docked = false;
+            preview = {0, height, width, height};
+            view = {0, listTop() + (thumbnails() ? scale(21) : 0), width, height};
+            return;
+        }
         const int bottom = height - scale(98);
-        docked = bottomPlayer && s.video && frame;
-        int ph = s.video ? 0 : scale(46);
+        docked = bottomPlayer && s.video() && frame;
+        int ph = s.video() ? 0 : scale(46);
         if (docked) {
             const double ratio = s.autoScale ? aspect : 16. / 9;
             const int available = std::max(1, height - listTop() - scale(166));
@@ -1201,14 +1282,14 @@ struct App {
         return IntersectRect(&visiblePicture, &picture, &available) && IntersectRect(&clip, &tile, &available);
     }
     void positionVideo(bool heightChanged = false) {
-        if (!store.settings.video || !frame) {
+        if (!store.settings.video() || !frame) {
             videoView.hide();
             if (!docked)
                 return;
         }
         RECT box{}, clip{};
         bool inGrid = inlineBounds(box, clip);
-        const bool needDock = store.settings.video && frame && !inGrid && playback.state != AudioState::Paused;
+        const bool needDock = store.settings.video() && frame && !inGrid && playback.state != AudioState::Paused;
         if (docked != needDock || (needDock && heightChanged)) {
             browserBounds(needDock);
             if (thumbnails()) {
@@ -1222,7 +1303,7 @@ struct App {
             InvalidateRect(browser(), nullptr, FALSE);
             priority(true);
         }
-        if (!frame || !store.settings.video || (!inGrid && !needDock)) {
+        if (!frame || !store.settings.video() || (!inGrid && !needDock)) {
             videoView.hide();
             return;
         }
@@ -1308,7 +1389,7 @@ struct App {
         }
         if (repaint) {
             InvalidateRect(browser(), nullptr, FALSE);
-            if (store.settings.video && !frame && !playback.path.empty())
+            if (store.settings.video() && !frame && !playback.path.empty())
                 InvalidateRect(window, &preview, FALSE);
         }
         priority();
@@ -1600,7 +1681,7 @@ void paintEmpty(App& a, HDC dc, RECT r) {
     r.top = a.scale(50);
     r.left = a.scale(12);
     r.right -= a.scale(12);
-    std::wstring kind = a.store.settings.video ? L"video" : L"audio";
+    std::wstring kind = a.store.settings.image() ? L"image" : a.store.settings.video() ? L"video" : L"audio";
     std::wstring msg = a.loading ? L"Opening folder…"
                        : a.folder.empty()
                            ? L"Open a folder\n\nPaste a path above and press Enter,\nor use the folders menu."
@@ -1838,7 +1919,10 @@ void layout(App& a) {
     auto& s = a.store.settings;
     MoveWindow(a.music, p, a.scale(8), bh, bh, TRUE);
     MoveWindow(a.movies, p + bh, a.scale(8), bh, bh, TRUE);
-    MoveWindow(a.path, p + a.scale(60), a.scale(12), std::max(1, w - 2 * p - a.scale(122)), a.scale(16), TRUE);
+    MoveWindow(a.photos, p + 2 * bh, a.scale(8), bh, bh, TRUE);
+    MoveWindow(a.path, p + a.scale(84), a.scale(12), std::max(1, w - 2 * p - a.scale(146)), a.scale(16), TRUE);
+    for (HWND control : {a.play, a.volume, a.mute})
+        ShowWindow(control, s.image() ? SW_HIDE : SW_SHOWNA);
     MoveWindow(a.locations, w - p - a.scale(50), a.scale(8), bh, bh, TRUE);
     MoveWindow(a.gear, w - p - bh, a.scale(8), bh, bh, TRUE);
     MoveWindow(a.search, p + a.scale(24), a.scale(42), std::max(1, w - 2 * p - a.scale(60)), a.scale(16), TRUE);
@@ -1869,6 +1953,7 @@ void layout(App& a) {
     InvalidateRect(a.window, nullptr, FALSE);
     InvalidateRect(a.music, nullptr, FALSE);
     InvalidateRect(a.movies, nullptr, FALSE);
+    InvalidateRect(a.photos, nullptr, FALSE);
     a.priority(true);
 }
 void drawButtonContent(const DRAWITEMSTRUCT& d) {
@@ -1904,10 +1989,10 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
              a.store.settings.muted ? Icon::Muted : Icon::Speaker,
              a.store.settings.muted ? COLORS[1] : MUTED,
              a.scale(17));
-    } else if (d.CtlID == ID_CALENDAR || (d.CtlID >= ID_LOCATIONS && d.CtlID <= ID_SETTINGS)) {
-        bool active = (d.CtlID == ID_CALENDAR && a.dates.active()) ||
-                      (d.CtlID == ID_AUDIO && !a.store.settings.video) ||
-                      (d.CtlID == ID_VIDEO && a.store.settings.video);
+    } else if (d.CtlID == ID_IMAGE || d.CtlID == ID_CALENDAR || (d.CtlID >= ID_LOCATIONS && d.CtlID <= ID_SETTINGS)) {
+        bool active =
+            (d.CtlID == ID_CALENDAR && a.dates.active()) || (d.CtlID == ID_IMAGE && a.store.settings.image()) ||
+            (d.CtlID == ID_AUDIO && a.store.settings.audio()) || (d.CtlID == ID_VIDEO && a.store.settings.video());
         fill(dc, r, pressed ? HOVER : active ? SELECTED : PANEL);
         Icon kind = Icon::Folder;
         auto ink = active ? ACCENT : TEXT;
@@ -1922,6 +2007,9 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
             break;
         case ID_AUDIO:
             kind = Icon::Music;
+            break;
+        case ID_IMAGE:
+            kind = Icon::Image;
             break;
         case ID_VIDEO:
             kind = Icon::Video;
@@ -2006,16 +2094,18 @@ void paint(App& a, HDC dc) {
     fill(dc, r, BG);
     SelectObject(dc, a.smallFont);
     int w = r.right, h = r.bottom, p = a.scale(10);
-    fill(dc, {p + a.scale(54), a.scale(8), w - p - a.scale(56), a.scale(32)}, PANEL);
+    fill(dc, {p + a.scale(78), a.scale(8), w - p - a.scale(56), a.scale(32)}, PANEL);
     fill(dc, {p, a.scale(38), w - p - a.scale(30), a.scale(62)}, PANEL);
     icon(dc, {p, a.scale(38), p + a.scale(23), a.scale(62)}, Icon::Search, MUTED, a.scale(16));
     line(dc, 0, a.listTop() - a.scale(3), w, a.listTop() - a.scale(3), LINE);
+    if (a.store.settings.image())
+        return;
     line(dc, 0, a.preview.top - a.scale(8), w, a.preview.top - a.scale(8), LINE);
-    if (!a.store.settings.video)
+    if (!a.store.settings.video())
         paintWaveform(a, dc, a.preview);
     else if (a.docked)
         fill(dc, a.preview, RGB(15, 17, 19));
-    RECT now{p + a.scale(34), h - a.scale(89), w - p, h - a.scale(68)};
+    RECT now = a.filenameBounds();
     std::wstring name, detail;
     if (!a.notice.empty()) {
         name = a.notice;
@@ -2049,7 +2139,7 @@ void paint(App& a, HDC dc) {
                  durationText(a.playback.durationSeconds);
     } else {
         name = a.loading ? L"Opening folder\u2026"
-                         : (a.store.settings.video ? L"Select a video to preview" : L"Click a file to listen");
+                         : (a.store.settings.video() ? L"Select a video to preview" : L"Click a file to listen");
         detail = L"\u2191 \u2193  Browse     Space  Pause / play";
     }
     textDraw(dc, name, now, TEXT);
@@ -2066,6 +2156,22 @@ void paint(App& a, HDC dc) {
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     App* a = app;
     switch (message) {
+    case WM_SETCURSOR: {
+        POINT pt{};
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        if (LOWORD(lParam) == HTCLIENT && a->overFilename(pt)) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            return TRUE;
+        }
+        break;
+    }
+    case WM_LBUTTONDOWN:
+        if (a->overFilename({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)})) {
+            a->revealPlaying();
+            return 0;
+        }
+        break;
     case WM_APP + 6:
         a->browse();
         return 0;
@@ -2124,6 +2230,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->locations = button(ID_LOCATIONS, L"Saved and recent locations");
         a->music = button(ID_AUDIO, L"Audio");
         a->movies = button(ID_VIDEO, L"Video");
+        a->photos = button(ID_IMAGE, L"Image");
         a->gear = button(ID_SETTINGS, L"Settings");
         a->videoView.create(hwnd, a->player);
         a->videoView.relayout = [a] {
@@ -2227,6 +2334,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                            a->locations,
                            a->music,
                            a->movies,
+                           a->photos,
                            a->gear})
             SetWindowSubclass(child, ButtonProc, 1, 0);
         for (HWND child : a->filters)
@@ -2252,6 +2360,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         tooltip(hwnd, a->locations, L"Open folder (Ctrl+O), save and recent locations");
         tooltip(hwnd, a->music, L"Audio");
         tooltip(hwnd, a->movies, L"Video");
+        tooltip(hwnd, a->photos, L"Image");
         tooltip(hwnd, a->gear, L"Settings");
         tooltip(hwnd, a->search, L"Filter filenames (Ctrl+F)");
         setFonts(*a);
@@ -2356,7 +2465,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return 0;
         case ID_AUDIO:
         case ID_VIDEO:
-            a->switchMode(id == ID_VIDEO);
+        case ID_IMAGE:
+            a->switchMode(id == ID_IMAGE ? MediaMode::Image : id == ID_VIDEO ? MediaMode::Video : MediaMode::Audio);
             return 0;
         case ID_PLAY:
             a->togglePlay();
@@ -2429,7 +2539,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                 std::wstring value = e->name + L"\n";
                 if (a->store.settings.categories())
                     value += a->categoryLabels[e->category] + L"  ·  ";
-                value += durationText(e->duration) + L"\nModified " + modifiedText(e->modified);
+                if (!a->store.settings.image())
+                    value += durationText(e->duration);
+                value += L"\nModified " + modifiedText(e->modified);
                 lstrcpynW(tip->pszText, value.c_str(), tip->cchTextMax);
             }
             return 0;
@@ -2614,7 +2726,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         return 0;
     }
     case WM_AUDIO:
-        if (!a->store.settings.video)
+        if (a->store.settings.audio())
             a->updateAudio();
         return 0;
     case WM_QUERY_AUDIO:
@@ -2634,6 +2746,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return a->pins.empty() ? -1 : a->pins.back().row;
         if (wParam == 16)
             return a->pinnedHeight;
+        if (wParam == 17)
+            return a->launchedPid;
         if (wParam == 14)
             return a->loading;
         if (wParam == 12)
@@ -2664,16 +2778,16 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         }
         if (wParam == 7)
             return !a->awaiting.empty() && !a->jobs.busy() && !a->autoPlayWhenReady;
-        return static_cast<LRESULT>(a->store.settings.video ? a->player.snapshot().state
-                                    : a->audioStarting      ? a->playback.state
-                                                            : a->audio.snapshot().state) +
+        return static_cast<LRESULT>(a->store.settings.video() ? a->player.snapshot().state
+                                    : a->audioStarting        ? a->playback.state
+                                                              : a->audio.snapshot().state) +
                1;
     case WM_AUDIO_READY:
         if (a->audioInit.joinable())
             a->audioInit.join();
         a->audioStarting = false;
         a->audioReady = wParam != 0;
-        if (a->audioReady && !a->queuedPlay.empty() && !a->store.settings.video) {
+        if (a->audioReady && !a->queuedPlay.empty() && a->store.settings.audio()) {
             a->audio.play(a->queuedPlay);
             if (a->queuedPaused)
                 a->audio.pause();
@@ -2767,6 +2881,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             startupFolder = argv[3];
     } else if (argv && argc > 1)
         startupFolder = argv[1];
+    bool newWindow = startupFolder == L"--new-window";
+    if (newWindow)
+        startupFolder.clear();
     if (argv)
         LocalFree(argv);
     std::wstring error;
@@ -2797,6 +2914,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             static_cast<int>(r.left), static_cast<int>(info.rcWork.left), static_cast<int>(info.rcWork.right) - width),
         y = std::clamp(
             static_cast<int>(r.top), static_cast<int>(info.rcWork.top), static_cast<int>(info.rcWork.bottom) - height);
+    if (newWindow) {
+        const int step = MulDiv(30, dpi, 96);
+        x = std::clamp<int>(
+            x + width + step <= info.rcWork.right ? x + step : x - step, info.rcWork.left, info.rcWork.right - width);
+        y = std::clamp<int>(y + height + step <= info.rcWork.bottom ? y + step : y - step,
+                            info.rcWork.top,
+                            info.rcWork.bottom - height);
+    }
     HWND window = CreateWindowExW(0,
                                   wc.lpszClassName,
                                   L"Abser",
@@ -2822,6 +2947,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         auto& a = application;
+        if (msg.message == WM_KEYDOWN && msg.wParam == 'N' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+            if (!(msg.lParam & (1L << 30)))
+                a.newInstance();
+            continue;
+        }
         if ((a.popup.handle() && (msg.hwnd == a.popup.handle() || IsChild(a.popup.handle(), msg.hwnd))) ||
             (a.calendar.handle() && (msg.hwnd == a.calendar.handle() || IsChild(a.calendar.handle(), msg.hwnd)))) {
             TranslateMessage(&msg);

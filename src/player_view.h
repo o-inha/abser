@@ -30,7 +30,15 @@ class PlayerView {
     void toggle();
     void scrub(int x, bool precise);
     void updateHover();
-    RECT enlargedBounds(RECT picture, int maxHeight) const;
+    // A user-set height is kept in logical pixels for this app session.
+    int preferredHeight = 0, minimum = 0, maximum = 0;
+    bool extendsRight = true;
+    HWND sizing{};
+    int grabX = 0, grabHeight = 0;
+    ULONGLONG lastResize = 0;
+    bool onOuterEdge(POINT screen) const;
+    void resizeFromEdge(int screenX, bool final);
+    RECT enlargedBounds(RECT picture, int maxHeight);
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 };
 } // namespace abser

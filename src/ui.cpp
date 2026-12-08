@@ -57,6 +57,11 @@ void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
         g.DrawEllipse(&pen, 2, 15, 6, 5);
         g.DrawEllipse(&pen, 14, 13, 6, 5);
         break;
+    case Icon::Image:
+        g.DrawRectangle(&pen, 3, 4, 18, 16);
+        g.DrawEllipse(&pen, 7, 7, 3, 3);
+        stroke({{3, 17}, {8, 13}, {11, 16}, {16, 10}, {21, 15}});
+        break;
     case Icon::Video:
         g.DrawRectangle(&pen, 2, 6, 13, 12);
         stroke({{15, 10}, {22, 6}, {22, 18}, {15, 14}});

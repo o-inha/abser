@@ -19,6 +19,8 @@ using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
 enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5 };
 
+enum class MediaMode { Audio, Video, Image };
+
 enum class Availability { Local, Synced, OnlineOnly };
 
 struct FileEntry {
@@ -43,19 +45,25 @@ struct Settings {
     std::array<int, 6> columnWidths{{34, 135, 56, 114, 56, 46}};
     unsigned columns = 63; // Stable SortColumn IDs, independent of visible order.
     bool showFolders = false, separatePaths = true, muted = false;
-    std::wstring audioFolder, videoFolder;
+    MediaMode mode = MediaMode::Audio;
+    bool audio() const { return mode == MediaMode::Audio; }
+    bool video() const { return mode == MediaMode::Video; }
+    bool image() const { return mode == MediaMode::Image; }
+    std::wstring audioFolder, videoFolder, imageFolder;
     void remember(const std::wstring& path) {
         lastFolder = path;
-        (video ? videoFolder : audioFolder) = path;
+        (image() ? imageFolder : video() ? videoFolder : audioFolder) = path;
         if (!separatePaths)
-            audioFolder = videoFolder = path;
+            audioFolder = videoFolder = imageFolder = path;
     }
-    std::wstring pathFor(bool mode) const {
-        const auto& own = mode ? videoFolder : audioFolder;
+    std::wstring pathFor(MediaMode target) const {
+        const auto& own = target == MediaMode::Image   ? imageFolder
+                          : target == MediaMode::Video ? videoFolder
+                                                       : audioFolder;
         return separatePaths && !own.empty() ? own : lastFolder;
     }
     bool alignNameRight = false, alignDateRight = false;
-    bool pauseOnBlur = true, video = false, grid = true, autoSync = false, autoScale = false;
+    bool pauseOnBlur = true, grid = true, autoSync = false, autoScale = false;
     bool showName = true, showDate = false, truncate = true;
     int perRow = 0, lastColor = -1;
     int videoMaxHeight = 320; // logical pixels at 96 DPI
@@ -100,9 +108,10 @@ struct ScanResult {
 
 std::wstring normalizeDirectoryInput(const std::wstring& input);
 std::wstring foldName(const std::wstring& value);
+bool isImageFile(const std::wstring& filename);
 bool isVideoFile(const std::wstring& filename);
 bool isAudioFile(const std::wstring& filename);
-ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadata, bool video = false,
+ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadata, MediaMode mode = MediaMode::Audio,
                          const std::function<bool()>& cancelled = {});
 // Natural filename order, including numeric segments (take2 before take10).
 int naturalCompare(const std::wstring& left, const std::wstring& right);

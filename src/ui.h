@@ -31,6 +31,7 @@ enum class Icon {
     Done,
     Music,
     Video,
+    Image,
     Gear,
     Search,
     Cloud,

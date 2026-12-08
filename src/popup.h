@@ -22,7 +22,7 @@ class Popup {
     using Items = std::vector<Option>;
     using Action = std::function<bool(const Option&, int)>;
     void show(HWND owner, HWND restore, UINT dpi, HFONT font, HFONT captionFont, POINT origin, int width,
-              std::function<Items()> options, Action act);
+              std::function<Items()> options, Action act, int bottomPadding = 0);
     void close(bool focus = true, bool commit = true);
     void restoreTo(HWND control) { previous = control; }
     HWND handle() const { return window; }
@@ -40,6 +40,8 @@ class Popup {
     void move(int direction);
     int scale(int n) const { return MulDiv(n, dpi, 96); }
     int rowHeight() const { return scale(28); }
+    int padding = 0;
+    int contentHeight() const { return int(items.size()) * rowHeight() + padding; }
     int indexAt(int y) const;
     HWND window{}, previous{}, editor{};
     int editRow = -1;

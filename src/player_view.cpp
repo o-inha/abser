@@ -34,6 +34,8 @@ void PlayerView::create(HWND main, VideoPlayer& engine) {
 void PlayerView::collapse() {
     if (!expanded)
         return;
+    if (sizing && GetCapture() == sizing)
+        ReleaseCapture();
     expanded = false;
     SetParent(clipWindow, owner);
     ShowWindow(overflow, SW_HIDE);
@@ -53,20 +55,45 @@ void PlayerView::toggle() {
     relayout();
     SetFocus(browser());
 }
-RECT PlayerView::enlargedBounds(RECT picture, int maxHeight) const {
+RECT PlayerView::enlargedBounds(RECT picture, int maxHeight) {
     MapWindowPoints(owner, nullptr, reinterpret_cast<POINT*>(&picture), 2);
     MONITORINFO info{sizeof(info)};
     GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &info);
     const RECT work = info.rcWork;
     const double aspect = player->aspect();
-    const int h =
-        std::max(1, std::min({maxHeight, int(work.bottom - work.top), int((work.right - work.left) / aspect)}));
-    const int w = std::max(1, int(std::lround(h * aspect)));
-    const bool right = work.right - picture.right >= picture.left - work.left;
-    LONG x = std::clamp(right ? picture.left : picture.right - w, work.left, work.right - w);
+    maximum = std::max(1, std::min({maxHeight, int(work.bottom - work.top), int((work.right - work.left) / aspect)}));
+    minimum = std::clamp(int(picture.bottom - picture.top), 1, maximum);
+    const int h = preferredHeight ? std::clamp(scale(preferredHeight), minimum, maximum) : maximum;
+    const int w = std::clamp(int(std::lround(h * aspect)), 1, int(work.right - work.left));
+    if (!sizing)
+        extendsRight = work.right - picture.right >= picture.left - work.left;
+    LONG x = std::clamp(extendsRight ? picture.left : picture.right - w, work.left, work.right - w);
     LONG y =
         std::clamp(sticky ? picture.bottom - h : (picture.top + picture.bottom - h) / 2, work.top, work.bottom - h);
     return {x, y, x + w, y + h};
+}
+bool PlayerView::onOuterEdge(POINT screen) const {
+    if (!expanded || minimum >= maximum)
+        return false;
+    RECT r{};
+    GetWindowRect(clipWindow, &r);
+    const int grab = scale(7);
+    return PtInRect(&r, screen) && (extendsRight ? screen.x >= r.right - grab : screen.x < r.left + grab);
+}
+void PlayerView::resizeFromEdge(int screenX, bool final) {
+    auto now = GetTickCount64();
+    if (!final && now - lastResize < 15)
+        return;
+    const double delta = double(screenX - grabX) * (extendsRight ? 1 : -1);
+    const int height = std::clamp(grabHeight + int(std::lround(delta / player->aspect())), minimum, maximum);
+    const int target = MulDiv(height, 96, dpi);
+    if (target == preferredHeight)
+        return;
+    preferredHeight = target;
+    lastResize = now;
+    // Keep the same Media Engine and use the standard placement code so
+    // both the anchor and aspect ratio survive docking and monitor changes.
+    relayout();
 }
 void PlayerView::place(RECT box, RECT clip, RECT picture, bool docked, bool synced, int maxHeight, UINT newDpi) {
     dpi = newDpi;
@@ -161,6 +188,36 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
         return SendMessageW(a.browser(), msg, w, l);
     if (msg == WM_NCHITTEST && body && !a.sticky && !a.expanded)
         return HTTRANSPARENT;
+    if (body && a.expanded) {
+        POINT pt{};
+        GetCursorPos(&pt);
+        if (msg == WM_SETCURSOR && (a.sizing || a.onOuterEdge(pt))) {
+            SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
+            return TRUE;
+        }
+        if (msg == WM_LBUTTONDOWN && a.onOuterEdge(pt)) {
+            RECT r{};
+            GetWindowRect(a.clipWindow, &r);
+            a.grabHeight = r.bottom - r.top;
+            a.grabX = pt.x;
+            a.sizing = window;
+            a.lastResize = 0;
+            SetCapture(window);
+            return 0;
+        }
+        if (a.sizing == window) {
+            if (msg == WM_CAPTURECHANGED) {
+                a.sizing = nullptr;
+                return 0;
+            }
+            if (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP) {
+                a.resizeFromEdge(pt.x, msg == WM_LBUTTONUP);
+                if (msg == WM_LBUTTONUP)
+                    ReleaseCapture();
+                return 0;
+            }
+        }
+    }
     if (window == a.bar) {
         switch (msg) {
         case WM_LBUTTONDOWN:

@@ -8,10 +8,11 @@
 namespace abser {
 using namespace ui;
 void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT smallFont, POINT origin, int w,
-                 std::function<Items()> options, Action act) {
+                 std::function<Items()> options, Action act, int bottomPadding) {
     close(false);
     previous = restore;
     dpi = scaleDpi;
+    padding = scale(bottomPadding);
     font = mainFont;
     captionFont = smallFont;
     width = w;
@@ -74,7 +75,7 @@ void Popup::refresh() {
     GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &info);
     const RECT work = info.rcWork;
     width = std::min(width, static_cast<int>(work.right - work.left));
-    const int content = static_cast<int>(items.size()) * rowHeight();
+    const int content = contentHeight();
     height = std::min({content, scale(600), int(work.bottom - work.top) - scale(12)});
     int x = std::clamp<int>(anchor.x, work.left, work.right - width);
     int y = anchor.y;
@@ -341,7 +342,7 @@ void Popup::paint(HDC dc) {
         }
         }
     }
-    const int content = static_cast<int>(items.size()) * h;
+    const int content = contentHeight();
     if (content > height) {
         const int length = std::max(scale(16), height * height / content);
         int y = MulDiv(offset, height - length, content - height);
@@ -437,7 +438,7 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
     case WM_MOUSEWHEEL:
         p->offset = std::clamp(p->offset - MulDiv(GET_WHEEL_DELTA_WPARAM(w), p->rowHeight() * 3, WHEEL_DELTA),
                                0,
-                               std::max(0, int(p->items.size()) * p->rowHeight() - p->height));
+                               std::max(0, p->contentHeight() - p->height));
         p->hot = -1;
         p->layoutEditor();
         InvalidateRect(hwnd, nullptr, FALSE);
