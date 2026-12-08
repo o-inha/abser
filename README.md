@@ -51,7 +51,17 @@ Extract the ZIP and launch **Abser.exe**. No installer or administrator access i
 
 In Windows sync folders, a cloud means online only and a filled green check means locally available. In Thumbnails these badges appear at the upper right of each thumbnail. Click the status icon to download a file without selecting or playing it. This requests a local copy from the sync provider without permanently pinning it.
 
-**Auto-sync on select** is off by default. With it off, click the cloud icon to download a picture. For audio and video, select an online-only item and press **Space** or Play to download and preview it. With it on, selection starts the download and selected audio or video plays when available. Moving to another selection cancels an outstanding preview request. Downloads you started with the cloud icon continue independently. Scrolling only requests already cached images for online-only files. An uncached tile can stay blank until download. Abser checks visible files for status changes using just their Windows attributes. The sync provider must expose its status to Windows.
+**Auto-sync on select** is off by default. With it off, click the cloud icon to download a picture. For audio and video, select an online-only item and press **Space** or Play to download and preview it. With it on, selection starts the download and selected audio or video plays when available. Moving to another selection cancels an outstanding preview request. Downloads you started with the cloud icon continue independently. Abser checks visible files for status changes using their Windows attributes.
+
+### Auto-retrieve thumbnails
+
+By default, browsing online-only files uses cached thumbnails and leaves missing previews blank. Enable **Settings → Online-only files → Auto-retrieve thumbnails** to fill missing previews in Video and Image views, including the Preview column in Details. No cloud account connection in Abser is required.
+
+- After scrolling settles, Abser asks the installed Windows sync app to temporarily download one visible file at a time. **This can transfer the entire file**, even for a tiny thumbnail. Leave this off on a metered connection. Turn it off to cancel the current temporary transfer.
+- Abser checks that the file is fully online-only, in sync and unpinned, and that downloading it would leave at least 512 MiB free. It skips partial downloads, unsupported providers and files that don't fit. Local files and explicit downloads are kept.
+- After requesting a thumbnail, Abser asks Windows to return the same, unchanged file to online-only, even if thumbnail creation failed. It never deletes the source file. If it cannot confirm the space was released, it stops automatic retrieval and warns you. Check the file in Explorer and use the sync app’s **Make online-only** or **Free up space** command if needed. Forced shutdown can also leave a local copy.
+- Abser stores the retrieved previews as JPEGs under `%LOCALAPPDATA%\Abser\Thumbnails`. They remain available with retrieval switched off. The cache is periodically trimmed to 256 MiB. Close Abser and remove that cache folder to clear it.
+- This setting depends on Windows Cloud Files support in the installed sync app. A file can still lack a preview if its format or codec is unsupported.
 
 ## Data and performance
 

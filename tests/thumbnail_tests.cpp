@@ -1,9 +1,9 @@
 #include "cloud.h"
 #include "temporary_thumbnails.h"
 #include <fstream>
+#include <objidl.h>
 #include <gdiplus.h>
 #include <iostream>
-#include <objidl.h>
 #include <stdexcept>
 #ifdef _MSC_VER
 #include <cfapi.h>

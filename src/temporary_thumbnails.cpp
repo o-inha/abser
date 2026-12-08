@@ -1,8 +1,8 @@
 #include "temporary_thumbnails.h"
 #include "cloud.h"
 #include <algorithm>
-#include <gdiplus.h>
 #include <objidl.h>
+#include <gdiplus.h>
 #include <shlwapi.h>
 #include <vector>
 
