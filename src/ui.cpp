@@ -51,6 +51,10 @@ void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
         pen.SetWidth(2.4f);
         stroke({{3, 12}, {9, 18}, {21, 5}});
         break;
+    case Icon::Refresh:
+        g.DrawArc(&pen, 3, 3, 18, 18, 17.f, 311.f);
+        stroke({{20, 2}, {20, 8}, {14, 8}});
+        break;
     case Icon::Music:
         stroke({{8, 17}, {8, 6}, {20, 3}, {20, 15}});
         stroke({{8, 10}, {20, 7}});

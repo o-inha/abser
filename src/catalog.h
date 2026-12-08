@@ -36,6 +36,13 @@ struct FileEntry {
     std::wstring searchName; // folded once, never rebuilt on each keystroke
 };
 
+// A manual choice, independent of whether the current frame is visible.
+struct VideoSize {
+    bool enlarged = false;
+    int height = 0; // logical pixels at 96 DPI, zero follows the configured maximum
+    bool operator!=(const VideoSize& other) const { return enlarged != other.enlarged || height != other.height; }
+};
+
 struct Settings {
     float volume = 0.8f;
     int windowX = 100;
@@ -67,6 +74,7 @@ struct Settings {
     bool showName = true, showDate = false, truncate = true;
     int perRow = 0, lastColor = -1;
     int videoMaxHeight = 320; // logical pixels at 96 DPI
+    VideoSize videoSize;
     std::vector<std::wstring> saved, recent;
     bool categories() const { return (columns & 1u) != 0; }
     bool shows(SortColumn column) const { return (columns & (1u << static_cast<int>(column))) != 0; }

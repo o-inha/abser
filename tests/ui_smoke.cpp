@@ -594,8 +594,36 @@ int run(const std::filesystem::path& executable) {
     };
     auto count = [&] { return static_cast<int>(SendMessageW(list, LVM_GETITEMCOUNT, 0, 0)); };
     auto query = [&](int id, int index = 0) { return SendMessageW(process.window, WM_APP + 5, id, index); };
+    auto testRefresh = [&](int active, const std::filesystem::path& source) {
+        for (int id : {108, 109, 120}) {
+            wchar_t caption[80]{};
+            SendMessageW(childControl(process.window, id), WM_GETTEXT, 80, reinterpret_cast<LPARAM>(caption));
+            require((std::wstring(caption).find(L"Refresh") == 0) == (active == id),
+                    "Only the selected mode should offer refresh");
+        }
+        int before = count();
+        auto added = source.parent_path() / (L"Refresh test" + source.extension().wstring());
+        std::filesystem::copy_file(source, added);
+        button(active);
+        waitFor([&] { return count() == before + 1 && !query(14); }, "Active mode did not refresh the listing");
+        std::filesystem::remove(added);
+        button(active);
+        waitFor([&] { return count() == before && !query(14); }, "Refresh retained a deleted file");
+    };
+    testRefresh(108, audio / L"take1.wav");
+    focusControl(process.window, list);
+    key(list, 'C');
+    waitFor([&] { return !IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3; },
+            "C did not hide both the category row and column");
+    key(list, 'C');
+    waitFor([&] { return IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4; },
+            "C did not restore categories");
     HWND filter = childControl(process.window, 110);
     require(filter != nullptr, "Search box missing");
+    focusControl(process.window, filter);
+    key(filter, 'C');
+    waitFor([&] { return SendMessageW(filter, WM_GETTEXTLENGTH, 0, 0) == 1 && IsWindowVisible(unassigned); },
+            "Category shortcut intercepted text in the search box");
     SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"x"));
     require(count() == kFixtureCount, "One character should not filter");
     SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"KE63"));
@@ -804,6 +832,7 @@ int run(const std::filesystem::path& executable) {
     button(109);
     HWND grid = childControl(process.window, 112), surface = childControl(process.window, 113);
     waitFor([&] { return grid && IsWindowVisible(grid) && count() == 14; }, "Video grid did not load");
+    testRefresh(109, videos / L"Example long video filename with a number 1.mp4");
     require(!IsWindowVisible(list) && query(1) == 1, "Narrow thumbnail mode did not default to one per row");
     require(IsWindowVisible(childControl(process.window, 114)) && IsWindowVisible(childControl(process.window, 115)),
             "Thumbnail sort controls missing");
@@ -979,10 +1008,26 @@ int run(const std::filesystem::path& executable) {
     waitFor([&]{return !IsWindowVisible(surface);},"Stop did not hide enlarged player");
     key(grid,VK_SPACE);
     waitFor([&]{return query(13)&&query(3)&&IsWindowVisible(surface);},"Restart forgot enlarged player size");
+    const LONG customHeight = dockedCustom.bottom - dockedCustom.top;
+    GetClientRect(surface, &after);
+    require(after.bottom == customHeight, "Replaying the same file lost the dragged height");
+    for (UINT shortcut : {VK_OEM_PLUS, VK_OEM_MINUS, VK_ADD, VK_SUBTRACT}) {
+        key(grid, shortcut);
+        waitFor([&] { return !query(13); }, "Size shortcut did not collapse the inline player");
+        key(grid, shortcut);
+        waitFor([&] { return query(13); }, "Size shortcut did not enlarge the inline player");
+        GetClientRect(surface, &after);
+        require(after.bottom == customHeight, "Size shortcut used maximum height instead of the dragged height");
+    }
+    SendMessageW(surface, WM_LBUTTONUP, 0, MAKELPARAM(12, 12));
+    require(query(13), "A release without a player press collapsed the new video");
     key(grid, VK_DOWN);
     waitFor([&] { return SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == 1 && query(3); },
             "Video arrow navigation failed");
     require(query(13),"Switching clips forgot enlarged player size");
+    GetClientRect(surface, &after);
+    require(after.bottom == customHeight && after.right < after.bottom,
+            "Switching to portrait lost the chosen height or aspect ratio");
     clickControl(surface);
     require(!query(13),"Cannot restore normal size on a new video");
     RECT contained{};
@@ -1244,6 +1289,7 @@ int run(const std::filesystem::path& executable) {
     button(120);
     waitFor([&] { return !query(14) && IsWindowVisible(grid) && !IsWindowVisible(play); }, "Image mode not active");
     openByEnter(process, path, list, images, 6, grid);
+    testRefresh(120, images / L"Photo 0.bmp");
     require(!IsWindowVisible(volume) && !IsWindowVisible(childControl(process.window, 106)) &&
                 !IsWindowVisible(surface) && !query(8),
             "Image mode still shows transport");
@@ -1297,6 +1343,25 @@ int run(const std::filesystem::path& executable) {
     PostMessageW(other.window, WM_CLOSE, 0, 0);
     require(WaitForSingleObject(other.info.hProcess, 5000) == WAIT_OBJECT_0 && process.alive(),
             "Ctrl+N did not create an independent instance");
+    // Close during playback, launch a fresh process with the same settings,
+    // then verify both directions of the size toggle on real video frames.
+    auto replay = root / L"Replay";
+    std::filesystem::create_directories(replay);
+    makeVideo(replay / L"A.mp4", false);
+    makeVideo(replay / L"B.mp4", false);
+    button(109);
+    waitFor([&] { return count() == 17 && IsWindowVisible(list); }, "Video details did not reopen");
+    openByEnter(process, path, list, replay, 2);
+    key(list, VK_DOWN);
+    waitFor([&] { return query(3) && query(8) && IsWindowVisible(surface); }, "Missing bottom player");
+    require(!query(13), "A manual collapse did not survive mode and file changes");
+    key(list, VK_SUBTRACT);
+    waitFor([&] { return query(13); }, "Minus did not enlarge the bottom player");
+    key(list, VK_OEM_PLUS);
+    waitFor([&] { return !query(13); }, "Plus did not collapse the bottom player");
+    clickControl(surface);
+    GetClientRect(surface, &after);
+    require(query(13) && after.bottom == customHeight, "Re-enlarging lost the remembered height");
     std::cout << "Saved locations, immediate search, settings, columns, MP4 grid, preview, focus pause and resize "
                  "anchors passed.\n";
     PostMessageW(process.window, WM_CLOSE, 0, 0);
@@ -1307,6 +1372,8 @@ int run(const std::filesystem::path& executable) {
     require(std::filesystem::is_regular_file(metadata), "Settings were not written to isolated AppData store");
     const std::string saved = readText(metadata);
     require(saved.find("ABSER 1") == 0, "Saved metadata format is invalid");
+    require(saved.find("S videoSize 1 " + std::to_string(MulDiv(customHeight, 96, dpi)) + "\n") != std::string::npos,
+            "Closing the player overwrote its saved size");
     require(saved.find("S saved ") != std::string::npos && saved.find("S recent ") != std::string::npos,
             "Saved or recent locations not persisted");
     require(saved.find("S videoMaxHeight 400") != std::string::npos && saved.find("Favourites") != std::string::npos,
@@ -1323,6 +1390,31 @@ int run(const std::filesystem::path& executable) {
     float savedVolume = 0;
     volumeSetting >> savedVolume;
     require(savedVolume >= 0.71f && savedVolume <= 0.79f, "Clicked volume position was not persisted");
+    Process restarted;
+    command = L"\"" + executable.wstring() + L"\" --smoke-test-data \"" + metadata.wstring() + L"\"";
+    require(CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+                           &startup, &restarted.info) != FALSE, "Could not restart Abser");
+    waitFor([&] {
+        EnumWindows(findWindow, reinterpret_cast<LPARAM>(&restarted));
+        return restarted.window && SendMessageW(childControl(restarted.window, kList), LVM_GETITEMCOUNT, 0, 0) == 2;
+    }, "Video location did not survive restart");
+    HWND nextList = childControl(restarted.window, kList);
+    HWND nextSurface = childControl(restarted.window, 113);
+    focusControl(restarted.window, nextList);
+    key(nextList, VK_DOWN);
+    waitFor([&] { return IsWindowVisible(nextSurface); }, "No video after restarting Abser");
+    GetClientRect(nextSurface, &after);
+    require(SendMessageW(restarted.window, WM_APP + 5, 13, 0) && after.bottom == customHeight,
+            "Fresh process did not restore the user's enlarged height");
+    clickControl(nextSurface);
+    key(nextList, VK_DOWN);
+    waitFor([&] { return SendMessageW(nextList, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == 1 && IsWindowVisible(nextSurface); },
+            "Could not play the next file after restarting");
+    require(!SendMessageW(restarted.window, WM_APP + 5, 13, 0), "Manual collapse was forgotten on the next file");
+    PostMessageW(restarted.window, WM_CLOSE, 0, 0);
+    require(WaitForSingleObject(restarted.info.hProcess, 8000) == WAIT_OBJECT_0 &&
+                readText(metadata).find("S videoSize 0 " + std::to_string(MulDiv(customHeight, 96, dpi)) + "\n") != std::string::npos,
+            "Normal size or the previous enlarged height was lost on exit");
     for (const auto& file : std::filesystem::directory_iterator(audio))
         require(file.path().extension() == L".wav", "App wrote metadata into the audio folder");
     std::cout << "UI smoke passed: Unicode paths, Enter, selection, empty folder, filters, category menu, compact path, waveform capture, click-volume, slim scrolling, native file drag, sorting, resizing, persistence, clean exit.\n";

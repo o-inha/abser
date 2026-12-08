@@ -1,4 +1,5 @@
 #include "player_view.h"
+#include "catalog.h"
 #include "ui.h"
 #include <commctrl.h>
 #include <windowsx.h>
@@ -41,18 +42,19 @@ void PlayerView::collapse() {
     ShowWindow(overflow, SW_HIDE);
 }
 void PlayerView::hide() {
-    if (GetCapture() == bar)
+    if (GetCapture() == bar || (pressed && GetCapture() == pressed))
         ReleaseCapture();
+    pressed = nullptr;
     collapse();
     ShowWindow(clipWindow, SW_HIDE);
     duration = 0;
     fraction = 0;
 }
 void PlayerView::toggle() {
-    wantsLarge = !wantsLarge;
-    if (!wantsLarge)
+    preference.enlarged = !preference.enlarged;
+    if (!preference.enlarged)
         collapse();
-    relayout();
+    sizeChanged();
     SetFocus(browser());
 }
 RECT PlayerView::enlargedBounds(RECT picture, int maxHeight) {
@@ -63,7 +65,8 @@ RECT PlayerView::enlargedBounds(RECT picture, int maxHeight) {
     const double aspect = player->aspect();
     maximum = std::max(1, std::min({maxHeight, int(work.bottom - work.top), int((work.right - work.left) / aspect)}));
     minimum = std::clamp(int(picture.bottom - picture.top), 1, maximum);
-    const int h = preferredHeight ? std::clamp(scale(preferredHeight), minimum, maximum) : maximum;
+    // Fit this frame without changing the saved height for the next clip.
+    const int h = preference.height ? std::clamp(scale(preference.height), minimum, maximum) : maximum;
     const int w = std::clamp(int(std::lround(h * aspect)), 1, int(work.right - work.left));
     if (!sizing)
         extendsRight = work.right - picture.right >= picture.left - work.left;
@@ -86,19 +89,19 @@ void PlayerView::resizeFromEdge(int screenX, bool final) {
         return;
     const double delta = double(screenX - grabX) * (extendsRight ? 1 : -1);
     const int height = std::clamp(grabHeight + int(std::lround(delta / player->aspect())), minimum, maximum);
-    const int target = MulDiv(height, 96, dpi);
-    if (target == preferredHeight)
+    const int target = std::max(1, MulDiv(height, 96, dpi));
+    if (target == preference.height || (!lastResize && height == grabHeight))
         return;
-    preferredHeight = target;
+    preference.height = target;
     lastResize = now;
     // Keep the same Media Engine and use the standard placement code so
     // both the anchor and aspect ratio survive docking and monitor changes.
-    relayout();
+    sizeChanged();
 }
 void PlayerView::place(RECT box, RECT clip, RECT picture, bool docked, bool synced, int maxHeight, UINT newDpi) {
     dpi = newDpi;
     sticky = docked;
-    if (wantsLarge && !expanded && overflow) {
+    if (preference.enlarged && !expanded && overflow) {
         SetParent(clipWindow, overflow);
         expanded = GetParent(clipWindow) == overflow;
     }
@@ -245,10 +248,23 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
         SetCursor(LoadCursorW(nullptr, IDC_HAND));
         return TRUE;
     }
-    if (clickable && msg == WM_LBUTTONDOWN)
+    // A preview can appear under the mouse between pressing a file and
+    // releasing it. Only a click that began on this control can change size.
+    if (msg == WM_CAPTURECHANGED && a.pressed == window)
+        a.pressed = nullptr;
+    if (clickable && msg == WM_LBUTTONDOWN) {
+        a.pressed = window;
+        SetCapture(window);
         return 0;
-    if (clickable && msg == WM_LBUTTONUP) {
-        a.toggle();
+    }
+    if (msg == WM_LBUTTONUP && a.pressed == window) {
+        RECT bounds{};
+        GetClientRect(window, &bounds);
+        const POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        a.pressed = nullptr;
+        ReleaseCapture();
+        if (clickable && PtInRect(&bounds, pt))
+            a.toggle();
         return 0;
     }
     if (window != a.surface && (msg == WM_PAINT || msg == WM_PRINTCLIENT)) {

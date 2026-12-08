@@ -216,6 +216,11 @@ void readSetting(std::istringstream& line, Settings& settings) {
         if (readNumber(line, n) && n >= 0 && n <= 3) settings.perRow = n == 1 ? 0 : n;
     } else if (name == "videoMaxHeight") {
         if (readNumber(line, n)) settings.videoMaxHeight = std::clamp(n, kMinVideoHeight, kMaxVideoHeight);
+    } else if (name == "videoSize") {
+        int height;
+        if ((line >> n >> height) && onlyWhitespace(line) && (n == 0 || n == 1) &&
+            height >= 0 && height <= kMaxVideoHeight)
+            settings.videoSize = {n != 0, height};
     } else if (name == "lastColor") {
         if (readNumber(line, n) && n >= -1 && n <= 10) settings.lastColor = n;
     } else if (name == "volume") {
@@ -365,6 +370,7 @@ bool MetadataStore::save(std::wstring* error) {
     update(&Settings::perRow);
     update(&Settings::lastColor);
     update(&Settings::videoMaxHeight);
+    update(&Settings::videoSize);
     update(&Settings::sortColumn);
     update(&Settings::ascending);
     update(&Settings::categoryMask);
@@ -448,6 +454,7 @@ bool MetadataStore::writeFile(std::wstring* error) const {
         out << "S columns " << settings.columns << '\n'
             << "S perRow " << settings.perRow << '\n'
             << "S videoMaxHeight " << settings.videoMaxHeight << '\n'
+            << "S videoSize " << settings.videoSize.enlarged << ' ' << settings.videoSize.height << '\n'
             << "S lastColor " << settings.lastColor << '\n';
         for (auto [key, field] : toggles) out << "S " << key << ' ' << settings.*field << '\n';
         for (const auto& path : settings.saved) out << "S saved " << std::quoted(utf8(path)) << '\n';

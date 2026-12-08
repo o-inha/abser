@@ -246,7 +246,7 @@ struct App {
             SetTimer(window, TIMER_SAVE, 500, nullptr);
     }
     HWND search{}, mute{}, nameSort{}, dateSort{}, locations{}, music{}, movies{}, photos{}, gear{};
-    PlayerView videoView;
+    PlayerView videoView{store.settings.videoSize};
     Grid grid;
     Popup popup;
     Calendar calendar;
@@ -719,13 +719,35 @@ struct App {
         generation = worker->request(input, store);
         InvalidateRect(window, nullptr, FALSE);
     }
+    void refreshFolder() {
+        if (!folder.empty())
+            load(folder);
+    }
+    void updateModeButtons(bool initial = false) {
+        auto update = [&](HWND button, MediaMode mode, const wchar_t* name, const wchar_t* refresh) {
+            const auto label = store.settings.mode == mode ? refresh : name;
+            SetWindowTextW(button, label);
+            TOOLINFOW ti{sizeof(ti)};
+            ti.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            ti.hwnd = window;
+            ti.uId = reinterpret_cast<UINT_PTR>(button);
+            ti.lpszText = const_cast<LPWSTR>(label);
+            SendMessageW(tooltip, initial ? TTM_ADDTOOLW : TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
+            InvalidateRect(button, nullptr, FALSE);
+        };
+        update(music, MediaMode::Audio, L"Audio", L"Refresh audio files (F5)");
+        update(movies, MediaMode::Video, L"Video", L"Refresh video files (F5)");
+        update(photos, MediaMode::Image, L"Image", L"Refresh image files (F5)");
+    }
     void switchMode(MediaMode mode) {
         if (store.settings.mode == mode) {
+            refreshFolder();
             SetFocus(browser());
             return;
         }
         stop();
         store.settings.mode = mode;
+        updateModeButtons();
         aspect = 16. / 9;
         durationSortDirty = false;
         current.clear();
@@ -932,6 +954,13 @@ struct App {
                 return true;
             });
     }
+    void toggleCategories() {
+        store.settings.columns ^= 1u;
+        setColumns();
+        layout(*this);
+        rebuild(false);
+        dirty();
+    }
     void showSettings() {
         RECT client{};
         GetClientRect(window, &client);
@@ -972,8 +1001,8 @@ struct App {
                     s.pauseOnBlur = value != 0;
                     break;
                 case 2:
-                    s.columns ^= 1u;
-                    break;
+                    toggleCategories();
+                    return true;
                 case 3:
                     s.autoSync = value != 0;
                     break;
@@ -1017,8 +1046,6 @@ struct App {
                 }
                 setColumns();
                 layout(*this);
-                if (item.id == 2)
-                    rebuild(false);
                 if (item.id == 4)
                     popup.restoreTo(browser());
                 if (item.id == 4 && selected() >= 0) {
@@ -1056,11 +1083,13 @@ struct App {
             [this](const Option& item, int) {
                 if (item.id == 1)
                     return true;
+                if (item.id == 0) {
+                    toggleCategories();
+                    return true;
+                }
                 store.settings.columns ^= 1u << item.id;
                 setColumns();
                 layout(*this);
-                if (item.id == 0)
-                    rebuild(false);
                 dirty();
                 return true;
             });
@@ -2007,13 +2036,13 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
                 ink = GREEN;
             break;
         case ID_AUDIO:
-            kind = Icon::Music;
+            kind = active ? Icon::Refresh : Icon::Music;
             break;
         case ID_IMAGE:
-            kind = Icon::Image;
+            kind = active ? Icon::Refresh : Icon::Image;
             break;
         case ID_VIDEO:
-            kind = Icon::Video;
+            kind = active ? Icon::Refresh : Icon::Video;
             break;
         case ID_SETTINGS:
             kind = Icon::Gear;
@@ -2234,9 +2263,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->photos = button(ID_IMAGE, L"Image");
         a->gear = button(ID_SETTINGS, L"Settings");
         a->videoView.create(hwnd, a->player);
-        a->videoView.relayout = [a] {
+        a->videoView.sizeChanged = [a] {
             a->positionVideo();
             InvalidateRect(a->grid.window, nullptr, FALSE);
+            a->dirty();
         };
         a->videoView.browser = [a] { return a->browser(); };
         a->pinned = CreateWindowW(L"STATIC",
@@ -2359,9 +2389,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             tooltip(hwnd, a->filters[i], COLOR_NAMES[i]);
         tooltip(hwnd, a->mute, L"Mute / unmute");
         tooltip(hwnd, a->locations, L"Open folder (Ctrl+O), save and recent locations");
-        tooltip(hwnd, a->music, L"Audio");
-        tooltip(hwnd, a->movies, L"Video");
-        tooltip(hwnd, a->photos, L"Image");
+        a->updateModeButtons(true);
         tooltip(hwnd, a->gear, L"Settings");
         tooltip(hwnd, a->search, L"Filter filenames (Ctrl+F)");
         setFonts(*a);
@@ -2994,8 +3022,20 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 }
             } else {
                 if (msg.wParam == VK_F5) {
-                    if (!a.folder.empty())
-                        a.load(a.folder);
+                    a.refreshFolder();
+                    continue;
+                }
+                const bool firstPress = !(msg.lParam & (1L << 30));
+                if (!ctrl && msg.wParam == 'C') {
+                    if (firstPress)
+                        a.toggleCategories();
+                    continue;
+                }
+                if (!ctrl && a.store.settings.video() &&
+                    (msg.wParam == VK_OEM_PLUS || msg.wParam == VK_OEM_MINUS ||
+                     msg.wParam == VK_ADD || msg.wParam == VK_SUBTRACT)) {
+                    if (firstPress && a.frame)
+                        a.videoView.toggle();
                     continue;
                 }
                 if (msg.wParam == VK_SPACE &&
@@ -3041,10 +3081,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                             a.navigate(msg.wParam == VK_PRIOR ? -page : page);
                             continue;
                         }
-                    }
-                    if (msg.wParam == 'C' && !ctrl) {
-                        a.categoryForSelection();
-                        continue;
                     }
                     if (msg.wParam == VK_ESCAPE) {
                         a.stop();

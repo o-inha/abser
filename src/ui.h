@@ -29,6 +29,7 @@ enum class Icon {
     Locations,
     Trash,
     Done,
+    Refresh,
     Music,
     Video,
     Image,

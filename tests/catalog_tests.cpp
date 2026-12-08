@@ -151,6 +151,7 @@ void testMultipleWindows(const fs::path& root) {
     first.settings.saved = {L"first"};
     first.settings.visit(L"first");
     first.settings.imageFolder = L"pictures";
+    first.settings.videoSize = {true, 271};
     first.settings.grid = false;
     first.setCategory(L"old", 0);
     first.setCategory(L"photo.jpg", 5);
@@ -164,6 +165,7 @@ void testMultipleWindows(const fs::path& root) {
     second.setLabel(L"shared", 2, L"keep");
     require(second.save() && first.save() && verify.load(), "Could not merge window edits");
     const auto& s = verify.settings;
+    require(s.videoSize.enlarged && s.videoSize.height == 271, "An idle window overwrote the player size");
     require(s.saved == std::vector<std::wstring>{L"first", L"second"} &&
                 s.recent == std::vector<std::wstring>{L"second", L"first", L"initial"} &&
                 s.imageFolder == L"pictures" && s.audioFolder == L"music" && !s.grid && s.volume == 0.4f,
@@ -403,6 +405,7 @@ void testBrowser(const fs::path& root) {
     s.showDate = true;
     s.perRow = 3;
     s.videoMaxHeight = 253;
+    s.videoSize = {false, 315};
     data.setLabel(asWide(dir), 1, L"  Good \"takes\" 日本語  ");
     data.setLabel(asWide(root), 1, L"Discard");
     data.setLabel(asWide(root), 10, L"Reset");
@@ -425,6 +428,7 @@ void testBrowser(const fs::path& root) {
     MetadataStore restored(data.dataFile());
     require(data.save() && restored.load(), "Settings save failed");
     auto& r = restored.settings;
+    require(!r.videoSize.enlarged && r.videoSize.height == 315, "Collapse or a temporary cap lost the chosen height");
     require(r.videoMaxHeight == 253 && restored.labelsFor(asWide(dir / "."))[1] == L"Good \"takes\" 日本語" &&
                 restored.labelsFor(asWide(root))[1] == L"Discard" && restored.labelsFor(asWide(root))[10].empty() &&
                 restored.labelsFor(asWide(dir / "other"))[1].empty(),
@@ -433,6 +437,11 @@ void testBrowser(const fs::path& root) {
     MetadataStore legacy(root / "old.txt");
     require(legacy.load() && !legacy.settings.perRow && legacy.settings.videoMaxHeight == kMaxVideoHeight,
             "Invalid height or retired one-column setting was not normalized");
+    require(!legacy.settings.videoSize.enlarged && !legacy.settings.videoSize.height,
+            "Older settings should default to normal size");
+    writeText(root / "old.txt", "ABSER 1\nS videoSize 1 -50\nS videoSize 2 320\nS videoSize 1 8000\n");
+    require(legacy.load() && !legacy.settings.videoSize.enlarged && !legacy.settings.videoSize.height,
+            "Invalid player size was accepted");
     require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid &&
                 r.autoScale && r.autoSync && !r.truncate && !r.showName && r.showDate && r.perRow == 3 &&
                 r.lastColor == 8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur,

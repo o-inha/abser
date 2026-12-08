@@ -4,17 +4,20 @@
 #include "video.h"
 
 namespace abser {
+struct VideoSize;
 // The Media Engine always owns the same rendering HWND. A clipping parent
 // carries it and the controls between the app and a borderless owned popup.
 class PlayerView {
   public:
+    explicit PlayerView(VideoSize& size) : preference(size) {}
     void create(HWND owner, VideoPlayer& player);
     void hide();
+    void toggle();
     void place(RECT box, RECT clip, RECT picture, bool docked, bool synced, int maxHeight, UINT dpi);
     void tick(const AudioSnapshot& state);
     bool enlarged() const { return expanded; }
     HWND surface{};
-    std::function<void()> relayout;
+    std::function<void()> sizeChanged;
     std::function<HWND()> browser;
 
   private:
@@ -25,13 +28,12 @@ class PlayerView {
     double duration = 0, fraction = 0;
     ULONGLONG lastSeek = 0;
     int scale(int n) const { return MulDiv(n, dpi, 96); }
-    bool wantsLarge = false; // Session preference, survives hiding and replacing the source.
+    VideoSize& preference;
+    HWND pressed{};
     void collapse();
-    void toggle();
     void scrub(int x, bool precise);
     void updateHover();
-    // A user-set height is kept in logical pixels for this app session.
-    int preferredHeight = 0, minimum = 0, maximum = 0;
+    int minimum = 0, maximum = 0;
     bool extendsRight = true;
     HWND sizing{};
     int grabX = 0, grabHeight = 0;
