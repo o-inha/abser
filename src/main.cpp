@@ -26,6 +26,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #include <objidl.h>
 #include <gdiplus.h>
@@ -49,11 +50,11 @@ namespace {
 using namespace abser;
 using namespace abser::ui;
 constexpr UINT WM_SCAN = WM_APP + 1, WM_DURATION = WM_APP + 2, WM_AUDIO = WM_APP + 3, WM_AUDIO_READY = WM_APP + 4,
-               WM_QUERY_AUDIO = WM_APP + 5;
+               WM_QUERY_AUDIO = WM_APP + 5, WM_REORDER = WM_APP + 7, WM_RENAME_FILE = WM_APP + 8;
 constexpr UINT TIMER_UI = 1, TIMER_SAVE = 2, TIMER_CHECK = 3;
 constexpr int ID_PATH = 101, ID_CALENDAR = 102, ID_LIST = 103, ID_VOLUME = 104, ID_PLAY = 105, ID_FILTER = 200;
 constexpr int ID_MUTE = 106, ID_LOCATIONS = 107, ID_AUDIO = 108, ID_VIDEO = 109, ID_SEARCH = 110, ID_SETTINGS = 111,
-              ID_GRID = 112, ID_NAME_SORT = 114, ID_DATE_SORT = 115, ID_IMAGE = 120;
+              ID_GRID = 112, ID_NAME_SORT = 114, ID_DATE_SORT = 115, ID_IMAGE = 120, ID_RENAME = 121;
 constexpr const wchar_t* names[] = {L"Cat", L"Filename", L"Duration", L"Date modified", L"Preview", L"Status"};
 struct App;
 void layout(App& a);
@@ -72,6 +73,7 @@ std::wstring contents(HWND edit) {
 struct ScanMessage {
     uint64_t generation;
     ScanResult result;
+    FolderSections sections;
     size_t section = 0;
 };
 struct DurationMessage {
@@ -91,11 +93,12 @@ class FolderWorker {
         cv_.notify_one();
         thread_.join();
     }
-    uint64_t request(std::wstring path, const MetadataStore& store) {
+    uint64_t request(std::wstring path, const MetadataStore& store, std::unordered_set<std::wstring> reopen) {
         std::lock_guard<std::mutex> lock(mutex_);
         requests_.clear();
         requests_.push_back({0, std::move(path)});
         store_ = store;
+        reopen_ = std::move(reopen);
         durations_ = needsDuration(store.settings);
         auto result = ++generation_;
         cv_.notify_one();
@@ -138,6 +141,7 @@ class FolderWorker {
         MetadataStore store;
         for (;;) {
             std::pair<size_t, std::wstring> request;
+            std::unordered_set<std::wstring> reopen;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait(lock, [&] { return quit_ || !requests_.empty() || (durations_ && !probes.empty()); });
@@ -149,6 +153,7 @@ class FolderWorker {
                     if (!request.first) {
                         generation = generation_.load();
                         store = store_;
+                        reopen = std::move(reopen_);
                         probes.clear();
                     }
                 }
@@ -161,6 +166,29 @@ class FolderWorker {
                     request.second, store, store.settings.mode, [&] { return generation_.load() != generation; });
                 if (generation_.load() != generation)
                     continue;
+                if (!request.first) {
+                    // Build an entire refreshed tree off the UI thread, then publish
+                    // once. Only previously expanded, still reachable paths are read.
+                    auto& entries = scan->result.files;
+                    auto& tree = scan->sections;
+                    for (auto& f : entries) tree.attach(f, 0);
+                    for (size_t i = 0; !reopen.empty() && i < entries.size(); ++i) {
+                        if (!entries[i].directory || !reopen.erase(entries[i].path)) continue;
+                        const size_t id = entries[i].section;
+                        auto child = scanDirectory(entries[i].path, store, store.settings.mode,
+                                                   [&] { return generation_.load() != generation; });
+                        if (generation_.load() != generation) break;
+                        tree.nodes[id].expanded = true;
+                        tree.nodes[id].loaded = child.error.empty();
+                        tree.nodes[id].error = child.error;
+                        scan->result.cloud |= child.cloud;
+                        for (auto& item : child.files) {
+                            tree.attach(item, id);
+                            entries.push_back(std::move(item));
+                        }
+                    }
+                    if (generation_.load() != generation) continue;
+                }
                 for (const auto& file : scan->result.files)
                     if (!store.settings.image() && !file.directory && file.availability != Availability::OnlineOnly)
                         probes.push_back({file.path, file.availability});
@@ -200,6 +228,7 @@ class FolderWorker {
     std::atomic<bool> durations_{true};
     std::deque<std::pair<size_t, std::wstring>> requests_;
     MetadataStore store_;
+    std::unordered_set<std::wstring> reopen_;
     std::thread thread_;
 };
 
@@ -543,7 +572,7 @@ struct App {
         suppressSelection = false;
         if (thumbnails()) {
             grid.layout(view, dpi, font, store.settings, static_cast<int>(visible.size()), cloud, reset, preserve);
-            if (reset && restore >= 0)
+            if (reset && !preserve && restore >= 0)
                 ensureRow(restore);
         }
         updatingRows = false;
@@ -556,7 +585,29 @@ struct App {
         InvalidateRect(window, nullptr, FALSE);
         priority(true);
     }
+    bool scrubbing = false;
+    double scrubProgress = 0;
+    ULONGLONG lastScrub = 0;
+    bool overWave(POINT pt) const {
+        return store.settings.audio() && !playback.path.empty() && playback.durationSeconds > 0 &&
+               playback.state != AudioState::Error && PtInRect(&preview, pt);
+    }
+    void scrubWave(int x, bool exact) {
+        scrubProgress = std::clamp(double(x - preview.left) / std::max(1L, preview.right - preview.left - 1), 0., 1.);
+        const auto now = GetTickCount64();
+        if (exact || now - lastScrub >= 32) {
+            lastScrub = now;
+            audio.seek(scrubProgress * playback.durationSeconds);
+            updateAudio();
+        }
+        InvalidateRect(window, &preview, FALSE);
+    }
+    void cancelScrub() {
+        if (scrubbing && GetCapture() == window) ReleaseCapture();
+        scrubbing = false;
+    }
     void stop() {
+        cancelScrub();
         jobs.cancelPreviewDownload();
         queuedPlay.clear();
         queuedPaused = false;
@@ -610,6 +661,7 @@ struct App {
         return file.availability == Availability::OnlineOnly;
     }
     void playRow(int row, bool forceSync = false) {
+        cancelScrub();
         const auto* f = entry(row);
         if (!f)
             return;
@@ -706,9 +758,41 @@ struct App {
             audio.togglePause();
         updateAudio();
     }
-    void load(const std::wstring& input) {
+    struct Anchor {
+        std::wstring path;
+        int index = -1, offset = 0;
+        bool tiles = false;
+    } refreshAnchor;
+    Anchor captureAnchor() const {
+        if (visible.empty()) return {};
+        const bool tiles = thumbnails();
+        const int top = ListView_GetTopIndex(list);
+        int row = tiles ? grid.centerIndex() : top + ListView_GetCountPerPage(list) / 2;
+        row = std::clamp(row, 0, int(visible.size()) - 1);
+        return {entry(row)->path, row, tiles ? grid.itemTop(row) : row - top, tiles};
+    }
+    void restoreAnchor(const Anchor& anchor) {
+        if (anchor.index < 0 || visible.empty() || thumbnails() != anchor.tiles) return;
+        auto found = fileIndex.find(anchor.path);
+        int row = found == fileIndex.end() ? -1 : sections.positions[found->second];
+        if (row < 0) row = std::min(anchor.index, int(visible.size()) - 1);
+        if (anchor.tiles)
+            grid.restoreTop(row, anchor.offset);
+        else
+            ListView_Scroll(list, 0, (row - anchor.offset - ListView_GetTopIndex(list)) * scrollbars.itemHeight());
+        updatePins();
+        scrollbars.refresh();
+        priority(true);
+    }
+    void load(const std::wstring& input, bool refresh = false) {
         if (input.empty())
             return;
+        std::unordered_set<std::wstring> reopen;
+        refreshAnchor = refresh ? captureAnchor() : Anchor{};
+        if (refresh && store.settings.showFolders) {
+            for (const auto& f : files)
+                if (f.directory && sections.nodes[f.section].expanded) reopen.insert(f.path);
+        }
         notice.clear();
         loading = true;
         addressAtScanStart = contents(path);
@@ -716,12 +800,12 @@ struct App {
         if (auto f = entry(selected()))
             savedSelection = f->path;
         stop();
-        generation = worker->request(input, store);
+        generation = worker->request(input, store, std::move(reopen));
         InvalidateRect(window, nullptr, FALSE);
     }
     void refreshFolder() {
         if (!folder.empty())
-            load(folder);
+            load(folder, true);
     }
     void updateModeButtons(bool initial = false) {
         auto update = [&](HWND button, MediaMode mode, const wchar_t* name, const wchar_t* refresh) {
@@ -1094,9 +1178,109 @@ struct App {
                 return true;
             });
     }
+    HWND renameEdit{};
+    std::wstring renamePath;
+    bool editingName() const { return renameEdit && IsWindowVisible(renameEdit); }
+    void startRename() {
+        auto it = fileIndex.find(renamePath);
+        if (it == fileIndex.end() || loading) return;
+        const int row = sections.positions[it->second];
+        if (row < 0 || files[it->second].directory) return;
+        ensureRow(row);
+        RECT r{};
+        if (thumbnails()) {
+            auto tile = grid.tile(row);
+            r = tile.label;
+            if (!store.settings.showName) r.top = tile.image.bottom - scale(20);
+        } else {
+            auto name = std::find(columns.begin(), columns.end(), SortColumn::Name);
+            if (name == columns.end()) return;
+            const int sub = int(name - columns.begin());
+            RECT client{}, heading{};
+            GetClientRect(list, &client);
+            auto header = ListView_GetHeader(list);
+            Header_GetItemRect(header, sub, &heading);
+            MapWindowPoints(header, list, reinterpret_cast<POINT*>(&heading), 2);
+            if (heading.left < 0 || heading.right > client.right)
+                ListView_Scroll(list, heading.left, 0);
+            ListView_GetSubItemRect(list, row, sub, LVIR_BOUNDS, &r);
+            r.right = r.left + ListView_GetColumnWidth(list, sub);
+        }
+        MapWindowPoints(browser(), window, reinterpret_cast<POINT*>(&r), 2);
+        const int h = scale(20);
+        const int w = std::min<int>(view.right - scale(12), std::max<int>(scale(106), r.right - r.left));
+        int x = std::clamp<int>(r.left, 0, view.right - w - scale(8));
+        int y = std::clamp<int>(r.top, view.top, std::max<int>(view.top, view.bottom - h));
+        if (!renameEdit) {
+            renameEdit = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+                                         0, 0, 0, 0, window, reinterpret_cast<HMENU>(ID_RENAME), nullptr, nullptr);
+            SendMessageW(renameEdit, EM_SETLIMITTEXT, 255, 0);
+        }
+        const auto& filename = files[it->second].name;
+        SendMessageW(renameEdit, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
+        SendMessageW(renameEdit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(scale(4), scale(4)));
+        SetWindowTextW(renameEdit, filename.c_str());
+        SetWindowPos(renameEdit, HWND_TOP, x, y, w, h, SWP_SHOWWINDOW);
+        SetFocus(renameEdit);
+        const auto dot = filename.find_last_of(L'.');
+        SendMessageW(renameEdit, EM_SETSEL, 0, dot == 0 || dot == filename.npos ? filename.size() : dot);
+    }
+    void finishRename(bool save, bool focus) {
+        if (!editingName() || renamePath.empty()) return;
+        const auto source = renamePath;
+        auto it = fileIndex.find(source);
+        const auto name = contents(renameEdit);
+        const wchar_t* error = nullptr;
+        std::wstring dest;
+        if (save && it != fileIndex.end() && name != files[it->second].name) {
+            const bool invalid = name.empty() || name.back() == L'.' || name.back() == L' ' ||
+                name.find_first_of(L"\\/:*?\"<>|") != name.npos ||
+                std::any_of(name.begin(), name.end(), [](wchar_t c) { return c < 32; });
+            if (invalid) {
+                error = L"Enter a valid filename without a path.";
+            } else {
+                dest = (std::filesystem::path(source).parent_path() / name).wstring();
+                if (playback.path == source || queuedPlay == source) stop();
+                // Never replace an existing file on a name collision.
+                if (!MoveFileExW(source.c_str(), dest.c_str(), 0)) {
+                    const auto code = GetLastError();
+                    error = code == ERROR_ALREADY_EXISTS || code == ERROR_FILE_EXISTS
+                                ? L"A file with this name already exists."
+                                : L"Check the name, folder permissions and whether the file is in use.";
+                }
+            }
+        }
+        if (error && focus) {
+            EDITBALLOONTIP tip{sizeof(tip), L"Could not rename file", error, TTI_ERROR};
+            SendMessageW(renameEdit, EM_SHOWBALLOONTIP, 0, reinterpret_cast<LPARAM>(&tip));
+            return;
+        }
+        renamePath.clear();
+        ShowWindow(renameEdit, SW_HIDE);
+        if (focus) SetFocus(browser());
+        if (error || dest.empty()) return;
+        auto& f = files[it->second];
+        store.setCategory(source, 0);
+        store.setCategory(dest, f.category);
+        f.name = name;
+        f.searchName = foldName(name);
+        f.path = dest;
+        if (current == source) current = dest;
+        if (previous == source) previous = dest;
+        if (revealed == source) revealed = dest;
+        dirty();
+        if (!(store.settings.audio() ? isAudioFile(name) :
+              store.settings.video() ? isVideoFile(name) : isImageFile(name))) {
+            refreshFolder();
+            return;
+        }
+        rebuild(true, false, true);
+        const auto newRow = sections.positions[fileIndex.at(dest)];
+        if (newRow >= 0) ensureRow(newRow);
+    }
     void setCategory(const std::wstring& value, int color) {
         store.setCategory(value, color);
-        store.settings.lastColor = color;
+        if (color > 0) store.settings.lastColor = color;
         auto it = fileIndex.find(value);
         if (it != fileIndex.end())
             files[it->second].category = color;
@@ -1105,11 +1289,11 @@ struct App {
     }
     void assignCategory(int row, POINT point, bool menu = true) {
         const auto* e = entry(row);
-        if (!e || e->directory || !store.settings.categories())
+        if (!e || e->directory || (!menu && !store.settings.categories()))
             return;
         const std::wstring value = e->path;
-        if (!menu && store.settings.lastColor >= 0) {
-            setCategory(value, store.settings.lastColor);
+        if (!menu && (e->category > 0 || store.settings.lastColor > 0)) {
+            setCategory(value, e->category ? 0 : store.settings.lastColor);
             return;
         }
         const int active = e->category;
@@ -1121,14 +1305,19 @@ struct App {
             smallFont,
             point,
             scale(214),
-            [this, active] {
+            [this, active, menu] {
                 Popup::Items items;
-                for (int i = 0; i < 11; ++i)
-                    items.push_back({Option::Color, categoryLabels[i], i, active == i});
+                if (store.settings.categories())
+                    for (int i = 0; i < 11; ++i)
+                        items.push_back({Option::Color, categoryLabels[i], i, active == i});
+                if (menu) items.push_back({Option::RenameFile, L"Rename"});
                 return items;
             },
             [this, value](const Option& item, int) {
-                setCategory(value, item.id);
+                if (item.kind == Option::RenameFile) {
+                    renamePath = value;
+                    PostMessageW(window, WM_RENAME_FILE, 0, 0);
+                } else setCategory(value, item.id);
                 return false;
             });
     }
@@ -1656,6 +1845,14 @@ LRESULT CALLBACK HeaderProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
 LRESULT CALLBACK ListProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR) {
     if (message == WM_NOTIFY) {
         auto h = reinterpret_cast<NMHDR*>(lParam);
+        if (h->hwndFrom == ListView_GetHeader(hwnd) && h->code == HDN_ENDDRAG) {
+            auto drag = reinterpret_cast<NMHEADERW*>(lParam);
+            // Defer rebuilding the virtual columns until the native header has
+            // released capture. This keeps subitem IDs and hit tests in sync.
+            if (drag->pitem && (drag->pitem->mask & HDI_ORDER) && drag->pitem->iOrder != drag->iItem)
+                PostMessageW(app->window, WM_REORDER, drag->iItem, drag->pitem->iOrder);
+            return TRUE;
+        }
         if (h->hwndFrom == ListView_GetHeader(hwnd) && (h->code == HDN_ENDTRACKW || h->code == HDN_ENDTRACKA)) {
             app->scrollbars.refresh();
             app->dirty();
@@ -2092,7 +2289,8 @@ void paintWaveform(App& a, HDC dc, const RECT& area) {
     double duration = a.playback.durationSeconds;
     if (matching && a.waveform.durationSeconds > 0)
         duration = a.waveform.durationSeconds;
-    const double progress = duration > 0 ? std::clamp(a.playback.positionSeconds / duration, 0.0, 1.0) : 0.0;
+    const double progress = a.scrubbing ? a.scrubProgress :
+                            duration > 0 ? std::clamp(a.playback.positionSeconds / duration, 0.0, 1.0) : 0.0;
     const int playhead = area.left + static_cast<int>(std::round(progress * std::max(0, width - 1)));
     if (matching && !a.waveform.peaks.empty()) {
         const auto& peaks = a.waveform.peaks;
@@ -2190,18 +2388,44 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         POINT pt{};
         GetCursorPos(&pt);
         ScreenToClient(hwnd, &pt);
-        if (LOWORD(lParam) == HTCLIENT && a->overFilename(pt)) {
+        if (LOWORD(lParam) == HTCLIENT && (a->overFilename(pt) || a->overWave(pt))) {
             SetCursor(LoadCursorW(nullptr, IDC_HAND));
             return TRUE;
         }
         break;
     }
+    case WM_CAPTURECHANGED:
+        a->scrubbing = false;
+        break;
+    case WM_MOUSEMOVE:
+    case WM_LBUTTONUP:
+        if (a->scrubbing) {
+            a->scrubWave(GET_X_LPARAM(lParam), message == WM_LBUTTONUP);
+            if (message == WM_LBUTTONUP) a->cancelScrub();
+            return 0;
+        }
+        break;
     case WM_LBUTTONDOWN:
+        if (a->overWave({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)})) {
+            SetFocus(a->browser());
+            SetCapture(hwnd);
+            a->scrubbing = true;
+            a->scrubWave(GET_X_LPARAM(lParam), true);
+            return 0;
+        }
         if (a->overFilename({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)})) {
             a->revealPlaying();
             return 0;
         }
         break;
+    case WM_RENAME_FILE:
+        a->startRename();
+        return 0;
+    case WM_REORDER:
+        moveColumn(a->store.settings, a->columns, int(wParam), int(lParam));
+        a->setColumns();
+        a->dirty();
+        return 0;
     case WM_APP + 6:
         a->browse();
         return 0;
@@ -2304,7 +2528,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_LIST)),
                                 nullptr,
                                 nullptr);
-        ListView_SetExtendedListViewStyle(a->list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP);
+        ListView_SetExtendedListViewStyle(a->list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_INFOTIP | LVS_EX_HEADERDRAGDROP);
         ListView_SetBkColor(a->list, PANEL);
         ListView_SetTextBkColor(a->list, PANEL);
         ListView_SetTextColor(a->list, TEXT);
@@ -2460,6 +2684,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     }
     case WM_COMMAND: {
         int id = LOWORD(wParam);
+        if (id == ID_RENAME && HIWORD(wParam) == EN_KILLFOCUS) {
+            a->finishRename(!a->closing, false);
+            return 0;
+        }
         if (id == ID_SEARCH && HIWORD(wParam) == EN_CHANGE && a->ready) {
             auto query = foldName(contents(a->search));
             if (query.size() < 2)
@@ -2722,15 +2950,16 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         }
         a->cloud = result->result.cloud;
         a->files = std::move(result->result.files);
-        a->sections = {};
+        a->sections = std::move(result->sections);
         for (auto& file : a->files) {
-            a->sections.attach(file, 0);
             if (!file.directory)
                 file.category = a->store.category(file.path);
         }
         a->jobs.clearImages();
         a->setColumns();
-        a->rebuild(true, true);
+        a->rebuild(true, true, a->refreshAnchor.index >= 0);
+        a->restoreAnchor(a->refreshAnchor);
+        a->refreshAnchor = {};
         a->savedSelection.clear();
         std::wstring title = L"Abser  ·  " + std::filesystem::path(a->folder).filename().wstring();
         SetWindowTextW(hwnd, title.c_str());
@@ -2777,6 +3006,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return a->pinnedHeight;
         if (wParam == 17)
             return a->launchedPid;
+        if (wParam == 18)
+            return static_cast<LRESULT>(std::lround(a->audio.snapshot().positionSeconds * 1000));
+        if (wParam == 19)
+            return lParam >= 0 && lParam < int(a->columns.size()) ? int(a->columns[lParam]) : -1;
+        if (wParam == 20)
+            return (int(a->store.settings.sortColumn) + 1) * (a->store.settings.ascending ? 1 : -1);
+        if (wParam == 21)
+            return a->entry(int(lParam)) ? a->entry(int(lParam))->category : -1;
         if (wParam == 14)
             return a->loading;
         if (wParam == 12)
@@ -2836,7 +3073,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             a->jobsTick();
             if (a->durationSortDirty) {
                 a->durationSortDirty = false;
-                a->rebuild();
+                const auto anchor = a->captureAnchor();
+                a->rebuild(true, false, true);
+                a->restoreAnchor(anchor);
             }
         }
         return 0;
@@ -2976,6 +3215,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         auto& a = application;
+        if (a.renameEdit && msg.hwnd == a.renameEdit) {
+            if (msg.message == WM_KEYDOWN && (msg.wParam == VK_ESCAPE || msg.wParam == VK_RETURN))
+                a.finishRename(msg.wParam == VK_RETURN, true);
+            else if (msg.message == WM_KEYDOWN && msg.wParam == 'A' && GetKeyState(VK_CONTROL) < 0)
+                SendMessageW(a.renameEdit, EM_SETSEL, 0, -1);
+            else {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            continue;
+        }
         if (msg.message == WM_KEYDOWN && msg.wParam == 'N' && (GetKeyState(VK_CONTROL) & 0x8000)) {
             if (!(msg.lParam & (1L << 30)))
                 a.newInstance();
@@ -3026,6 +3276,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                     continue;
                 }
                 const bool firstPress = !(msg.lParam & (1L << 30));
+                if (!ctrl && (msg.wParam == 'N' || msg.wParam == 'D')) {
+                    if (firstPress) a.sortBy(msg.wParam == 'N' ? SortColumn::Name : SortColumn::Modified);
+                    continue;
+                }
                 if (!ctrl && msg.wParam == 'C') {
                     if (firstPress)
                         a.toggleCategories();

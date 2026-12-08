@@ -547,6 +547,24 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return SendMessageW(list, LVM_GETNEXTITEM, static_cast<WPARAM>(-1), LVNI_SELECTED) == 0; }, "Down did not select the first file");
     waitFor([&] { return renderedWaveform(process.window); }, "Audio waveform was not rendered in the footer", 4000);
     pumpFor(100); captureWindow(process.window, L"ui-smoke-waveform.bmp");
+    key(list, VK_SPACE);
+    waitAudioState(process, 4, "Could not pause before scrubbing");
+    RECT waveArea{};
+    GetClientRect(process.window, &waveArea);
+    int waveY = waveArea.bottom - MulDiv(121, dpi, 96);
+    auto seekPoint = [&](int percent) {
+        const int edge = MulDiv(10, dpi, 96);
+        return MAKELPARAM(edge + (waveArea.right - 2 * edge - 1) * percent / 100, waveY);
+    };
+    auto audioMillis = [&] { return SendMessageW(process.window, WM_APP + 5, 18, 0); };
+    SendMessageW(process.window, WM_LBUTTONDOWN, MK_LBUTTON, seekPoint(75));
+    require(std::abs(audioMillis() - 1500) < 15, "Waveform press did not seek immediately");
+    for (int p = 74; p >= 42; --p) SendMessageW(process.window, WM_MOUSEMOVE, MK_LBUTTON, seekPoint(p));
+    SendMessageW(process.window, WM_LBUTTONUP, 0, seekPoint(20));
+    pumpFor(80);
+    require(audioState(process) == 4 && std::abs(audioMillis() - 400) < 15, "Paused scrub lost its final position");
+    key(list, VK_SPACE);
+    waitFor([&] { return audioMillis() > 435; }, "Could not resume scrubbed audio");
     key(list, VK_END);
     waitFor([&] { return SendMessageW(list, LVM_GETNEXTITEM, static_cast<WPARAM>(-1), LVNI_SELECTED) == kFixtureCount - 1; }, "End did not select the final file");
     key(list, VK_SPACE); key(list, VK_SPACE);
@@ -611,6 +629,11 @@ int run(const std::filesystem::path& executable) {
         waitFor([&] { return count() == before && !query(14); }, "Refresh retained a deleted file");
     };
     testRefresh(108, audio / L"take1.wav");
+    focusControl(process.window, list);
+    for (auto test : {std::pair<int, int>{'D', 4}, {'D', -4}, {'N', 2}, {'N', -2}, {'N', 2}}) {
+        key(list, test.first);
+        waitFor([&] { return query(20) == test.second; }, "Sort shortcut did not match heading behaviour");
+    }
     focusControl(process.window, list);
     key(list, 'C');
     waitFor([&] { return !IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3; },
@@ -725,6 +748,36 @@ int run(const std::filesystem::path& executable) {
     button(kFilter);
     require(count() == 2, "Left-click did not reuse the most recent category");
     button(kFilter);
+    clickScreen(cat);
+    waitFor([&] { return query(21, 1) == 0; }, "Tagged swatch did not clear to unassigned");
+    clickScreen(cat);
+    waitFor([&] { return query(21, 1) == 1; }, "Clearing a swatch forgot the last colour");
+    auto renameFile = [&](const wchar_t* name, bool cancel, bool collision = false) {
+        RECT cell = remoteRect(process, list, LVM_GETITEMRECT, 1, {LVIR_BOUNDS, 0, 0, 0});
+        SendMessageW(list, WM_RBUTTONUP, 0, MAKELPARAM(MulDiv(65, dpi, 96), (cell.top + cell.bottom) / 2));
+        HWND menu = getPopup();
+        captureWindow(menu, L"ui-smoke-file-menu.bmp");
+        menuClick(menu, 11);
+        HWND edit = nullptr;
+        waitFor([&] { edit = GetDlgItem(process.window, 121); return edit && IsWindowVisible(edit); },
+                "Rename did not open an inline editor");
+        captureWindow(process.window, L"ui-smoke-rename-file.bmp");
+        SendMessageW(edit, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(name));
+        key(edit, cancel ? VK_ESCAPE : VK_RETURN);
+        if (collision) {
+            pumpFor(110);
+            require(IsWindowVisible(edit) && std::filesystem::exists(audio / L"take2.wav"), "Rename overwrote a file");
+            key(edit, VK_ESCAPE);
+        }
+        waitFor([&] { return !IsWindowVisible(edit); }, "Inline editor did not close");
+        require(query(21, 1) == 1, "Rename lost its category");
+    };
+    renameFile(L"cancel.wav", true);
+    renameFile(L"take1.wav", false, true);
+    renameFile(L"take2 renamed.wav", false);
+    require(std::filesystem::exists(audio / L"take2 renamed.wav") && !std::filesystem::exists(audio / L"take2.wav"),
+            "Inline rename did not update the disk");
+    renameFile(L"take2.wav", false);
     auto modifierClick = [&](WORD keyCode, HWND control) {
         RECT bounds{};
         GetWindowRect(control, &bounds);
@@ -779,6 +832,29 @@ int run(const std::filesystem::path& executable) {
 
     // Exercise native header clicks and resizable columns on the shipped control.
     const int catWidth = static_cast<int>(SendMessageW(list, LVM_GETCOLUMNWIDTH, 0, 0));
+    const int nameWidth = static_cast<int>(SendMessageW(list, LVM_GETCOLUMNWIDTH, 1, 0));
+    auto dragHeading = [&](int from, int to) {
+        RECT r{};
+        GetWindowRect(header, &r);
+        const auto y = (r.top + r.bottom) / 2;
+        moveScreen({r.left + from, y});
+        pumpFor(30);
+        mouseButton(MOUSEEVENTF_LEFTDOWN);
+        for (int i = 1; i <= 8; ++i) {
+            moveScreen({r.left + from + (to - from) * i / 8, y});
+            pumpFor(22);
+        }
+        mouseButton(MOUSEEVENTF_LEFTUP);
+        pumpFor(100);
+    };
+    const auto sortBeforeDrag = query(20);
+    dragHeading(catWidth / 2, catWidth + nameWidth - 10);
+    captureWindow(process.window, L"ui-smoke-header-drag.bmp");
+    require(query(19, 0) == 1 && query(19, 1) == 0 && query(20) == sortBeforeDrag,
+            "Dragging a heading failed to move the column or sorted the list");
+    require(SendMessageW(list, LVM_GETCOLUMNWIDTH, 0, 0) == nameWidth, "Column width did not follow its heading");
+    dragHeading(nameWidth + catWidth / 2, 9);
+    require(query(19, 0) == 0 && query(19, 1) == 1, "Reverse column drag did not restore order");
     const int x = catWidth + 15;
     SendMessageW(header, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x, 8));
     SendMessageW(header, WM_LBUTTONUP, 0, MAKELPARAM(x, 8));
@@ -1178,6 +1254,16 @@ int run(const std::filesystem::path& executable) {
     pumpFor(230);
     require(query(15)==1 && SendMessageW(list,LVM_GETTOPINDEX,0,0)>2,"Details headings did not stick");
     captureWindow(process.window,L"ui-smoke-pinned-details.bmp");
+    const auto nestedTop = SendMessageW(list, LVM_GETTOPINDEX, 0, 0);
+    makeWave(nested / L"Child" / L"Grandchild" / L"ZZ insert.wav");
+    key(list, VK_F5);
+    waitFor([&] { return count() == 38 && !query(14); }, "F5 did not reopen nested folders");
+    require(SendMessageW(list, LVM_GETTOPINDEX, 0, 0) == nestedTop + 1 && query(15) == 1,
+            "Refresh did not keep the same Details row anchored after inserting a file above");
+    std::filesystem::remove(nested / L"Child" / L"Grandchild" / L"ZZ insert.wav");
+    button(108);
+    waitFor([&] { return count() == 37 && !query(14); }, "Refresh did not remove the nested file");
+    require(SendMessageW(list, LVM_GETTOPINDEX, 0, 0) == nestedTop, "Button refresh lost the Details anchor");
     HWND headers=childControl(process.window,119);
     RECT fixed{};
     GetWindowRect(headers,&fixed);
@@ -1243,6 +1329,11 @@ int run(const std::filesystem::path& executable) {
     wheel(-3);
     require(query(15)==0 && query(16)==MulDiv(32,dpi,96),"Video folder did not stick");
     captureWindow(process.window,L"ui-smoke-pinned-grid.bmp");
+    const auto middleTile = query(2);
+    button(109);
+    waitFor([&] { return !query(14); }, "Grid refresh did not finish");
+    require(query(2) == middleTile && count() == 41 && query(15) == 0,
+            "Refreshing the grid lost open sections or the middle tile");
     wheel(-24);
     require(query(15)==-1,"Sticky heading extended into the root files");
     wheel(24);

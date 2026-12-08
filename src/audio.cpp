@@ -447,8 +447,9 @@ WaveformSnapshot scanWaveform(const std::wstring& path, IsCancelled isCancelled)
 }
 
 struct Stream {
-    explicit Stream(uint64_t serialIn) : serial(serialIn) {}
-    const uint64_t serial;
+    explicit Stream(uint64_t serialIn, uint64_t seek = 0, uint64_t frame = 0)
+        : serial(serialIn), seekVersion(seek), read(frame), write(frame) {}
+    const uint64_t serial, seekVersion;
     std::array<float, kBufferFrames * kChannels> samples{};
     std::atomic<uint64_t> read{0};
     std::atomic<uint64_t> write{0};
@@ -483,6 +484,9 @@ struct AudioEngine::Impl {
     std::mutex requestMutex;
     std::condition_variable wake;
     std::wstring pendingPath;
+    // Seek requests replace each other without restarting the independent waveform job.
+    std::atomic<uint64_t> seekVersion{0};
+    uint64_t seekFrame = 0;
     std::thread worker;
 
     // Independent from all playback locks, I/O, decoders, and callback buffers.
@@ -616,7 +620,8 @@ struct AudioEngine::Impl {
             stream = self.current.load();
             self.callbackHazard.store(stream);
         } while (stream != self.current.load());
-        if (stream && stream->serial == self.requested.load() && !self.paused.load()) {
+        if (stream && stream->serial == self.requested.load() &&
+            stream->seekVersion == self.seekVersion.load() && !self.paused.load()) {
             const uint64_t read = stream->read.load(std::memory_order_relaxed);
             const uint64_t written = stream->write.load(std::memory_order_acquire);
             const uint64_t count = std::min<uint64_t>(frameCount, written - read);
@@ -633,7 +638,8 @@ struct AudioEngine::Impl {
     }
 
     void run() {
-        uint64_t activeSerial = 0;
+        uint64_t activeSerial = 0, handledSeek = 0;
+        std::wstring path;
         ma_decoder decoder{};
         bool decoderOpen = false;
         Stream* active = nullptr;
@@ -645,7 +651,7 @@ struct AudioEngine::Impl {
                 active = nullptr;
                 if (decoderOpen) { ma_decoder_uninit(&decoder); decoderOpen = false; }
                 activeSerial = serial;
-                std::wstring path;
+                handledSeek = 0;
                 {
                     std::lock_guard<std::mutex> lock(requestMutex);
                     if (requested.load() != serial) continue;
@@ -666,6 +672,33 @@ struct AudioEngine::Impl {
                 retireCurrent(active);
                 const double duration = cheapDecoderDuration(decoder, encoding(path));
                 update(serial, paused.load() ? AudioState::Paused : AudioState::Playing, L"", duration);
+            }
+            if (serial != requested.load()) continue;
+            if (handledSeek != seekVersion.load()) {
+                uint64_t frame;
+                {
+                    std::lock_guard<std::mutex> lock(requestMutex);
+                    if (serial != requested.load()) continue;
+                    handledSeek = seekVersion.load();
+                    frame = seekFrame;
+                }
+                // Only this worker touches the decoder. A fresh ring prevents
+                // buffered audio from the old position leaking into playback.
+                if (!decoderOpen) {
+                    auto config = ma_decoder_config_init(ma_format_f32, kChannels, kRate);
+                    decoderOpen = openDecoder(path, config, &decoder) == MA_SUCCESS;
+                }
+                const bool ok = decoderOpen && ma_decoder_seek_to_pcm_frame(&decoder, frame) == MA_SUCCESS;
+                if (requested.load() != serial || seekVersion.load() != handledSeek) continue;
+                if (!ok) {
+                    retireCurrent(nullptr);
+                    active = nullptr;
+                    update(serial, AudioState::Error, L"Could not seek in this file.");
+                    continue;
+                }
+                active = new Stream(serial, handledSeek, frame);
+                retireCurrent(active);
+                update(serial, AudioState::Playing);
             }
             if (active && active->serial == requested.load()) {
                 if (active->ended.load()) {
@@ -707,7 +740,7 @@ struct AudioEngine::Impl {
             }
             collectRetired();
             std::unique_lock<std::mutex> lock(requestMutex);
-            wake.wait_for(lock, std::chrono::milliseconds(3), [&] { return quitting.load() || requested.load() != activeSerial; });
+            wake.wait_for(lock, std::chrono::milliseconds(3), [&] { return quitting.load() || requested.load() != activeSerial || seekVersion.load() != handledSeek; });
         }
         retireCurrent(nullptr);
         if (decoderOpen) ma_decoder_uninit(&decoder);
@@ -802,12 +835,33 @@ void AudioEngine::play(const std::wstring& path) {
         std::lock_guard<std::mutex> lock(self.requestMutex);
         self.pendingPath = path;
         serial = self.requested.fetch_add(1) + 1; // Silences the previous ring on the next device block.
+        self.seekVersion.store(0);
         self.paused.store(false);
         std::lock_guard<std::mutex> stateLock(self.stateMutex);
         self.state = {path, L"", AudioState::Loading, -1.0, 0.0};
     }
     self.wake.notify_one();
     self.scheduleWaveform(serial, path);
+    self.signal();
+}
+
+void AudioEngine::seek(double seconds) {
+    auto& self = *impl_;
+    if (!self.initialized.load() || !std::isfinite(seconds)) return;
+    {
+        std::lock_guard<std::mutex> lock(self.requestMutex);
+        std::lock_guard<std::mutex> stateLock(self.stateMutex);
+        auto& state = self.state;
+        if (self.pendingPath.empty() || state.durationSeconds <= 0 ||
+            state.state == AudioState::Error || state.state == AudioState::Stopped) return;
+        // Keep a valid final frame even when the mouse is beyond the right edge.
+        const auto length = std::max<int64_t>(1, std::llround(state.durationSeconds * kRate));
+        self.seekFrame = std::min<int64_t>(length - 1, std::llround(std::clamp(seconds, 0., state.durationSeconds) * kRate));
+        state.positionSeconds = double(self.seekFrame) / kRate;
+        state.state = self.paused.load() ? AudioState::Paused : AudioState::Playing;
+        self.seekVersion.fetch_add(1);
+    }
+    self.wake.notify_one();
     self.signal();
 }
 
@@ -844,6 +898,7 @@ void AudioEngine::stop() {
         std::lock_guard<std::mutex> lock(self.requestMutex);
         self.pendingPath.clear();
         serial = self.requested.fetch_add(1) + 1;
+        self.seekVersion.store(0);
         self.paused.store(false);
         std::lock_guard<std::mutex> stateLock(self.stateMutex);
         self.state.state = AudioState::Stopped;
@@ -865,7 +920,8 @@ AudioSnapshot AudioEngine::snapshot() const {
         stream = impl_->current.load();
         impl_->snapshotHazard.store(stream);
     } while (stream != impl_->current.load());
-    result.positionSeconds = (stream && stream->serial == impl_->requested.load()) ? static_cast<double>(stream->read.load()) / kRate : 0.0;
+    if (stream && stream->serial == impl_->requested.load() && stream->seekVersion == impl_->seekVersion.load())
+        result.positionSeconds = static_cast<double>(stream->read.load()) / kRate;
     impl_->snapshotHazard.store(nullptr);
     return result;
 }

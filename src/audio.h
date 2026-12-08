@@ -40,6 +40,7 @@ public:
     void shutdown();
     void setNotify(std::function<void()> notify);
     void play(const std::wstring& path);
+    void seek(double seconds);
     void togglePause();
     // Idempotent: pauses active/loading playback and never restarts a file.
     void pause();

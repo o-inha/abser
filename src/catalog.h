@@ -50,6 +50,8 @@ struct Settings {
     int windowWidth = 380;
     int windowHeight = 760;
     std::array<int, 6> columnWidths{{34, 135, 56, 114, 56, 46}};
+    std::array<SortColumn, 6> columnOrder{{SortColumn::Category, SortColumn::Preview, SortColumn::Name,
+                                          SortColumn::Status, SortColumn::Duration, SortColumn::Modified}};
     unsigned columns = 63; // Stable SortColumn IDs, independent of visible order.
     bool showFolders = false, separatePaths = true, muted = false;
     MediaMode mode = MediaMode::Audio;

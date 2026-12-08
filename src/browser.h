@@ -27,12 +27,7 @@ struct CategoryFilter {
 
 inline std::vector<SortColumn> visibleColumns(const Settings& s, bool cloud) {
     std::vector<SortColumn> result;
-    for (auto c : {SortColumn::Category,
-                   SortColumn::Preview,
-                   SortColumn::Name,
-                   SortColumn::Status,
-                   SortColumn::Duration,
-                   SortColumn::Modified}) {
+    for (auto c : s.columnOrder) {
         if (c == SortColumn::Duration && s.image())
             continue;
         if (c == SortColumn::Preview && (s.audio() || s.grid))
@@ -44,6 +39,18 @@ inline std::vector<SortColumn> visibleColumns(const Settings& s, bool cloud) {
     }
     return result;
 }
+// Only move visible headings. Hidden and mode-specific columns retain their slots.
+inline void moveColumn(Settings& s, const std::vector<SortColumn>& visible, int from, int to) {
+    if (from == to || from < 0 || from >= int(visible.size()) || to < 0 || to >= int(visible.size())) return;
+    auto order = visible;
+    order.erase(order.begin() + from);
+    order.insert(order.begin() + to, visible[from]);
+    size_t i = 0;
+    for (auto& col : s.columnOrder)
+        if (std::find(visible.begin(), visible.end(), col) != visible.end())
+            col = order[i++];
+}
+
 inline bool matches(const FileEntry& file, const Settings& settings, const std::wstring& foldedQuery) {
     return (file.directory || !settings.categories() || (settings.categoryMask & (1u << file.category))) &&
            (foldedQuery.size() < 2 || file.searchName.find(foldedQuery) != std::wstring::npos);

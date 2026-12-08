@@ -199,6 +199,15 @@ void readSetting(std::istringstream& line, Settings& settings) {
             auto& paths = name == "saved" ? settings.saved : settings.recent;
             if (name == "saved" || paths.size() < 10) paths.push_back(wide(p));
         }
+    } else if (name == "columnOrder") {
+        auto order = settings.columnOrder;
+        unsigned mask = 0;
+        for (auto& col : order) {
+            if (!(line >> n) || n < 0 || n >= int(order.size()) || (mask & (1u << n))) return;
+            mask |= 1u << n;
+            col = static_cast<SortColumn>(n);
+        }
+        if (onlyWhitespace(line)) settings.columnOrder = order;
     } else if (name == "columns") {
         if (readNumber(line, n) && n >= 0 && n <= 127)
             settings.columns = (n & 63) | 2;
@@ -366,6 +375,7 @@ bool MetadataStore::save(std::wstring* error) {
         update(item.second);
     update(&Settings::volume);
     update(&Settings::columnWidths);
+    update(&Settings::columnOrder);
     update(&Settings::columns);
     update(&Settings::perRow);
     update(&Settings::lastColor);
@@ -451,6 +461,9 @@ bool MetadataStore::writeFile(std::wstring* error) const {
             << "S mask " << settings.categoryMask << '\n';
         for (size_t i = 0; i < settings.columnWidths.size(); ++i)
             out << "S col" << i << ' ' << settings.columnWidths[i] << '\n';
+        out << "S columnOrder";
+        for (auto col : settings.columnOrder) out << ' ' << static_cast<int>(col);
+        out << '\n';
         out << "S columns " << settings.columns << '\n'
             << "S perRow " << settings.perRow << '\n'
             << "S videoMaxHeight " << settings.videoMaxHeight << '\n'

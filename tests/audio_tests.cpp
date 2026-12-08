@@ -236,6 +236,25 @@ int main() {
 
         abser::AudioEngine audio;
         check(audio.initialize(true), "Silent test output must initialize");
+        audio.play(first.wstring());
+        check(eventually([&] { return audio.snapshot().durationSeconds > 2.9; }), "Missing duration for seek");
+        audio.pause();
+        for (int i = 0; i < 100; ++i) audio.seek(i * .025);
+        audio.seek(1.75);
+        std::this_thread::sleep_for(50ms);
+        check(audio.snapshot().state == AudioState::Paused && std::abs(audio.snapshot().positionSeconds - 1.75) < .001,
+              "Paused scrubbing must retain the final target");
+        audio.togglePause();
+        check(eventually([&] { return audio.snapshot().positionSeconds > 1.78; }), "Cannot resume after seeking");
+        audio.seek(.25);
+        check(eventually([&] { auto p = audio.snapshot().positionSeconds; return p > .27 && p < .55; }),
+              "Backwards seek did not resume at the requested frame");
+        audio.seek(2.94);
+        check(eventually([&] { return audio.snapshot().state == AudioState::Finished; }), "Seek near end failed");
+        audio.seek(.6);
+        check(eventually([&] { auto p = audio.snapshot().positionSeconds; return p > .61 && p < .95; }),
+              "Cannot seek after natural completion");
+        audio.stop();
         // Submit then immediately pause, before the asynchronous open/decode is
         // guaranteed to have completed. The worker must preserve this intent.
         audio.play(first.wstring());

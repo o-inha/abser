@@ -262,6 +262,10 @@ void Popup::paint(HDC dc) {
         SelectObject(dc, font);
         auto ink = item.disabled ? MUTED : TEXT;
         switch (item.kind) {
+        case Option::RenameFile:
+            if (i) line(dc, p, top, width - p, top, RGB(63, 70, 76));
+            textDraw(dc, item.label, label, ink);
+            break;
         case Option::Command:
             icon(dc,
                  {p, top, p + scale(16), top + h},
