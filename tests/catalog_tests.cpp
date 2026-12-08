@@ -384,7 +384,7 @@ void testBrowser(const fs::path& root) {
     auto scan = scanDirectory(asWide(dir), data, MediaMode::Video);
     require(scan.files.size() == 2 && scan.files[0].name == L"clip2.MP4" && scan.files[1].name == L"clip10.mov",
             "Video enumeration failed");
-    require(s.pauseOnBlur && !s.autoSync && !s.autoScale && s.grid && s.showName && s.truncate && !s.showDate &&
+    require(s.pauseOnBlur && !s.autoSync && !s.retrieveThumbnails && !s.autoScale && s.grid && s.showName && s.truncate && !s.showDate &&
                 !s.perRow && s.videoMaxHeight == 320,
             "View defaults changed");
     require(matches(scan.files[0], s, L"z") && matches(scan.files[0], s, foldName(L"P2")) &&
@@ -407,6 +407,7 @@ void testBrowser(const fs::path& root) {
     s.grid = false;
     s.autoScale = true;
     s.autoSync = true;
+    s.retrieveThumbnails = true;
     s.truncate = false;
     s.showName = false;
     s.showDate = true;
@@ -450,7 +451,7 @@ void testBrowser(const fs::path& root) {
     require(legacy.load() && !legacy.settings.videoSize.enlarged && !legacy.settings.videoSize.height,
             "Invalid player size was accepted");
     require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid &&
-                r.autoScale && r.autoSync && !r.truncate && !r.showName && r.showDate && r.perRow == 3 &&
+                r.autoScale && r.autoSync && r.retrieveThumbnails && !r.truncate && !r.showName && r.showDate && r.perRow == 3 &&
                 r.lastColor == 8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur,
             "View preferences not restored");
     require(gridColumns(264, 264, 520, 0) == 1 && gridColumns(527, 264, 520, 0) == 1 &&

@@ -1,0 +1,176 @@
+#include "cloud.h"
+#include "temporary_thumbnails.h"
+#include <fstream>
+#include <gdiplus.h>
+#include <iostream>
+#include <objidl.h>
+#include <stdexcept>
+#ifdef _MSC_VER
+#include <cfapi.h>
+#endif
+
+using namespace abser::thumb;
+namespace fs = std::filesystem;
+static void check(bool ok, const char* message) {
+    if (!ok) throw std::runtime_error(message);
+}
+static Bitmap smallBitmap() {
+    DWORD pixels[32 * 16]{};
+    for (auto& pixel : pixels)
+        pixel = 0xff70bc30;
+    return Bitmap(CreateBitmap(32, 16, 1, 32, pixels));
+}
+static void basics(const Path& root) {
+    State state{1, 2, 3, 2000, 44, 0, 0, true, true};
+    check(state.eligible() && state.unchanged(state), "clean online-only state");
+    auto changed = state;
+    changed.bytes = 1;
+    check(!changed.eligible(), "partial data must not be evicted");
+    changed = state;
+    changed.pin = 1;
+    check(!changed.eligible() && !changed.unchanged(state), "pinned");
+    changed = state;
+    changed.clean = false;
+    check(!changed.eligible() && !changed.unchanged(state), "dirty");
+    changed = state;
+    changed.id++;
+    check(!changed.unchanged(state), "replacement");
+    changed = state;
+    changed.modified++;
+    check(!changed.unchanged(state), "modified");
+    check(!fits(0, 2000) && !fits(reserve + 1999, 2000) && fits(reserve + 2000, 2000), "disk reserve");
+    auto source = root / L"日本語.mp4", cache = root / "cache";
+    std::ofstream(source) << "local data";
+    const auto key = cacheFile(cache, source.wstring());
+    check(!key.empty() && !read(key), "empty cache");
+    auto image = smallBitmap();
+    check(save(key, image.get()), "create JPEG");
+    auto restored = read(cacheFile(cache, source.wstring()));
+    BITMAP bm{};
+    check(restored && GetObjectW(restored.get(), sizeof(bm), &bm) && bm.bmWidth == 32 && bm.bmHeight == 16,
+          "persistent cache didn't restore a valid bitmap");
+    std::ofstream(source, std::ios::app) << " more";
+    check(key != cacheFile(cache, source.wstring()), "stale key for changed file");
+    std::ofstream(cache / "unrelated.jpg") << "keep";
+    trim(cache, 0);
+    check(fs::exists(cache / "unrelated.jpg") && !fs::exists(key), "trim must touch only cache entries");
+    std::atomic<bool> cancel{false}, keep{false};
+    bool extracted = false;
+    SetFileAttributesW(source.c_str(), FILE_ATTRIBUTE_OFFLINE);
+    auto result = retrieve(cache, source.wstring(), cancel, keep, [&] {
+        extracted = true;
+        return smallBitmap();
+    });
+    check(!extracted && !result.image && result.warning.empty() && fs::file_size(source) == 15,
+          "an offline attribute alone must not trigger retrieval");
+    SetFileAttributesW(source.c_str(), FILE_ATTRIBUTE_NORMAL);
+}
+
+#ifdef _MSC_VER
+// Tiny isolated sync provider. No accounts, network traffic or user files.
+static std::atomic<int> requests{0};
+static void CALLBACK supply(const CF_CALLBACK_INFO* info, const CF_CALLBACK_PARAMETERS* parameters) {
+    static BYTE bytes[4096]{};
+    ++requests;
+    CF_OPERATION_INFO op{};
+    op.StructSize = sizeof(op);
+    op.Type = CF_OPERATION_TYPE_TRANSFER_DATA;
+    op.ConnectionKey = info->ConnectionKey;
+    op.TransferKey = info->TransferKey;
+    op.RequestKey = info->RequestKey;
+    CF_OPERATION_PARAMETERS params{};
+    params.ParamSize = FIELD_OFFSET(CF_OPERATION_PARAMETERS, TransferData) + sizeof(params.TransferData);
+    params.TransferData.Buffer = bytes;
+    params.TransferData.Offset = parameters->FetchData.RequiredFileOffset;
+    params.TransferData.Length = parameters->FetchData.RequiredLength;
+    CfExecute(&op, &params);
+}
+static int provider(const Path& root) {
+    if (!abser::cloudApi()) return 77;
+    const auto dir = root / L"provider", cache = root / L"cache", path = dir / L"sample.mp4";
+    fs::create_directory(dir);
+    CF_SYNC_REGISTRATION reg{};
+    reg.StructSize = sizeof(reg);
+    reg.ProviderName = L"Abser isolated thumbnail test";
+    reg.ProviderVersion = L"1";
+    reg.SyncRootIdentity = dir.c_str();
+    reg.SyncRootIdentityLength = DWORD(dir.wstring().size() * sizeof(wchar_t));
+    CF_SYNC_POLICIES policy{};
+    policy.StructSize = sizeof(policy);
+    policy.Hydration.Primary = CF_HYDRATION_POLICY_FULL;
+    policy.Hydration.Modifier = CF_HYDRATION_POLICY_MODIFIER_AUTO_DEHYDRATION_ALLOWED;
+    policy.Population.Primary = CF_POPULATION_POLICY_ALWAYS_FULL;
+    auto hr = CfRegisterSyncRoot(dir.c_str(), &reg, &policy, CF_REGISTER_FLAG_NONE);
+    if (FAILED(hr)) {
+        std::cerr << "Cloud Files filter unavailable: " << std::hex << hr << '\n';
+        return 77;
+    }
+    struct Unregister {
+        Path dir;
+        ~Unregister() { CfUnregisterSyncRoot(dir.c_str()); }
+    } registration{dir};
+    CF_CALLBACK_REGISTRATION callbacks[] = {{CF_CALLBACK_TYPE_FETCH_DATA, supply}, CF_CALLBACK_REGISTRATION_END};
+    CF_CONNECTION_KEY key{};
+    check(SUCCEEDED(CfConnectSyncRoot(dir.c_str(), callbacks, nullptr, CF_CONNECT_FLAG_NONE, &key)), "connect");
+    struct Disconnect {
+        CF_CONNECTION_KEY key;
+        ~Disconnect() { CfDisconnectSyncRoot(key); }
+    } connection{key};
+    CF_PLACEHOLDER_CREATE_INFO file{};
+    file.RelativeFileName = L"sample.mp4";
+    file.FsMetadata.BasicInfo.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+    file.FsMetadata.FileSize.QuadPart = 4096;
+    file.FileIdentity = "sample";
+    file.FileIdentityLength = 6;
+    file.Flags = CF_PLACEHOLDER_CREATE_FLAG_MARK_IN_SYNC;
+    check(SUCCEEDED(CfCreatePlaceholders(dir.c_str(), &file, 1, CF_CREATE_FLAG_NONE, nullptr)) &&
+              SUCCEEDED(file.Result),
+          "create placeholder");
+    std::atomic<bool> cancel{false}, keep{false};
+    auto extract = [&] {
+        check(!abser::recallRequired(GetFileAttributesW(path.c_str())), "extraction before hydration");
+        return smallBitmap();
+    };
+    auto result = retrieve(cache, path.wstring(), cancel, keep, extract);
+    std::wcerr << L"requests " << requests.load() << L" flags " << GetFileAttributesW(path.c_str()) << L" "
+               << result.warning << L"\n";
+    check(result.image && requests > 0 && result.warning.empty() &&
+              abser::recallRequired(GetFileAttributesW(path.c_str())),
+          "online-only -> local -> online-only");
+    const int first = requests;
+    result = retrieve(cache, path.wstring(), cancel, keep, extract);
+    check(result.image && requests == first, "repeated download instead of cache hit");
+    trim(cache, 0);
+    result = retrieve(cache, path.wstring(), cancel, keep, [&] {
+        keep = true;
+        return extract();
+    });
+    check(result.image && requests > first && !abser::recallRequired(GetFileAttributesW(path.c_str())),
+          "manual download must stay local");
+    return 0;
+}
+#endif
+int main(int argc, char**) {
+    auto root = fs::temp_directory_path() / (L"Abser-thumbnails-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
+                                             std::to_wstring(GetTickCount64()));
+    if (!fs::create_directory(root)) return 1;
+    Gdiplus::GdiplusStartupInput input;
+    ULONG_PTR token{};
+    if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return 1;
+    int code = 0;
+    try {
+#ifdef _MSC_VER
+        if (argc > 1)
+            code = provider(root);
+        else
+#endif
+            basics(root);
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        code = 1;
+    }
+    Gdiplus::GdiplusShutdown(token);
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    return code;
+}

@@ -184,6 +184,7 @@ constexpr std::pair<const char*, bool Settings::*> toggles[] = {
                                                                 {"pauseOnBlur", &Settings::pauseOnBlur},
                                                                 {"grid", &Settings::grid},
                                                                 {"autoSync", &Settings::autoSync},
+                                                                {"retrieveThumbnails", &Settings::retrieveThumbnails},
                                                                 {"autoScale", &Settings::autoScale},
                                                                 {"showName", &Settings::showName},
                                                                 {"showDate", &Settings::showDate},

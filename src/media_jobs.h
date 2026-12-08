@@ -8,6 +8,7 @@ namespace abser {
 struct MediaRequest {
     std::wstring path;
     bool onlineOnly;
+    bool inView = true;
 };
 
 struct DownloadResult {
@@ -21,7 +22,12 @@ class MediaJobs {
   public:
     MediaJobs();
     ~MediaJobs();
+    void setCacheFolder(std::filesystem::path folder);
+    void shutdown();
     void clearImages();
+    void retrieveNext(bool enabled);
+    bool retrieving(const std::wstring& path) const;
+    std::wstring retrievalWarning();
     void prioritize(const std::vector<MediaRequest>& viewport, const std::wstring& selected);
     HBITMAP image(const std::wstring& path);
     bool collect(std::vector<DownloadResult>& results);

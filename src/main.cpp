@@ -424,7 +424,7 @@ struct App {
         std::vector<MediaRequest> requests;
         auto add = [&](int i) {
             if (auto file = entry(i); file && !file->directory)
-                requests.push_back({file->path, file->availability == Availability::OnlineOnly});
+                requests.push_back({file->path, file->availability == Availability::OnlineOnly, i >= first && i < end});
         };
         if (row >= 0)
             add(row);
@@ -644,6 +644,8 @@ struct App {
         if (!cloud)
             return false;
         auto& file = files[visible[row]];
+        if (jobs.retrieving(file.path))
+            return true;
         if (file.availability == Availability::Local)
             return false;
         // A provider can evict (or hydrate) data while this folder is open.
@@ -794,6 +796,7 @@ struct App {
                 if (f.directory && sections.nodes[f.section].expanded) reopen.insert(f.path);
         }
         notice.clear();
+        jobs.retrieveNext(false);
         loading = true;
         addressAtScanStart = contents(path);
         savedSelection.clear();
@@ -1076,7 +1079,10 @@ struct App {
                                     {Option::Toggle, L"Date modified", 7, s.showDate},
                                     {Option::Toggle, L"Truncate filename", 8, s.truncate},
                                     {Option::Title, L"THUMBNAILS PER ROW"},
-                                    {Option::Choice, L"", 9, s.perRow == 0 ? 0 : s.perRow - 1, {L"Auto", L"2", L"3"}}};
+                                    {Option::Choice, L"", 9, s.perRow == 0 ? 0 : s.perRow - 1, {L"Auto", L"2", L"3"}},
+                                    {Option::Title, L"ONLINE-ONLY FILES"},
+                                    {Option::Toggle, L"Auto-retrieve thumbnails", 14, s.retrieveThumbnails},
+                                    {Option::Hint, L"Temporarily downloads one file at a time."}};
             },
             [this](const Option& item, int value) {
                 auto& s = store.settings;
@@ -1114,6 +1120,12 @@ struct App {
                     dirty();
                     if (!folder.empty())
                         load(folder);
+                    return true;
+                case 14:
+                    s.retrieveThumbnails = value != 0;
+                    if (!s.retrieveThumbnails)
+                        jobs.retrieveNext(false);
+                    dirty();
                     return true;
                 case 13:
                     s.separatePaths = value != 0;
@@ -1540,6 +1552,16 @@ struct App {
     void jobsTick() {
         std::vector<DownloadResult> results;
         bool repaint = jobs.collect(results);
+        auto warning = jobs.retrievalWarning();
+        if (!warning.empty() && !closing) {
+            store.settings.retrieveThumbnails = false;
+            save();
+            popup.close(false);
+            MessageBoxW(window, warning.c_str(), L"Auto-retrieve thumbnails turned off", MB_OK | MB_ICONWARNING);
+        }
+        jobs.retrieveNext(cloud && !loading && !closing && store.settings.retrieveThumbnails &&
+                          !store.settings.audio() && !IsIconic(window) &&
+                          (thumbnails() || store.settings.shows(SortColumn::Preview)));
         if (cloud && !loading) {
             if (!IsIconic(window) && GetTickCount64() - lastInspect >= 2000) {
                 lastInspect = GetTickCount64();
@@ -1551,14 +1573,15 @@ struct App {
                 }
                 std::vector<MediaRequest> viewport;
                 for (int i = first; i < end; ++i)
-                    if (auto file = entry(i); file && !file->directory && file->availability != Availability::Local)
+                    if (auto file = entry(i); file && !file->directory && file->availability != Availability::Local &&
+                        !jobs.retrieving(file->path))
                         viewport.push_back({file->path, file->availability == Availability::OnlineOnly});
                 jobs.inspectVisible(std::move(viewport));
             }
             bool changed = false;
             for (const auto& item : jobs.changedAvailability()) {
                 auto it = fileIndex.find(item.path);
-                if (it == fileIndex.end() || jobs.downloading(item.path))
+                if (it == fileIndex.end() || jobs.downloading(item.path) || jobs.retrieving(item.path))
                     continue;
                 auto& file = files[it->second];
                 file.availability = item.onlineOnly ? Availability::OnlineOnly : Availability::Synced;
@@ -2001,7 +2024,7 @@ void drawStatus(App& a, HDC dc, RECT box, const FileEntry& f) {
     bool online = f.availability == Availability::OnlineOnly;
     icon(dc,
          box,
-         a.jobs.downloading(f.path) ? Icon::Spinner
+         (a.jobs.downloading(f.path) || a.jobs.retrieving(f.path)) ? Icon::Spinner
          : online                   ? Icon::Cloud
                                     : Icon::Synced,
          online ? RGB(130, 181, 229) : GREEN,
@@ -3010,6 +3033,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return static_cast<LRESULT>(std::lround(a->audio.snapshot().positionSeconds * 1000));
         if (wParam == 19)
             return lParam >= 0 && lParam < int(a->columns.size()) ? int(a->columns[lParam]) : -1;
+        if (wParam == 22)
+            return a->store.settings.retrieveThumbnails;
         if (wParam == 20)
             return (int(a->store.settings.sortColumn) + 1) * (a->store.settings.ascending ? 1 : -1);
         if (wParam == 21)
@@ -3156,6 +3181,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         LocalFree(argv);
     std::wstring error;
     application.store.load(&error);
+    application.jobs.setCacheFolder(application.store.dataFile().parent_path() / L"Thumbnails");
     if (!error.empty())
         application.notice = error;
     WNDCLASSEXW wc{sizeof(wc)};
@@ -3358,6 +3384,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         DeleteObject(application.bgBrush);
     if (application.panelBrush)
         DeleteObject(application.panelBrush);
+    application.jobs.shutdown();
     Gdiplus::GdiplusShutdown(graphics);
     OleUninitialize();
     return static_cast<int>(msg.wParam);

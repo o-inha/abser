@@ -700,6 +700,11 @@ int run(const std::filesystem::path& executable) {
     button(111);
     HWND settings = getPopup();
     captureWindow(settings, L"ui-smoke-settings.bmp");
+    require(!query(22), "Temporary downloads must be opt-in");
+    menuClick(settings, 17);
+    require(query(22), "Temporary thumbnail retrieval did not enable");
+    menuClick(settings, 17);
+    require(!query(22), "Temporary thumbnail retrieval did not disable");
     menuClick(settings, 1);
     require(!IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
             "Settings failed to hide categories");

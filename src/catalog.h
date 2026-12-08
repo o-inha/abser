@@ -73,6 +73,7 @@ struct Settings {
     }
     bool alignNameRight = false, alignDateRight = false;
     bool pauseOnBlur = true, grid = true, autoSync = false, autoScale = false;
+    bool retrieveThumbnails = false;
     bool showName = true, showDate = false, truncate = true;
     int perRow = 0, lastColor = -1;
     int videoMaxHeight = 320; // logical pixels at 96 DPI

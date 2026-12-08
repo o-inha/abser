@@ -1,0 +1,44 @@
+#pragma once
+#include <atomic>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <windows.h>
+
+namespace abser::thumb {
+using Path = std::filesystem::path;
+struct DeleteBitmap {
+    void operator()(HBITMAP h) const {
+        if (h) DeleteObject(h);
+    }
+};
+using Bitmap = std::unique_ptr<std::remove_pointer_t<HBITMAP>, DeleteBitmap>;
+
+struct State {
+    DWORD volume = 0;
+    LONGLONG id = 0, root = 0;
+    ULONGLONG size = 0, modified = 0, bytes = 0;
+    DWORD pin = 0;
+    bool clean = false, remote = false;
+    bool safe() const { return clean && (pin == 0 || pin == 2); }
+    bool eligible() const { return safe() && remote && bytes == 0 && size != 0; }
+    bool unchanged(const State& old) const {
+        return safe() && volume == old.volume && id == old.id && root == old.root && size == old.size &&
+               modified == old.modified && pin == old.pin;
+    }
+};
+constexpr ULONGLONG reserve = 512ull << 20;
+inline bool fits(ULONGLONG free, ULONGLONG size) { return free >= reserve && size <= free - reserve; }
+Path cacheFile(const Path& folder, const std::wstring& path);
+Bitmap read(const Path& file);
+bool save(const Path& file, HBITMAP image);
+void trim(const Path& folder, uintmax_t limit = 256ull << 20);
+struct Result {
+    Bitmap image;
+    std::wstring warning;
+    bool retry = false;
+};
+Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
+                const std::atomic<bool>& keep, const std::function<Bitmap()>& extract);
+} // namespace abser::thumb
