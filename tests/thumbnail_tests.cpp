@@ -6,6 +6,7 @@
 #include <iostream>
 #include <stdexcept>
 #ifdef _MSC_VER
+#include <winternl.h>
 #include <cfapi.h>
 #endif
 
@@ -126,6 +127,16 @@ static int provider(const Path& root) {
     check(SUCCEEDED(CfCreatePlaceholders(dir.c_str(), &file, 1, CF_CREATE_FLAG_NONE, nullptr)) &&
               SUCCEEDED(file.Result),
           "create placeholder");
+    auto h = CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                         nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    alignas(CF_PLACEHOLDER_STANDARD_INFO) BYTE buffer[8192]{};
+    DWORD returned = 0;
+    hr = CfGetPlaceholderInfo(h, CF_PLACEHOLDER_INFO_STANDARD, buffer, sizeof(buffer), &returned);
+    const auto& state = *reinterpret_cast<const CF_PLACEHOLDER_STANDARD_INFO*>(buffer);
+    std::cerr << "Initial info " << std::hex << hr << std::dec << " bytes " << returned << " pin " << state.PinState
+              << " synced " << state.InSyncState << " on disk " << state.OnDiskDataSize.QuadPart
+              << " flags " << GetFileAttributesW(path.c_str()) << "\n";
+    CloseHandle(h);
     std::atomic<bool> cancel{false}, keep{false};
     auto extract = [&] {
         check(!abser::recallRequired(GetFileAttributesW(path.c_str())), "extraction before hydration");
