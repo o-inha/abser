@@ -105,6 +105,12 @@ void testMetadataRoundtrip(const fs::path& root) {
     metadata.setCategory(file, -1);
     metadata.setCategory(file, 11);
     require(metadata.category(file) == 10 && metadata.category(other) == 0, "Category assignment/clearing failed");
+    moveColumn(metadata.settings, visibleColumns(metadata.settings, false), 3, 0);
+    auto reordered = visibleColumns(metadata.settings, false);
+    require(reordered.front() == SortColumn::Modified && reordered[1] == SortColumn::Category &&
+            reordered.back() == SortColumn::Duration, "Moving the last heading to the start failed");
+    auto cloud = visibleColumns(metadata.settings, true);
+    require(cloud[2] == SortColumn::Status, "Hidden status column lost its position");
     metadata.settings.volume = 0.37f;
     metadata.settings.windowX = -600;
     metadata.settings.windowWidth = 320;
@@ -122,7 +128,8 @@ void testMetadataRoundtrip(const fs::path& root) {
     require(std::fabs(loaded.settings.volume - 0.37f) < 0.00001f && loaded.settings.windowX == -600 &&
                 loaded.settings.windowWidth == 320,
             "Window or volume settings did not roundtrip");
-    require(loaded.settings.columnWidths == metadata.settings.columnWidths &&
+    require(loaded.settings.columnOrder == metadata.settings.columnOrder &&
+                loaded.settings.columnWidths == metadata.settings.columnWidths &&
                 loaded.settings.lastFolder == metadata.settings.lastFolder &&
                 loaded.settings.categoryMask == metadata.settings.categoryMask &&
                 loaded.settings.sortColumn == SortColumn::Modified && !loaded.settings.ascending,

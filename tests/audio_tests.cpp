@@ -353,6 +353,13 @@ int main() {
             const auto compressedWave = audio.waveformSnapshot();
             check(compressedWave.peaks.size() == 512 && *std::max_element(compressedWave.peaks.begin(), compressedWave.peaks.end()) > .05f, "Compressed waveform must contain audible peaks");
             check(std::abs(compressedWave.durationSeconds - audio.snapshot().positionSeconds) < .002, "Full waveform scan must recover compressed duration accurately, including untagged MP3");
+            audio.seek(compressedWave.durationSeconds * .5);
+            check(eventually([&] { return audio.snapshot().state == AudioState::Finished ||
+                                          audio.snapshot().state == AudioState::Error; }),
+                  "Seeking in a compressed file stalled");
+            check(audio.snapshot().state == AudioState::Finished &&
+                  std::abs(audio.snapshot().positionSeconds - compressedWave.durationSeconds) < .005,
+                  "Compressed seek did not reach the correct end position");
         }
         const auto impulseFile = dir / "impulses.wav";
         makePeakWav(impulseFile, 48000, 1, {{24000, 24576}, {47999, -16384}});
