@@ -7,7 +7,9 @@ Small, portable media browser app for Windows, designed as a narrow and compact 
 1) Convenient browsing, previewing and dragging of media.
 2) Smart use of sync folders (Dropbox, Google Drive, OneDrive, etc.), to preview and sync files comfortably with limited storage space on the computer.
 
-<img width="760" alt="image" src="https://github.com/user-attachments/assets/bc78d998-edd1-4f2c-bb61-1542991d1337" />
+[![Btn Download]][Link Download] [![Btn Support]][Link Support]
+
+<img width="660" alt="image" src="https://github.com/user-attachments/assets/4ca78d22-caf2-4424-8ff4-830ea413167e" />
 
 ### Basic features:
 - Separate Audio, Video and Image browsers ("tabs")
@@ -131,3 +133,9 @@ Small, portable media browser app for Windows, designed as a narrow and compact 
   MIT. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 </details>
+
+
+[Btn Download]: https://img.shields.io/badge/⤓_Download_(ZIP,_~0.9MB)-245E53?style=for-the-badge
+[Link Download]: https://github.com/o-inha/abser/releases/download/v0.11.1/Abser-0.11.1-Windows-x64.zip
+[Btn Support]: https://img.shields.io/badge/☕️_Insist_on_offering_me_a_coffee-323C4C?style=for-the-badge
+[Link Support]: https://buymeacoffee.com/inha
