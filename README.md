@@ -19,6 +19,7 @@ Small, portable media browser app for Windows, designed as a narrow and compact 
 - Save favourite folders.
   - 10 most recent folders are also auto-saved. 
 - Auto-play media on select (click or browse up/down by arrow keys)
+  - Optimized so start playback as soon as possible, do everything else later. 
 - Drag any media from Abser to any other app.
 - Play video in the thumbnail or make it bigger.
   - Bigger player "overflows" outside the app.
