@@ -1356,7 +1356,28 @@ int run(const std::filesystem::path& executable) {
     pumpFor(200);
     captureWindow(process.window, L"ui-smoke-video-badges.bmp");
     require(GetFileAttributesW(remoteClip.c_str()) & FILE_ATTRIBUTE_OFFLINE, "Viewing a tile hydrated its file");
+    auto batch = root / L"Online archive";
+    std::filesystem::create_directory(batch);
+    for (int i = 0; i < 40; ++i) {
+        const auto item = batch / (std::to_wstring(i) + L".mp4");
+        std::ofstream(item, std::ios::binary) << std::string(40 - i, 'x');
+        require(SetFileAttributesW(item.c_str(), FILE_ATTRIBUTE_OFFLINE), "Could not mark batch fixture offline");
+    }
+    openByEnter(process, path, list, batch, 40, grid);
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 17);
+    dismiss(settings);
+    require(query(25, 0) == 1 && query(25, 39) == 40, "Retrieval did not order the browser by file size");
+    // Ordinary offline test attributes are ineligible for hydration. Visiting
+    // the last item in the scheduler still requires processing beyond the viewport.
+    waitFor([&] { return query(24, 39); }, "Retrieval stopped at the viewport", 20000);
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 17);
+    dismiss(settings);
     SetFileAttributesW(remoteClip.c_str(), FILE_ATTRIBUTE_NORMAL);
+    openByEnter(process, path, list, videos, 17, grid);
     auto images = root / L"Pictures";
     std::filesystem::create_directories(images);
     for (int id = 0; id < 6; ++id) {
@@ -1401,6 +1422,14 @@ int run(const std::filesystem::path& executable) {
             "Image selection tried to play media");
     pumpFor(100);
     captureWindow(process.window, L"ui-smoke-images.bmp");
+    clickScreen({gridRect.left + MulDiv(40, dpi, 96), gridRect.top + MulDiv(31, dpi, 96)});
+    waitFor([&] { return query(23); }, "Clicking an image did not enlarge it");
+    auto enlarged = FindWindowW(L"Static", L"Abser image preview");
+    RECT imageRect{};
+    require(enlarged && GetWindowRect(enlarged, &imageRect) && imageRect.bottom - imageRect.top > MulDiv(65,dpi,96),
+            "Image popup did not enlarge the selected thumbnail");
+    clickScreen({(imageRect.left + imageRect.right)/2, (imageRect.top + imageRect.bottom)/2});
+    waitFor([&] { return !query(23); }, "Clicking the enlarged image did not close it");
     button(111);
     settings = getPopup();
     RECT menu{};

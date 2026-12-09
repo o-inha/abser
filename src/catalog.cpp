@@ -662,6 +662,7 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
             FileEntry entry;
             entry.directory = folder;
             entry.name = found.cFileName;
+            entry.sizeBytes = (uint64_t(found.nFileSizeHigh) << 32) | found.nFileSizeLow;
             if (!folder && cloudAttributes(found.dwFileAttributes, found.dwReserved0))
                 synced = true;
             if (!folder && recallRequired(found.dwFileAttributes))
@@ -709,6 +710,7 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
             entry.directory = folder;
             entry.name = name;
             entry.path = pathToWide(file.path());
+            if (!folder) entry.sizeBytes = file.file_size(ec);
             entry.searchName = lowercase(name);
             if (!folder)
                 entry.category = metadata.category(entry.path);
@@ -786,6 +788,9 @@ void sortFiles(std::vector<FileEntry>& files, SortColumn column, bool ascending)
             break;
         case SortColumn::Modified:
             compare = (a.modified > b.modified) - (a.modified < b.modified);
+            break;
+        case SortColumn::Size:
+            compare = (a.sizeBytes > b.sizeBytes) - (a.sizeBytes < b.sizeBytes);
             break;
         case SortColumn::Status:
             compare = static_cast<int>(a.availability) - static_cast<int>(b.availability);

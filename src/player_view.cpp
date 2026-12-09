@@ -67,9 +67,14 @@ RECT PlayerView::enlargedBounds(RECT picture, int maxHeight) {
     minimum = std::clamp(int(picture.bottom - picture.top), 1, maximum);
     // Fit this frame without changing the saved height for the next clip.
     const int h = preference.height ? std::clamp(scale(preference.height), minimum, maximum) : maximum;
-    const int w = std::clamp(int(std::lround(h * aspect)), 1, int(work.right - work.left));
     if (!sizing)
         extendsRight = work.right - picture.right >= picture.left - work.left;
+    return mediaPopupBounds(picture, work, aspect, h, extendsRight, sticky);
+}
+RECT mediaPopupBounds(RECT picture, RECT work, double aspect, int height, bool extendsRight, bool sticky) {
+    const int h = std::clamp(height, 1, std::max(1, std::min(int(work.bottom - work.top),
+                                                             int((work.right - work.left) / aspect))));
+    const int w = std::clamp(int(std::lround(h * aspect)), 1, int(work.right - work.left));
     LONG x = std::clamp(extendsRight ? picture.left : picture.right - w, work.left, work.right - w);
     LONG y =
         std::clamp(sticky ? picture.bottom - h : (picture.top + picture.bottom - h) / 2, work.top, work.bottom - h);

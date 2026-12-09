@@ -183,9 +183,10 @@ void trim(const Path& folder, uintmax_t limit) {
     }
 }
 Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
-                const std::atomic<bool>& keep, const std::function<Bitmap()>& extract) {
+                const std::atomic<bool>& keep, const std::function<Bitmap()>& extract,
+                const std::function<Bitmap()>& cached) {
     Result result;
-    if (!hydrate || !setPin || cancel || keep || folder.empty()) return result;
+    if (cancel || keep || folder.empty()) return result;
     // Serialize across Abser windows too. Never queue a backlog behind a busy instance.
     Handle mutex{CreateMutexW(nullptr, FALSE, L"Local\\Abser.TemporaryThumbnail.v1")};
     if (!mutex.value) return result;
@@ -200,17 +201,32 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
     } unlock{mutex};
     const auto file = cacheFile(folder, path);
     if (file.empty()) return result;
-    result.image = read(file);
+    // Recheck the shell inside the cross-instance lock. Explorer may have
+    // populated its cache since the row was first painted.
+    if (cached) result.image = cached();
+    if (!result.image) result.image = read(file);
     if (result.image) return result;
     State initial;
-    if (!snapshot(path, initial) || !initial.eligible()) return result;
+    if (!hydrate || !setPin || !snapshot(path, initial)) {
+        result.skipped = L"Cloud placeholder unavailable";
+        return result;
+    }
+    if (!initial.eligible()) {
+        result.skipped = initial.bytes && initial.remote ? L"Partially available locally" : L"Unavailable for temporary download";
+        return result;
+    }
     ULARGE_INTEGER available{};
     if (!GetDiskFreeSpaceExW(Path(path).parent_path().c_str(), &available, nullptr, nullptr) ||
-        !fits(available.QuadPart, initial.size))
+        !fits(available.QuadPart, initial.size)) {
+        result.skipped = L"Insufficient free space";
         return result;
+    }
     bool started = false;
     const bool success = fetch(path, initial, cancel, started);
-    if (!started) return result;
+    if (!started) {
+        result.skipped = L"Could not open cloud file";
+        return result;
+    }
     try {
         State local;
         if (success && !cancel && snapshot(path, local) && local.unchanged(initial) && !local.remote) {
@@ -221,6 +237,8 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
     } catch (...) {
         result.warning = L"Could not create the thumbnail.";
     }
+    if (!result.image && !cancel && !keep)
+        result.skipped = success ? L"No thumbnail available" : L"Download unavailable";
     if (!release(path, initial, keep)) {
         result.warning = L"Windows could not confirm this file was returned to online-only. "
                          L"Check its status in Explorer before trying again.\n\n" +

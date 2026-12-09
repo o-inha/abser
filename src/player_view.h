@@ -5,6 +5,7 @@
 
 namespace abser {
 struct VideoSize;
+RECT mediaPopupBounds(RECT anchor, RECT work, double aspect, int height, bool extendsRight, bool sticky);
 // The Media Engine always owns the same rendering HWND. A clipping parent
 // carries it and the controls between the app and a borderless owned popup.
 class PlayerView {

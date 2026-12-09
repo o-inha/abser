@@ -17,7 +17,7 @@ constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 1u;
 constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
 using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
-enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5 };
+enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5, Size = 6 };
 
 enum class MediaMode { Audio, Video, Image };
 
@@ -33,6 +33,7 @@ struct FileEntry {
     bool directory = false;
     size_t parent = 0, section = 0; // Stable IDs within the open folder tree.
     int64_t created = 0;
+    uint64_t sizeBytes = 0;
     std::wstring searchName; // folded once, never rebuilt on each keystroke
 };
 

@@ -38,7 +38,9 @@ struct Result {
     Bitmap image;
     std::wstring warning;
     bool retry = false;
+    const wchar_t* skipped = nullptr;
 };
 Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
-                const std::atomic<bool>& keep, const std::function<Bitmap()>& extract);
+                const std::atomic<bool>& keep, const std::function<Bitmap()>& extract,
+                const std::function<Bitmap()>& cached = {});
 } // namespace abser::thumb

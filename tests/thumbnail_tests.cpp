@@ -142,7 +142,10 @@ static int provider(const Path& root) {
         check(!abser::recallRequired(GetFileAttributesW(path.c_str())), "extraction before hydration");
         return smallBitmap();
     };
-    auto result = retrieve(cache, path.wstring(), cancel, keep, extract);
+    auto result = retrieve(cache, path.wstring(), cancel, keep, extract, smallBitmap);
+    check(result.image && requests == 0 && abser::recallRequired(GetFileAttributesW(path.c_str())),
+          "a Windows thumbnail cache hit must bypass every file transfer");
+    result = retrieve(cache, path.wstring(), cancel, keep, extract);
     std::wcerr << L"requests " << requests.load() << L" flags " << GetFileAttributesW(path.c_str()) << L" "
                << result.warning << L"\n";
     check(result.image && requests > 0 && result.warning.empty() &&

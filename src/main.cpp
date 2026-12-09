@@ -255,7 +255,9 @@ struct App {
     std::unordered_map<std::wstring, size_t> fileIndex;
     uint64_t generation = 0;
     bool suppressSelection = false, ready = false, loading = false, closing = false;
-    bool durationSortDirty = false;
+    bool durationSortDirty = false, sizeOrder = false;
+    HWND imagePopup{};
+    std::wstring enlargedImage, activityTitle;
     std::wstring folder, notice;
     AudioSnapshot playback;
     WaveformSnapshot waveform;
@@ -300,12 +302,13 @@ struct App {
     }
     void sortBy(SortColumn col) {
         auto& s = store.settings;
-        if (col == s.sortColumn)
+        if (!sizeOrder && col == s.sortColumn)
             s.ascending = !s.ascending;
         else {
             s.sortColumn = col;
             s.ascending = true;
         }
+        sizeOrder = false;
         worker->setView(s);
         rebuild();
         dirty();
@@ -424,7 +427,8 @@ struct App {
         std::vector<MediaRequest> requests;
         auto add = [&](int i) {
             if (auto file = entry(i); file && !file->directory)
-                requests.push_back({file->path, file->availability == Availability::OnlineOnly, i >= first && i < end});
+                requests.push_back({file->path, file->availability == Availability::OnlineOnly,
+                                    enlargedImage == file->path ? 1536u : 448u});
         };
         if (row >= 0)
             add(row);
@@ -536,6 +540,19 @@ struct App {
         }
         updatePins();
     }
+    bool retrievesThumbnails() const {
+        return cloud && store.settings.retrieveThumbnails && !store.settings.audio() &&
+               (thumbnails() || store.settings.shows(SortColumn::Preview));
+    }
+    void startThumbnailOrder() {
+        sizeOrder = retrievesThumbnails() && std::any_of(files.begin(), files.end(), [](const auto& f) {
+            return !f.directory && f.availability == Availability::OnlineOnly;
+        });
+    }
+    void planThumbnails() {
+        if (retrievesThumbnails()) jobs.planRetrieval(files, visible);
+        else jobs.planRetrieval(files, {});
+    }
     void rebuild(bool sort = true, bool reset = false, bool preserve = false) {
         if (reset || (!sort && !preserve))
             revealed.clear();
@@ -550,7 +567,8 @@ struct App {
         suppressSelection = true;
         ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
         if (sort) {
-            sortFiles(files, store.settings.sortColumn, store.settings.ascending);
+            sortFiles(files, sizeOrder ? SortColumn::Size : store.settings.sortColumn,
+                      sizeOrder || store.settings.ascending);
             fileIndex.clear();
             fileIndex.reserve(files.size());
             for (size_t i = 0; i < files.size(); ++i)
@@ -560,6 +578,7 @@ struct App {
         sections.flatten(files, visible, [&](const auto& f) {
             return (!revealed.empty() && f.path == revealed) || (matches(f, store.settings, query) && dates.matches(f));
         });
+        planThumbnails();
         const auto found = fileIndex.find(selectedPath);
         int restore = found == fileIndex.end() ? -1 : sections.positions[found->second];
         ListView_SetItemCountEx(list, static_cast<int>(visible.size()), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
@@ -607,6 +626,7 @@ struct App {
         scrubbing = false;
     }
     void stop() {
+        closeImage();
         cancelScrub();
         jobs.cancelPreviewDownload();
         queuedPlay.clear();
@@ -673,6 +693,7 @@ struct App {
         }
         const auto value = f->path;
         if (value != current) {
+            closeImage();
             jobs.cancelPreviewDownload();
             previous = current;
             current = value;
@@ -844,6 +865,7 @@ struct App {
         sections = {};
         fileIndex.clear();
         jobs.clearImages();
+        sizeOrder = false;
         if ((store.settings.audio() && store.settings.sortColumn == SortColumn::Preview) ||
             (store.settings.image() && store.settings.sortColumn == SortColumn::Duration))
             store.settings.sortColumn = SortColumn::Name;
@@ -1082,7 +1104,7 @@ struct App {
                                     {Option::Choice, L"", 9, s.perRow == 0 ? 0 : s.perRow - 1, {L"Auto", L"2", L"3"}},
                                     {Option::Title, L"ONLINE-ONLY FILES"},
                                     {Option::Toggle, L"Auto-retrieve thumbnails", 14, s.retrieveThumbnails},
-                                    {Option::Hint, L"Temporarily downloads one file at a time."}};
+                                    {Option::Hint, L"Temporarily download files for thumbnail generation"}};
             },
             [this](const Option& item, int value) {
                 auto& s = store.settings;
@@ -1123,8 +1145,10 @@ struct App {
                     return true;
                 case 14:
                     s.retrieveThumbnails = value != 0;
-                    if (!s.retrieveThumbnails)
-                        jobs.retrieveNext(false);
+                    jobs.retrieveNext(false);
+                    jobs.clearImages();
+                    startThumbnailOrder();
+                    rebuild(true, false, true);
                     dirty();
                     return true;
                 case 13:
@@ -1346,6 +1370,51 @@ struct App {
         ClientToScreen(browser(), &p);
         assignCategory(row, p);
     }
+    void closeImage() {
+        enlargedImage.clear();
+        if (imagePopup) ShowWindow(imagePopup, SW_HIDE);
+    }
+    void positionImage(bool updated = false) {
+        if (enlargedImage.empty()) return;
+        const int row = selected();
+        auto f = entry(row);
+        if (!store.settings.image() || IsIconic(window) || !f || f->path != enlargedImage) {
+            closeImage();
+            return;
+        }
+        RECT anchor{};
+        if (thumbnails()) {
+            auto range = grid.range();
+            if (row < range.first || row >= range.second) { closeImage(); return; }
+            anchor = grid.tile(row).image;
+        } else {
+            if (!ListView_GetItemRect(list, row, &anchor, LVIR_BOUNDS)) { closeImage(); return; }
+        }
+        MapWindowPoints(browser(), window, reinterpret_cast<POINT*>(&anchor), 2);
+        RECT clip{};
+        if (!IntersectRect(&clip, &view, &anchor)) { closeImage(); return; }
+        BITMAP info{};
+        HBITMAP image = jobs.image(enlargedImage);
+        if (!image || !GetObjectW(image, sizeof(info), &info) || info.bmHeight <= 0) {
+            ShowWindow(imagePopup, SW_HIDE);
+            return;
+        }
+        MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&anchor), 2);
+        MONITORINFO monitor{sizeof(monitor)};
+        GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
+        const RECT work = monitor.rcWork;
+        const int height = scale(store.settings.videoMaxHeight);
+        RECT r = mediaPopupBounds(anchor, work, double(info.bmWidth) / info.bmHeight, height,
+                                  work.right - anchor.right >= anchor.left - work.left, false);
+        RECT old{};
+        GetWindowRect(imagePopup, &old);
+        if (!IsWindowVisible(imagePopup) || !EqualRect(&old, &r)) {
+            SetWindowPos(imagePopup, HWND_TOP, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                         SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            updated = true;
+        }
+        if (updated) InvalidateRect(imagePopup, nullptr, FALSE);
+    }
     void clickRow(int row, Grid::Hit hit, POINT screen) {
         auto file = entry(row);
         if (!file)
@@ -1377,6 +1446,13 @@ struct App {
                     beginDrag(static_cast<int>(i));
                     break;
                 }
+        } else if (store.settings.image() && current == selectedPath) {
+            if (enlargedImage == selectedPath) closeImage();
+            else {
+                enlargedImage = selectedPath;
+                priority(true);
+                positionImage();
+            }
         }
     }
     void beginDrag(int row) {
@@ -1555,13 +1631,20 @@ struct App {
         auto warning = jobs.retrievalWarning();
         if (!warning.empty() && !closing) {
             store.settings.retrieveThumbnails = false;
+            sizeOrder = false;
+            rebuild(true, false, true);
             save();
             popup.close(false);
             MessageBoxW(window, warning.c_str(), L"Auto-retrieve thumbnails turned off", MB_OK | MB_ICONWARNING);
         }
-        jobs.retrieveNext(cloud && !loading && !closing && store.settings.retrieveThumbnails &&
-                          !store.settings.audio() && !IsIconic(window) &&
-                          (thumbnails() || store.settings.shows(SortColumn::Preview)));
+        jobs.retrieveNext(retrievesThumbnails() && !loading && !closing && !IsIconic(window));
+        const auto activity = jobs.activity();
+        if (activityTitle != activity) {
+            activityTitle = activity;
+            const auto title = activity.empty() ? L"Abser  ·  " + std::filesystem::path(folder).filename().wstring()
+                                                : activity + L"  ·  Abser";
+            SetWindowTextW(window, title.c_str());
+        }
         if (cloud && !loading) {
             if (!IsIconic(window) && GetTickCount64() - lastInspect >= 2000) {
                 lastInspect = GetTickCount64();
@@ -1593,8 +1676,10 @@ struct App {
                 jobs.retryImage(item.path);
                 repaint = changed = true;
             }
-            if (changed)
+            if (changed) {
+                planThumbnails();
                 priority(true);
+            }
         }
         for (auto& result : results) {
             auto it = fileIndex.find(result.path);
@@ -1627,6 +1712,10 @@ struct App {
             repaint = true;
             if (!awaiting.empty() && jobs.downloading(awaiting))
                 invalidateTransport();
+        }
+        if (!enlargedImage.empty()) {
+            positionImage(repaint);
+            if (repaint) priority(true);
         }
         if (repaint) {
             InvalidateRect(browser(), nullptr, FALSE);
@@ -1817,7 +1906,7 @@ void paintHeader(HWND hwnd, HDC dc) {
         text.left += app->scale(6);
         text.right -= app->scale(4);
         std::wstring value = names[static_cast<int>(col)];
-        if (col == app->store.settings.sortColumn)
+        if (!app->sizeOrder && col == app->store.settings.sortColumn)
             value += app->store.settings.ascending ? L" ↑" : L" ↓";
         textDraw(dc, value, text, MUTED);
         line(dc, cell.right - 1, cell.top + app->scale(5), cell.right - 1, cell.bottom - app->scale(5), LINE);
@@ -1976,6 +2065,25 @@ void drawFolder(App& a, HDC dc, RECT r, int row) {
         line(dc, x + d / 2, y, x - d / 2, y + d, MUTED, w);
     }
 }
+LRESULT CALLBACK imagePreviewProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
+    auto& a = *reinterpret_cast<App*>(data);
+    if (msg == WM_MOUSEACTIVATE) return MA_NOACTIVATE;
+    if (msg == WM_ERASEBKGND) return 1;
+    if (msg == WM_LBUTTONDOWN) { a.closeImage(); return 0; }
+    if (msg == WM_MOUSEWHEEL) return SendMessageW(a.browser(), msg, w, l);
+    if (msg == WM_SETCURSOR) { SetCursor(LoadCursorW(nullptr, IDC_HAND)); return TRUE; }
+    if (msg == WM_PAINT || msg == WM_PRINTCLIENT) {
+        PAINTSTRUCT ps{};
+        HDC dc = msg == WM_PAINT ? BeginPaint(hwnd, &ps) : reinterpret_cast<HDC>(w);
+        RECT box{};
+        GetClientRect(hwnd, &box);
+        fill(dc, box, BG);
+        bitmapFit(dc, box, a.jobs.image(a.enlargedImage));
+        if (msg == WM_PAINT) EndPaint(hwnd, &ps);
+        return 0;
+    }
+    return DefSubclassProc(hwnd, msg, w, l);
+}
 LRESULT CALLBACK PinnedProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
     App& a = *app;
     switch (msg) {
@@ -2053,6 +2161,22 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
         swatch(dc, rect, e->category);
     }
     if (a.cloud && e->availability != Availability::Local) {
+        const wchar_t* action = a.jobs.downloading(e->path) ? L"Downloading"
+                              : a.jobs.retrieving(e->path) ? L"Retrieving thumbnail" : nullptr;
+        if (action) {
+            SelectObject(dc, a.smallFont);
+            RECT label = t.status;
+            label.left = std::max<LONG>(t.image.left, label.left - measure(dc, action) - a.scale(10));
+            fill(dc, label, BG);
+            label.left += a.scale(4);
+            label.right = t.status.left;
+            textDraw(dc, action, label, TEXT, DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+        } else if (!a.jobs.image(e->path)) {
+            if (auto reason = a.jobs.skippedReason(e->path)) {
+                SelectObject(dc, a.smallFont);
+                textDraw(dc, reason, t.image, MUTED, DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+            }
+        }
         badge(dc, t.status);
         drawStatus(a, dc, t.status, *e);
     }
@@ -2226,7 +2350,7 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
     } else if (d.CtlID == ID_NAME_SORT || d.CtlID == ID_DATE_SORT) {
         auto col = d.CtlID == ID_NAME_SORT ? SortColumn::Name : SortColumn::Modified;
         std::wstring value = names[int(col)];
-        bool active = a.store.settings.sortColumn == col;
+        bool active = !a.sizeOrder && a.store.settings.sortColumn == col;
         if (active)
             value += a.store.settings.ascending ? L" ↑" : L" ↓";
         SelectObject(dc, a.smallFont);
@@ -2509,6 +2633,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->movies = button(ID_VIDEO, L"Video");
         a->photos = button(ID_IMAGE, L"Image");
         a->gear = button(ID_SETTINGS, L"Settings");
+        a->imagePopup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", L"Abser image preview",
+                                         WS_POPUP | SS_NOTIFY, 0, 0, 0, 0, hwnd, nullptr, nullptr, nullptr);
+        SetWindowSubclass(a->imagePopup, imagePreviewProc, 1, reinterpret_cast<DWORD_PTR>(a));
         a->videoView.create(hwnd, a->player);
         a->videoView.sizeChanged = [a] {
             a->positionVideo();
@@ -2670,6 +2797,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         return 0;
     }
     case WM_ACTIVATEAPP:
+        if (!wParam) a->closeImage();
         if (!wParam && a->ready && !a->closing && a->store.settings.pauseOnBlur)
             a->pause();
         break;
@@ -2938,6 +3066,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                 }
                 if (!a->cloud && result->result.cloud) {
                     a->cloud = true;
+                    a->startThumbnailOrder();
                     a->setColumns();
                 }
             }
@@ -2979,6 +3108,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                 file.category = a->store.category(file.path);
         }
         a->jobs.clearImages();
+        a->startThumbnailOrder();
         a->setColumns();
         a->rebuild(true, true, a->refreshAnchor.index >= 0);
         a->restoreAnchor(a->refreshAnchor);
@@ -3033,6 +3163,15 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return static_cast<LRESULT>(std::lround(a->audio.snapshot().positionSeconds * 1000));
         if (wParam == 19)
             return lParam >= 0 && lParam < int(a->columns.size()) ? int(a->columns[lParam]) : -1;
+        if (wParam == 23) return IsWindowVisible(a->imagePopup);
+        if (wParam == 24) {
+            const auto* file = a->entry(int(lParam));
+            return file && a->jobs.skippedReason(file->path);
+        }
+        if (wParam == 25) {
+            const auto* file = a->entry(int(lParam));
+            return file ? static_cast<LRESULT>(file->sizeBytes) : -1;
+        }
         if (wParam == 22)
             return a->store.settings.retrieveThumbnails;
         if (wParam == 20)
@@ -3299,6 +3438,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             } else {
                 if (msg.wParam == VK_F5) {
                     a.refreshFolder();
+                    continue;
+                }
+                if (msg.wParam == VK_ESCAPE && !a.enlargedImage.empty()) {
+                    a.closeImage();
                     continue;
                 }
                 const bool firstPress = !(msg.lParam & (1L << 30));
