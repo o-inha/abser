@@ -282,7 +282,10 @@ void Popup::paint(HDC dc) {
             SelectObject(dc, captionFont);
             if (i && item.kind == Option::Title)
                 line(dc, p, top, width - p, top, RGB(57, 63, 68));
-            textDraw(dc, item.label, label, MUTED);
+            if (item.kind == Option::Hint && measure(dc, item.label) > label.right - label.left)
+                textDraw(dc, item.label, label, MUTED, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+            else
+                textDraw(dc, item.label, label, MUTED);
             break;
         case Option::Choice: {
             const int count = static_cast<int>(item.choices.size());
