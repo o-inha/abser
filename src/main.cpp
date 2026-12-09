@@ -1166,8 +1166,11 @@ struct App {
                 }
                 setColumns();
                 layout(*this);
-                if (item.id == 4)
+                if (item.id == 4) {
+                    startThumbnailOrder();
+                    rebuild(true, false, true);
                     popup.restoreTo(browser());
+                }
                 if (item.id == 4 && selected() >= 0) {
                     if (thumbnails())
                         grid.ensure(selected());
@@ -1210,6 +1213,10 @@ struct App {
                 store.settings.columns ^= 1u << item.id;
                 setColumns();
                 layout(*this);
+                if (item.id == int(SortColumn::Preview)) {
+                    startThumbnailOrder();
+                    rebuild(true, false, true);
+                }
                 dirty();
                 return true;
             });
@@ -2132,7 +2139,7 @@ void drawStatus(App& a, HDC dc, RECT box, const FileEntry& f) {
     bool online = f.availability == Availability::OnlineOnly;
     icon(dc,
          box,
-         (a.jobs.downloading(f.path) || a.jobs.retrieving(f.path)) ? Icon::Spinner
+         a.jobs.activityLabel(f.path) ? Icon::Spinner
          : online                   ? Icon::Cloud
                                     : Icon::Synced,
          online ? RGB(130, 181, 229) : GREEN,
@@ -2161,8 +2168,7 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
         swatch(dc, rect, e->category);
     }
     if (a.cloud && e->availability != Availability::Local) {
-        const wchar_t* action = a.jobs.downloading(e->path) ? L"Downloading"
-                              : a.jobs.retrieving(e->path) ? L"Retrieving thumbnail" : nullptr;
+        const wchar_t* action = a.jobs.activityLabel(e->path);
         if (action) {
             SelectObject(dc, a.smallFont);
             RECT label = t.status;

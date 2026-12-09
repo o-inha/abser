@@ -156,6 +156,8 @@ struct MediaJobs::Impl {
     std::array<std::thread, 2> sync;
     std::array<std::deque<MediaRequest>, 2> queue;
     std::array<std::wstring, 2> active;
+    std::array<std::wstring, 2> activeTransfers, shownTransfers;
+    std::atomic<bool> fetching{false};
     std::array<std::deque<Transfer>, 2> transfers;
     std::vector<MediaRequest> inspect, changed;
     std::vector<Done> ready;
@@ -244,7 +246,7 @@ struct MediaJobs::Impl {
                     return fetchImage(provider.Get(), {path, false});
                 }, [&] {
                     return fetchImage(provider.Get(), {path, true});
-                });
+                }, [&] { fetching = true; });
             }
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -270,6 +272,8 @@ struct MediaJobs::Impl {
                 if (!queue.empty()) {
                     job = std::move(queue.front());
                     queue.pop_front();
+                    if (*job.cancelled) continue;
+                    activeTransfers[lane] = job.path;
                 } else
                     check.swap(inspect);
             }
@@ -288,10 +292,9 @@ struct MediaJobs::Impl {
                 }
                 continue;
             }
-            if (*job.cancelled)
-                continue;
             bool ok = hydrate(job.path, *job.cancelled);
             std::lock_guard<std::mutex> lock(mutex);
+            activeTransfers[lane].clear();
             downloads.push_back({std::move(job), ok});
         }
     }
@@ -313,12 +316,20 @@ std::wstring MediaJobs::retrievalWarning() {
     warning.swap(impl_->warning);
     return warning;
 }
+const wchar_t* MediaJobs::activityLabel(const std::wstring& path) const {
+    const auto& p = *impl_;
+    for (const auto& transfer : p.shownTransfers)
+        if (!transfer.empty() && transfer == path) return L"Downloading";
+    if (retrieving(path) && p.fetching)
+        return downloading(path) ? L"Downloading" : L"Retrieving thumbnail";
+    return nullptr;
+}
 std::wstring MediaJobs::activity() const {
     auto& p = *impl_;
-    if (!p.downloading.empty())
-        return L"Downloading · " + std::filesystem::path(p.downloading.begin()->first).filename().wstring();
-    if (!p.temporary.empty())
-        return L"Retrieving thumbnail · " + std::filesystem::path(p.temporary).filename().wstring();
+    for (const auto& path : p.shownTransfers)
+        if (!path.empty()) return L"Downloading · " + std::filesystem::path(path).filename().wstring();
+    if (p.fetching && !p.temporary.empty())
+        return std::wstring(activityLabel(p.temporary)) + L" · " + std::filesystem::path(p.temporary).filename().wstring();
     return {};
 }
 const wchar_t* MediaJobs::skippedReason(const std::wstring& path) const {
@@ -363,6 +374,7 @@ void MediaJobs::retrieveNext(bool enabled) {
             p.retrievalVersion = p.version;
             p.cancel = false;
             p.keep = false;
+            p.fetching = false;
         }
         if (!p.retrieval.joinable())
             p.retrieval = std::thread([&p] { p.retrieve(); });
@@ -436,6 +448,7 @@ bool MediaJobs::collect(std::vector<DownloadResult>& results) {
     bool retrieved = false;
     {
         std::lock_guard<std::mutex> lock(p.mutex);
+        p.shownTransfers = p.activeTransfers;
         p.downloads.swap(completed);
         ready.swap(p.ready);
         if (p.complete) {

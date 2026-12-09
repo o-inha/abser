@@ -184,7 +184,7 @@ void trim(const Path& folder, uintmax_t limit) {
 }
 Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
                 const std::atomic<bool>& keep, const std::function<Bitmap()>& extract,
-                const std::function<Bitmap()>& cached) {
+                const std::function<Bitmap()>& cached, const std::function<void()>& onFetch) {
     Result result;
     if (cancel || keep || folder.empty()) return result;
     // Serialize across Abser windows too. Never queue a backlog behind a busy instance.
@@ -221,6 +221,8 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
         result.skipped = L"Insufficient free space";
         return result;
     }
+    if (cancel || keep) return result;
+    if (onFetch) onFetch();
     bool started = false;
     const bool success = fetch(path, initial, cancel, started);
     if (!started) {

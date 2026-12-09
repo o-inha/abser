@@ -27,6 +27,7 @@ class MediaJobs {
     void clearImages();
     void planRetrieval(const std::vector<FileEntry>& files, const std::vector<size_t>& filtered);
     void retrieveNext(bool enabled);
+    const wchar_t* activityLabel(const std::wstring& path) const;
     std::wstring activity() const;
     const wchar_t* skippedReason(const std::wstring& path) const;
     bool retrieving(const std::wstring& path) const;

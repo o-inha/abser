@@ -42,5 +42,5 @@ struct Result {
 };
 Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
                 const std::atomic<bool>& keep, const std::function<Bitmap()>& extract,
-                const std::function<Bitmap()>& cached = {});
+                const std::function<Bitmap()>& cached = {}, const std::function<void()>& onFetch = {});
 } // namespace abser::thumb
