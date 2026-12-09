@@ -1,3 +1,6 @@
+> [!NOTE]  
+> This is a 100% vibe-coded adhoc app. No human has written or reviewed the code.
+
 # Abser
 
 Small, portable media browser app for Windows, designed as a narrow and compact "bar" beside your video editor or DAW, for two main purposes:
