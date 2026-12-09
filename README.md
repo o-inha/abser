@@ -3,7 +3,8 @@
 
 # Abser
 
-Small, portable media browser app for Windows, designed as a narrow and compact "bar" beside your video editor or DAW, for two main purposes:
+Small, portable media browser app for Windows. Designed as a narrow and compact sidebar beside your video editor or DAW. 
+For two main purposes:
 1) Convenient browsing, previewing and dragging of media.
 2) Smart use of sync folders (Dropbox, Google Drive, OneDrive, etc.), to preview and sync files comfortably with limited storage space on the computer.
 
@@ -19,7 +20,7 @@ Small, portable media browser app for Windows, designed as a narrow and compact 
 - Save favourite folders.
   - 10 most recent folders are also auto-saved. 
 - Auto-play media on select (click or browse up/down by arrow keys)
-  - Optimized so start playback as soon as possible, do everything else later. 
+  - Optimized to start playback as soon as possible, do everything else later. 
 - Drag any media from Abser to any other app.
 - Play video in the thumbnail or make it bigger.
   - Bigger player "overflows" outside the app.
