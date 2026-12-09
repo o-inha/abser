@@ -26,6 +26,7 @@ Small, portable media browser app for Windows, designed as a narrow and compact 
 - Filter files by category, text in filename, date and/or time.
   - Date and time search can also be applied to filenames (since cloud drives can sometimes mess up files' actual ceated/modified dates).
   - Find e.g. all footage shot in the evening, after 20:00 on any day.
+- Keyboard shortcuts to toggle and do things quickly.
 
 ### When your folder is in Dropbox/Google Drive/OneDrive/etc:
 - Option to download entire folder to computer upon opening it.
