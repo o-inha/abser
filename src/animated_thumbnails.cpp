@@ -68,7 +68,28 @@ thumb::Bitmap scaleFrame(const BYTE* top, LONG stride, UINT width, UINT height) 
     }
     return bitmap;
 }
-thumb::Bitmap sampleImage(IMFSourceReader* reader, IMFSample* sample) {
+// H.264 frames can include padding (for example 160x96 for a 160x90
+// picture). Crop to the visible aperture before sampling. The RGB output
+// can lose the aperture during conversion, so keep the source geometry.
+RECT pictureArea(IMFMediaType* type, UINT width, UINT height, RECT fallback = {}) {
+    const auto valid = [width, height](RECT r) {
+        return r.left >= 0 && r.top >= 0 && r.right > r.left && r.bottom > r.top &&
+               UINT(r.right) <= width && UINT(r.bottom) <= height;
+    };
+    for (const GUID* key : {&MF_MT_MINIMUM_DISPLAY_APERTURE, &MF_MT_GEOMETRIC_APERTURE}) {
+        MFVideoArea area{};
+        UINT32 size = 0;
+        if (SUCCEEDED(type->GetBlob(*key, reinterpret_cast<UINT8*>(&area), sizeof(area), &size)) &&
+            size == sizeof(area) && area.Area.cx > 0 && area.Area.cy > 0 &&
+            UINT(area.Area.cx) <= width && UINT(area.Area.cy) <= height) {
+            const LONG x = area.OffsetX.value, y = area.OffsetY.value;
+            RECT r{x, y, x + area.Area.cx, y + area.Area.cy};
+            if (valid(r) && (UINT(area.Area.cx) != width || UINT(area.Area.cy) != height)) return r;
+        }
+    }
+    return valid(fallback) ? fallback : RECT{0, 0, LONG(width), LONG(height)};
+}
+thumb::Bitmap sampleImage(IMFSourceReader* reader, IMFSample* sample, RECT sourceArea) {
     ComPtr<IMFMediaType> type;
     if (FAILED(reader->GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, &type))) return {};
     GUID subtype{};
@@ -78,6 +99,12 @@ thumb::Bitmap sampleImage(IMFSourceReader* reader, IMFSample* sample) {
     const UINT width = UINT(size >> 32), height = UINT(size);
     if (!width || !height || width > 8192 || height > 8192 || uint64_t(width) * height > 16ull * 1024 * 1024)
         return {};
+    const RECT area = pictureArea(type.Get(), width, height, sourceArea);
+    auto crop = [&](const BYTE* top, LONG stride) -> thumb::Bitmap {
+        if (!top || std::abs(int64_t(stride)) < int64_t(width) * 4) return {};
+        return scaleFrame(top + ptrdiff_t(area.top) * stride + area.left * 4, stride,
+                          UINT(area.right - area.left), UINT(area.bottom - area.top));
+    };
     ComPtr<IMFMediaBuffer> buffer;
     if (FAILED(sample->ConvertToContiguousBuffer(&buffer))) return {};
     ComPtr<IMF2DBuffer> twoD;
@@ -85,7 +112,7 @@ thumb::Bitmap sampleImage(IMFSourceReader* reader, IMFSample* sample) {
         BYTE* top = nullptr;
         LONG stride = 0;
         if (SUCCEEDED(twoD->Lock2D(&top, &stride))) {
-            auto result = scaleFrame(top, stride, width, height);
+            auto result = crop(top, stride);
             twoD->Unlock2D();
             return result;
         }
@@ -100,7 +127,7 @@ thumb::Bitmap sampleImage(IMFSourceReader* reader, IMFSample* sample) {
     thumb::Bitmap result;
     if (pitch >= int64_t(width) * 4 && uint64_t(pitch) * height <= length) {
         const BYTE* top = stride < 0 ? bytes + ptrdiff_t(pitch) * (height - 1) : bytes;
-        result = scaleFrame(top, stride, width, height);
+        result = crop(top, stride);
     }
     buffer->Unlock();
     return result;
@@ -119,9 +146,13 @@ Frames extract(Decoder& api, const AnimationRequest& job, const std::atomic<bool
         FAILED(reader->SetStreamSelection(MF_SOURCE_READER_FIRST_VIDEO_STREAM, TRUE))) return frames;
     ComPtr<IMFMediaType> native;
     UINT64 nativeSize = 0;
+    RECT sourceArea{};
     if (SUCCEEDED(reader->GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM, 0, &native)) &&
-        SUCCEEDED(native->GetUINT64(MF_MT_FRAME_SIZE, &nativeSize)) &&
-        uint64_t(UINT(nativeSize >> 32)) * UINT(nativeSize) > 16ull * 1024 * 1024) return frames;
+        SUCCEEDED(native->GetUINT64(MF_MT_FRAME_SIZE, &nativeSize))) {
+        const UINT w = UINT(nativeSize >> 32), h = UINT(nativeSize);
+        if (w > 8192 || h > 8192 || uint64_t(w) * h > 16ull * 1024 * 1024) return frames;
+        sourceArea = pictureArea(native.Get(), w, h);
+    }
     ComPtr<IMFMediaType> format;
     if (FAILED(api.mediaType(&format)) || FAILED(format->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
         FAILED(format->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_RGB32)) ||
@@ -153,7 +184,7 @@ Frames extract(Decoder& api, const AnimationRequest& job, const std::atomic<bool
             }
             if (flags & (MF_SOURCE_READERF_ENDOFSTREAM | MF_SOURCE_READERF_ERROR)) break;
         }
-        if (!cancel && candidate) frames[i] = sampleImage(reader.Get(), candidate.Get());
+        if (!cancel && candidate) frames[i] = sampleImage(reader.Get(), candidate.Get(), sourceArea);
         // Yield between seeks as well as running below normal CPU/I/O
         // priority. Control immediately returns to the scheduler on cancel.
         if (!cancel) Sleep(20);

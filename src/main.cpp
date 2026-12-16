@@ -1623,9 +1623,10 @@ struct App {
         suppressSelection = true;
         ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
         suppressSelection = false;
-        // A paused decoder may still hold the previous media open after a
-        // successful Shell move. Keep its dock/frame until the next preview
-        // or explicit stop, so the file area does not resize after the drop.
+        // A successful MOVE can remain delete-pending on Windows while
+        // the paused decoder has a handle open. The old path is no longer
+        // playable. Release it and restore the saved viewport after layout.
+        if (playback.path == value || enlargedImage == value) stop();
         if (current == value) current.clear();
         if (previous == value) previous.clear();
         jobs.retryImage(value);

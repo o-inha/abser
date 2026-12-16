@@ -33,7 +33,8 @@ int main() {
             if (auto frame = tested.image(request)) {
                 BITMAP bitmap{};
                 if (!GetObjectW(frame, sizeof(bitmap), &bitmap) || bitmap.bmWidth != 160 || bitmap.bmHeight != 90)
-                    throw std::runtime_error("Unexpected frame dimensions");
+                    throw std::runtime_error("Expected 160x90, got " + std::to_string(bitmap.bmWidth) +
+                                             "x" + std::to_string(bitmap.bmHeight));
                 frames.insert(frame);
             }
             Sleep(25);
