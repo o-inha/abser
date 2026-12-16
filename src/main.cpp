@@ -1656,9 +1656,21 @@ struct App {
     void beginDrag(const std::wstring& value) {
         DragAcceptFiles(window, FALSE);
         auto result = dragFile(window, value);
+        // The Shell ran a nested message loop. It can dispatch WM_CLOSE and
+        // consume WM_QUIT before returning to the main loop.
+        if (closing) {
+            PostQuitMessage(0);
+            return;
+        }
         MSG drop{};
-        while (PeekMessageW(&drop, window, WM_DROPFILES, WM_DROPFILES, PM_REMOVE))
+        while (PeekMessageW(&drop, window, WM_DROPFILES, WM_DROPFILES, PM_REMOVE)) {
+            // A filtered PeekMessage can still remove WM_QUIT.
+            if (drop.message == WM_QUIT) {
+                PostQuitMessage(static_cast<int>(drop.wParam));
+                return;
+            }
             DragFinish(reinterpret_cast<HDROP>(drop.wParam));
+        }
         DragAcceptFiles(window, TRUE);
         externalDrag = false;
         if (smokeTest) {
@@ -3428,6 +3440,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return file ? static_cast<LRESULT>(file->sizeBytes) : -1;
         }
         if (wParam == 31) return a->store.settings.animatedThumbnails;
+        if (wParam == 34) return a->animations.extracting();
         if (wParam == 33) {
             const auto* file = a->entry(int(lParam));
             return file && a->store.settings.animatedThumbnails &&
@@ -3497,6 +3510,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->updateAudio();
         return 0;
     case WM_TIMER:
+        if (a->closing) return 0;
         if (wParam == TIMER_SAVE) {
             KillTimer(hwnd, TIMER_SAVE);
             a->save();
@@ -3534,7 +3548,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         return 0;
     }
     case WM_CLOSE:
+        if (a->closing) return 0;
         a->closing = true;
+        a->animations.cancel();
+        a->jobs.requestStop();
         a->popup.close(false);
         a->calendar.close(false);
         a->save();
@@ -3542,6 +3559,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         DestroyWindow(hwnd);
         return 0;
     case WM_DESTROY: {
+        a->closing = true;
         KillTimer(hwnd, TIMER_CHECK);
         KillTimer(hwnd, TIMER_UI);
         KillTimer(hwnd, TIMER_SAVE);
@@ -3577,6 +3595,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         OleUninitialize();
         return 1;
     }
+    // App owns the thumbnail threads and Media Foundation state. Destroy
+    // them before shutting down GDI+ and the UI thread's COM apartment.
+    struct PlatformCleanup {
+        ULONG_PTR graphics;
+        ~PlatformCleanup() {
+            Gdiplus::GdiplusShutdown(graphics);
+            OleUninitialize();
+        }
+    } cleanup{graphics};
     App application;
     app = &application;
     int argc = 0;
@@ -3643,10 +3670,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                                   nullptr,
                                   instance,
                                   nullptr);
-    if (!window) {
-        OleUninitialize();
-        return 1;
-    }
+    if (!window) return 1;
     // An optional command-line folder opens directly without changing audio files.
     if (!startupFolder.empty())
         application.load(startupFolder);
@@ -3840,8 +3864,5 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         DeleteObject(application.bgBrush);
     if (application.panelBrush)
         DeleteObject(application.panelBrush);
-    application.jobs.shutdown();
-    Gdiplus::GdiplusShutdown(graphics);
-    OleUninitialize();
     return static_cast<int>(msg.wParam);
 }

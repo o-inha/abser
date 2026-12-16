@@ -508,6 +508,79 @@ std::string readText(const std::filesystem::path& path) {
     return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
 }
 
+int testShutdown(const std::filesystem::path& executable) {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / (L"Abser exit " + std::to_wstring(GetCurrentProcessId()) +
+                                                   L"-" + std::to_wstring(GetTickCount64()));
+    require(fs::create_directory(root), "Cannot create shutdown test folder");
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() { std::error_code ec; fs::remove_all(dir, ec); }
+    } cleanup{root};
+    for (int i = 0; i < 32; ++i) makeWave(root / (std::to_wstring(i) + L".wav"));
+    for (int i = 0; i < 4; ++i) makeVideo(root / (std::to_wstring(i) + L".mp4"));
+    const auto metadata = root / L"settings.txt";
+    enum Scenario { startup, audio, animation, drag };
+    for (auto scenario : {startup, audio, animation, drag}) {
+        std::ofstream(metadata) << "ABSER 1\nS mode " << (scenario == animation ? 1 : 0) << '\n';
+        Process child;
+        STARTUPINFOW startupInfo{sizeof(startupInfo)};
+        auto command = L"\"" + executable.wstring() + L"\" --smoke-test-data \"" +
+                       metadata.wstring() + L"\" \"" + root.wstring() + L"\"";
+        require(CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0,
+                               nullptr, nullptr, &startupInfo, &child.info), "Shutdown launch failed");
+        waitFor([&] {
+            require(child.alive(), "Abser exited during shutdown setup");
+            EnumWindows(findWindow, reinterpret_cast<LPARAM>(&child));
+            return child.window != nullptr;
+        }, "Missing shutdown test window");
+        auto list = childControl(child.window, kList);
+        if (scenario == animation) {
+            waitFor([&] { return SendMessageW(child.window, WM_APP + 5, 34, 0); },
+                    "No animated frame extraction started", 10000);
+        } else if (scenario != startup) {
+            waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 32; }, "Missing audio fixtures");
+            focusControl(child.window, list);
+            key(list, VK_DOWN);
+            waitAudioState(child, 3, "Playback never started before close");
+        }
+        auto close = [&] {
+            require(PostMessageW(child.window, WM_CLOSE, 0, 0), "Could not request exit");
+            if (scenario == drag) {
+                pumpFor(100);
+                inputKey(VK_ESCAPE);
+                mouseButton(MOUSEEVENTF_LEFTUP);
+            }
+            // Wait on the process handle, not the HWND. The destructor's
+            // fallback termination on failure must never count as a pass.
+            waitFor([&] { return WaitForSingleObject(child.info.hProcess, 0) == WAIT_OBJECT_0; },
+                    "Abser process remained alive after close", 5000);
+            DWORD status = STILL_ACTIVE;
+            require(GetExitCodeProcess(child.info.hProcess, &status) && !status, "Abser crashed during shutdown");
+        };
+        if (scenario == drag) {
+            RECT window{}, target{};
+            GetWindowRect(child.window, &window);
+            DropWindow sink(window, DROPEFFECT_COPY, {}, root / L"0.wav");
+            GetWindowRect(sink.window, &target);
+            focusControl(child.window, list);
+            const auto row = remoteRect(child, list, LVM_GETITEMRECT, 0);
+            POINT point{int(SendMessageW(list, LVM_GETCOLUMNWIDTH, 0, 0)) + 35, (row.top + row.bottom) / 2};
+            ClientToScreen(list, &point);
+            moveScreen(point);
+            mouseButton(MOUSEEVENTF_LEFTDOWN);
+            try {
+                pumpFor(70);
+                moveScreen({(target.left + target.right) / 2, (target.top + target.bottom) / 2});
+                waitFor([&] { return sink.target->entered; }, "Drag did not reach test target");
+                close();
+            } catch (...) { mouseButton(MOUSEEVENTF_LEFTUP); throw; }
+        } else close();
+    }
+    std::cout << "Clean process exit at startup, during audio, animated frame extraction and a native drag.\n";
+    return 0;
+}
+
 int run(const std::filesystem::path& executable) {
     wchar_t tempPath[32768]{};
     require(GetTempPathW(32768, tempPath) > 0, "Could not locate temporary directory");
@@ -1073,11 +1146,18 @@ int run(const std::filesystem::path& executable) {
         moveScreen(edge);
         pumpFor(25);
         mouseButton(MOUSEEVENTF_LEFTDOWN);
-        pumpFor(25);
+        waitFor([&] {
+            GUITHREADINFO state{sizeof(state)};
+            return GetGUIThreadInfo(GetWindowThreadProcessId(surface, nullptr), &state) &&
+                   (state.hwndCapture == surface || state.hwndCapture == GetParent(surface));
+        }, "Video did not capture the resize press", 1500);
         moveScreen({edge.x + (onLeft ? -delta : delta), edge.y});
         pumpFor(55);
         mouseButton(MOUSEEVENTF_LEFTUP);
-        pumpFor(45);
+        waitFor([&] {
+            GUITHREADINFO state{sizeof(state)};
+            return GetGUIThreadInfo(GetWindowThreadProcessId(surface, nullptr), &state) && !state.hwndCapture;
+        }, "Video did not finish resizing", 1500);
         GetWindowRect(surface, &resized);
         require(query(13) && (onLeft ? resized.right == before.right : resized.left == before.left),
                 "Resizing moved the anchored edge or toggled the preview");
@@ -1756,8 +1836,10 @@ int wmain(int argc, wchar_t** argv) {
     if (FAILED(initialized)) { std::cerr << "Could not initialize native drop test.\n"; return 1; }
     int result = 1;
     try {
-        require(argc == 2, "Usage: abser_ui_smoke.exe <Abser.exe>");
-        result = run(std::filesystem::absolute(argv[1]));
+        const bool shutdown = argc == 3 && std::wstring(argv[2]) == L"--shutdown";
+        require(argc == 2 || shutdown, "Usage: abser_ui_smoke.exe <Abser.exe> [--shutdown]");
+        const auto executable = std::filesystem::absolute(argv[1]);
+        result = shutdown ? testShutdown(executable) : run(executable);
     } catch (const std::exception& error) {
         std::cerr << "UI smoke failed: " << error.what() << '\n';
     }

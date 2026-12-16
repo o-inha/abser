@@ -212,7 +212,12 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
         return a.seekHit({GET_X_LPARAM(l), GET_Y_LPARAM(l)}) ? HTCLIENT : HTTRANSPARENT;
     if (body && a.expanded) {
         POINT pt{};
-        GetCursorPos(&pt);
+        // A queued press can be delivered after the cursor has already
+        // moved. Size from the actual input coordinates, just like seeking.
+        if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_MOUSEMOVE) {
+            pt = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            ClientToScreen(window, &pt);
+        } else if (msg == WM_SETCURSOR) GetCursorPos(&pt);
         if (msg == WM_SETCURSOR && (a.sizing || a.onOuterEdge(pt))) {
             SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
             return TRUE;

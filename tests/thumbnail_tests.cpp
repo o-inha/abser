@@ -76,9 +76,11 @@ static void basics(const Path& root) {
 #ifdef _MSC_VER
 // Tiny isolated sync provider. No accounts, network traffic or user files.
 static std::atomic<int> requests{0};
+static std::atomic<bool> withholdData{false};
 static void CALLBACK supply(const CF_CALLBACK_INFO* info, const CF_CALLBACK_PARAMETERS* parameters) {
     static BYTE bytes[4096]{};
     ++requests;
+    if (withholdData) return; // Leave the request pending for the cancellation test.
     CF_OPERATION_INFO op{};
     op.StructSize = sizeof(op);
     op.Type = CF_OPERATION_TYPE_TRANSFER_DATA;
@@ -92,7 +94,44 @@ static void CALLBACK supply(const CF_CALLBACK_INFO* info, const CF_CALLBACK_PARA
     params.TransferData.Length = parameters->FetchData.RequiredLength;
     CfExecute(&op, &params);
 }
-static int provider(const Path& root) {
+static void closeDuringSync(const Path& executable, const Path& dir) {
+    const auto metadata = dir.parent_path() / L"settings.txt";
+    std::ofstream(metadata) << "ABSER 1\nS autoSyncFolder 1\n";
+    auto command = L"\"" + executable.wstring() + L"\" --smoke-test-data \"" +
+                   metadata.wstring() + L"\" \"" + dir.wstring() + L"\"";
+    STARTUPINFOW startup{sizeof(startup)};
+    PROCESS_INFORMATION process{};
+    const int before = requests;
+    withholdData = true;
+    check(CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0,
+                         nullptr, nullptr, &startup, &process), "launch sync cancellation test");
+    struct Cleanup {
+        HANDLE child;
+        ~Cleanup() {
+            if (WaitForSingleObject(child, 0) == WAIT_TIMEOUT) {
+                TerminateProcess(child, 91);
+                WaitForSingleObject(child, 1000);
+            }
+            CloseHandle(child);
+            withholdData = false;
+        }
+    } cleanup{process.hProcess};
+    CloseHandle(process.hThread);
+    const auto deadline = GetTickCount64() + 7000;
+    while (requests == before && GetTickCount64() < deadline) Sleep(10);
+    check(requests > before, "no pending sync request before close");
+    HWND window = nullptr;
+    while ((window = FindWindowExW(nullptr, window, L"AbserWindow", nullptr)) != nullptr) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(window, &pid);
+        if (pid == process.dwProcessId) break;
+    }
+    check(window && PostMessageW(window, WM_CLOSE, 0, 0), "close syncing instance");
+    DWORD status = STILL_ACTIVE;
+    check(WaitForSingleObject(process.hProcess, 5000) == WAIT_OBJECT_0 &&
+          GetExitCodeProcess(process.hProcess, &status) && !status, "process failed to exit during cloud sync");
+}
+static int provider(const Path& root, const Path& executable) {
     if (!abser::cloudApi()) return 77;
     const auto dir = root / L"provider", cache = root / L"cache", path = dir / L"sample.mp4";
     fs::create_directory(dir);
@@ -183,10 +222,22 @@ static int provider(const Path& root) {
     });
     check(result.image && requests > first && !abser::recallRequired(GetFileAttributesW(path.c_str())),
           "manual download must stay local");
+    if (!executable.empty()) {
+        file.RelativeFileName = L"pending.bin";
+        file.FileIdentity = "pending";
+        file.FileIdentityLength = 7;
+        check(SUCCEEDED(CfCreatePlaceholders(dir.c_str(), &file, 1, CF_CREATE_FLAG_NONE, nullptr)) &&
+              SUCCEEDED(file.Result), "create pending placeholder");
+        closeDuringSync(executable, dir);
+    }
     return 0;
 }
 #endif
-int main(int argc, char**) {
+#ifdef _MSC_VER
+int wmain(int argc, wchar_t** argv) {
+#else
+int main() {
+#endif
     auto root = fs::temp_directory_path() / (L"Abser-thumbnails-" + std::to_wstring(GetCurrentProcessId()) + L"-" +
                                              std::to_wstring(GetTickCount64()));
     if (!fs::create_directory(root)) return 1;
@@ -197,7 +248,7 @@ int main(int argc, char**) {
     try {
 #ifdef _MSC_VER
         if (argc > 1)
-            code = provider(root);
+            code = provider(root, argc > 2 ? Path(argv[2]) : Path{});
         else
 #endif
             basics(root);

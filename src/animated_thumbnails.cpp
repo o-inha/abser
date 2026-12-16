@@ -258,6 +258,10 @@ struct AnimatedThumbnails::Impl {
 };
 AnimatedThumbnails::AnimatedThumbnails() : impl_(std::make_unique<Impl>()) {}
 AnimatedThumbnails::~AnimatedThumbnails() = default;
+bool AnimatedThumbnails::extracting() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->active.has_value();
+}
 void AnimatedThumbnails::cancel() {
     auto& p = *impl_;
     std::lock_guard<std::mutex> lock(p.mutex);

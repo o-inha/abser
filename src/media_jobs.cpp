@@ -181,7 +181,7 @@ struct MediaJobs::Impl {
     thumb::Result result;
     uint64_t retrievalVersion = 0;
 
-    ~Impl() {
+    void requestStop() {
         cancel = true;
         for (auto& transfer : downloading)
             *transfer.second = true;
@@ -190,6 +190,9 @@ struct MediaJobs::Impl {
             quit = true;
         }
         wake.notify_all();
+    }
+    ~Impl() {
+        requestStop();
         if (retrieval.joinable())
             retrieval.join();
         for (auto& thread : sync)
@@ -313,8 +316,8 @@ MediaJobs::~MediaJobs() = default;
 void MediaJobs::setCacheFolder(std::filesystem::path folder) {
     impl_->folder = std::move(folder);
 }
-void MediaJobs::shutdown() {
-    impl_.reset();
+void MediaJobs::requestStop() {
+    impl_->requestStop();
 }
 bool MediaJobs::retrieving(const std::wstring& path) const {
     return !impl_->temporary.empty() && impl_->temporary == path;

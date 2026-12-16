@@ -25,7 +25,7 @@ class MediaJobs {
     MediaJobs();
     ~MediaJobs();
     void setCacheFolder(std::filesystem::path folder);
-    void shutdown();
+    void requestStop();
     void clearImages();
     void planRetrieval(const std::vector<FileEntry>& files, const std::vector<size_t>& filtered, bool video = false);
     void retrieveNext(bool enabled);
