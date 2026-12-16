@@ -37,7 +37,7 @@ For two main purposes:
 
 ### When your folder is in Dropbox/Google Drive/OneDrive/etc:
 - Option to download entire folder to computer upon opening it.
-- Option to retrieve only thumbnails and metadata of entire folder upon opening it.
+- Option to retrieve only thumbnails and metadata of entire folder upon opening it. App should "unsync" files after retrieving the data, but does not always do that.
 - Auto-download file on play.
 - Download without playing by clicking the status icon (sync).
 
