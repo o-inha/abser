@@ -194,6 +194,8 @@ public:
             DragQueryFileW(files, 0, path.data(), length + 1); path.resize(length);
             std::error_code identityError;
             matchedSource = std::filesystem::equivalent(std::filesystem::path(path), expectedSource, identityError) && !identityError;
+            if (!matchedSource)
+                std::wcerr << L"Native drop expected " << expectedSource << L", got " << path << std::endl;
             bool complete = matchedSource;
             if (complete && requestedEffect == DROPEFFECT_MOVE) {
                 complete = CopyFileW(path.c_str(), destination.c_str(), TRUE) != FALSE;
@@ -1103,7 +1105,9 @@ int run(const std::filesystem::path& executable) {
     key(grid, 'P');
     waitFor([&] { return !query(28); }, "Auto-pause could not be disabled for native video drag");
     {
-        const auto playingFile = videos / L"Example long video filename with a number 1.mp4";
+        require(query(20) == -2 && SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == 0,
+                "Docked drag fixture must be on the first video in descending name order");
+        const auto playingFile = videos / L"Example long video filename with a number 14.mp4";
         RECT appRect{}; GetWindowRect(process.window, &appRect);
         const auto anchorRow = query(2);
         const auto anchorTop = query(32, anchorRow);
@@ -1425,14 +1429,11 @@ int run(const std::filesystem::path& executable) {
     calendarClick(calendar, 60, 360);
     waitFor([&] { return count() == 37; }, "Clear date filter failed");
     {
-        // Name ascending: Another, Child, Grandchild, timestamp, Sound 0..31, root file.
-        if (query(20) != 2) {
-            key(list, 'N');
-            waitFor([&] { return query(20) == 2; }, "Could not sort nested move fixture");
-        }
+        // Keep the existing descending order. Child and Grandchild precede Sound 31..0.
+        require(query(20) == -2, "Nested drag fixture must be in descending name order");
         const int row = 16;
-        const auto sourceFile = nested / L"Child" / L"Grandchild" / L"Sound 12.wav";
-        const auto movedFile = root / L"Moved nested Sound 12.wav";
+        const auto sourceFile = nested / L"Child" / L"Grandchild" / L"Sound 17.wav";
+        const auto movedFile = root / L"Moved nested Sound 17.wav";
         SendMessageW(list, LVM_ENSUREVISIBLE, row, FALSE);
         pumpFor(100);
         RECT rowRect = remoteRect(process, list, LVM_GETITEMRECT, row);
