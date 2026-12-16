@@ -25,17 +25,19 @@ Extract the ZIP and launch **Abser.exe**. No installer or administrator access i
 
 ## Preview
 
+- Press **1**, **2** or **3** to switch to Audio, Video or Image, and **Ctrl+D** to save the current folder (without removing an existing bookmark).
+
 - In Audio or Video, click a file or use **Up/Down** to start playback. In a grid, **Left/Right** step through individual files and **Up/Down** move by row. The previous selection stays faintly highlighted.
 - **Space** pauses, resumes or replays a finished file. **Escape** stops while browsing, or clears the active search field.
-- Press **+** or **−** to switch between normal size and the last enlarged video size. Both keys work the same way, including on the numeric keypad. The first enlargement uses **Video player max height**.
+- Press **+** or **−** to switch between normal size and the last enlarged video size. Both keys work the same way, including on the numeric keypad. The first enlargement uses **Large preview max**.
 - The waveform is generated after audio starts. Click it to seek or drag to scrub. Seeking while paused keeps the audio paused.
-- In **Thumbnails**, video plays in place. Scroll the picture out of view and the same player moves above the controls. Scroll back to return it to the grid. Pausing hides the bottom player and keeps your position. An inline preview keeps its paused frame. Stopping or finishing a video releases the space.
+- In **Thumbnails**, video plays in place. Scroll the picture out of view and the same player moves above the controls. Scroll back to return it to the grid. Pausing hides the bottom player and keeps your position. An inline preview keeps its paused frame. Click the playing or paused thumbnail to toggle playback without restarting. Stopping or finishing a video releases the space.
 - Click the filename above the volume slider to scroll to the current file without restarting it. Abser reopens collapsed parent folders and temporarily shows a filtered-out file until you change the filter.
 - Click or drag the thin bar along the bottom edge of the video to seek. Click the bottom player or use the expand icon on a playing thumbnail to enlarge it. The preview extends toward the side with more room. Drag its outer edge to resize it proportionally. Click the enlarged picture to return to normal size.
-- Abser remembers both your normal or enlarged view and your last enlarged height across replays, video changes and app restarts. The thumbnail and bottom player share the same preference. Each video keeps its aspect ratio. Abser fits the height between the original picture size and **Video player max height**, within the monitor work area, without overwriting your preference.
-- **Details** uses the bottom player while a video is active. The bottom player uses a 16∶9 area by default. Enable **Taller player for portrait videos** to match the video's aspect ratio. In settings, drag **Video player max height** or type a value and press **Enter**. The default is 320 px, adjustable from 96 to 1080 px at 100% display scaling. The picture stays proportional and leaves room for browsing.
+- Abser remembers both your normal or enlarged view and your last enlarged height across replays, video changes and app restarts. The thumbnail and bottom player share the same preference. Each video keeps its aspect ratio. Abser fits the picture within **Large preview max**, the monitor work area and the remembered size without overwriting your preference.
+- **Details** uses the bottom player while a video is active. The bottom player matches the video's aspect ratio. In settings, select **longest side** (default), **height** or **width** under **Large preview max**, then drag the slider or type a value and press **Enter**. The default is 320 px, adjustable from 96 to 1080 px at 100% display scaling. Both video and image previews stay proportional and fit the chosen dimension.
 - Click or drag on the volume bar. Click the speaker to mute or restore the previous level. Audio and video share the volume setting.
-- Drag a file to Explorer or another app. Windows negotiates copy, move or link with the destination. Moving far enough to start a drag pauses the preview, even if the drop is cancelled. Switching apps also pauses playback by default. Turn that off in the gear menu.
+- Drag a file to Explorer or another app. Windows negotiates copy, move or link with the destination. Moving far enough to start a drag pauses the preview, even if the drop is cancelled. Switching apps also pauses playback by default. Toggle it with **P** or in the gear menu.
 
 ## Categories, columns and thumbnails
 
@@ -45,15 +47,15 @@ Extract the ZIP and launch **Abser.exe**. No installer or administrator access i
 - Right-click a filter in the colour bar to name it for the current folder. Press **Enter** or click the tick to save, **Escape** to cancel, or clear the field and save to restore the colour name. Hover over a filter to see its name. All three modes share names within the same folder.
 - Right-click a Details heading to show or hide columns. Filename stays visible. Hiding Cat also hides the filter row and temporarily bypasses category filters. Your tags and previous filters are preserved.
 - Click a heading to sort and click again to reverse. Press **N** for Filename or **D** for Date modified in either view. Press the same key again to reverse the order. Drag a Details heading horizontally to move the column, or drag its edge to resize it. Abser remembers the column order and widths. **Alt**, **Ctrl** or **Shift** plus a click on Filename or Date modified switches which end of the text stays visible.
-- In the gear menu, choose **Details** for compact video or image rows with a small Preview column, or **Thumbnails** for a responsive grid. Toggle filenames, dates and middle truncation independently. Choose **Auto**, **2** or **3** thumbnails per row. Auto starts at one column in a narrow window. Very wide windows add columns to keep thumbnails manageable.
+- In the gear menu, choose **Details** for compact video or image rows with a small Preview column, or **Thumbnails** for a responsive grid. Filenames are always shown. Toggle dates and middle truncation independently. Choose **Auto**, **2** or **3** thumbnails per row. Auto starts at one column in a narrow window. Very wide windows add columns to keep thumbnails manageable.
 
-In Image mode, click a picture to enlarge it beside its row. Click the enlarged picture or press **Escape** to close it. Online-only images can be enlarged from their cached thumbnails.
+In Image mode, click a picture or press **+/-** to enlarge it beside its row. Click the enlarged picture or press **Escape** to close it. Online-only images can be enlarged from their cached thumbnails.
 
 ## Cloud folders
 
 In Windows sync folders, a cloud means online only and a filled green check means locally available. In Thumbnails these badges appear at the upper right of each thumbnail. Click the status icon to download a file without selecting or playing it. This requests a local copy from the sync provider without permanently pinning it.
 
-**Auto-sync on select** is off by default. With it off, click the cloud icon to download a picture. For audio and video, select an online-only item and press **Space** or Play to download and preview it. With it on, selection starts the download and selected audio or video plays when available. Moving to another selection cancels an outstanding preview request. Downloads you started with the cloud icon continue independently. Abser checks visible files for status changes using their Windows attributes.
+**Auto-sync all files when opening a folder** is off by default. When enabled, opening or refreshing a cloud folder queues all online-only files directly in that folder, including those outside the current media view or filters. Expanded subfolders are scanned when opened, not recursively in advance. Downloads are kept locally, not permanently pinned, and continue if you browse to another folder. This can consume significant disk space and bandwidth. Leave it off to browse without downloading. Click a cloud icon to download a single file, or press **Space** to download and play selected audio or video.
 
 ### Auto-retrieve thumbnails
 

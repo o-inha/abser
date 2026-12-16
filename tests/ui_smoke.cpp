@@ -635,6 +635,10 @@ int run(const std::filesystem::path& executable) {
         waitFor([&] { return query(20) == test.second; }, "Sort shortcut did not match heading behaviour");
     }
     focusControl(process.window, list);
+    key(list, 'P');
+    waitFor([&] { return !query(28); }, "P did not disable auto-pause");
+    key(list, 'P');
+    waitFor([&] { return query(28); }, "P did not restore auto-pause");
     key(list, 'C');
     waitFor([&] { return !IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3; },
             "C did not hide both the category row and column");
@@ -685,8 +689,18 @@ int run(const std::filesystem::path& executable) {
     require(query(12), "Mute failed");
     button(106);
     require(!query(12), "Unmute failed");
-    button(107);
-    menuClick(getPopup(), 1);
+    focusControl(process.window, list);
+    INPUT saveKeys[4]{};
+    for (int i = 0; i < 4; ++i) {
+        saveKeys[i].type = INPUT_KEYBOARD;
+        saveKeys[i].ki.wVk = (i == 0 || i == 3) ? VK_CONTROL : 'D';
+        saveKeys[i].ki.dwFlags = i >= 2 ? KEYEVENTF_KEYUP : 0;
+    }
+    require(SendInput(4, saveKeys, sizeof(INPUT)) == 4, "Could not press Ctrl+D");
+    waitFor([&] { return query(29); }, "Ctrl+D did not save current location");
+    require(SendInput(4, saveKeys, sizeof(INPUT)) == 4, "Could not repeat Ctrl+D");
+    pumpFor(100);
+    require(query(29), "Ctrl+D removed a saved location");
     button(107);
     HWND locations = getPopup();
     RECT locationRect{}, client{};
@@ -700,15 +714,19 @@ int run(const std::filesystem::path& executable) {
     button(111);
     HWND settings = getPopup();
     captureWindow(settings, L"ui-smoke-settings.bmp");
-    require(!query(22), "Temporary downloads must be opt-in");
-    menuClick(settings, 17);
+    require(!query(22) && !query(27) && query(26) == 0, "Cloud download or preview defaults changed");
+    menuClick(settings, 15);
+    require(query(27), "Folder auto-sync did not enable");
+    menuClick(settings, 15);
+    require(!query(27), "Folder auto-sync did not disable");
+    menuClick(settings, 16);
     require(query(22), "Temporary thumbnail retrieval did not enable");
-    menuClick(settings, 17);
+    menuClick(settings, 16);
     require(!query(22), "Temporary thumbnail retrieval did not disable");
-    menuClick(settings, 1);
+    menuClick(settings, 4);
     require(!IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
             "Settings failed to hide categories");
-    menuClick(settings, 1);
+    menuClick(settings, 4);
     require(IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4,
             "Settings failed to restore categories");
     dismiss(settings);
@@ -914,6 +932,12 @@ int run(const std::filesystem::path& executable) {
     HWND grid = childControl(process.window, 112), surface = childControl(process.window, 113);
     waitFor([&] { return grid && IsWindowVisible(grid) && count() == 14; }, "Video grid did not load");
     testRefresh(109, videos / L"Example long video filename with a number 1.mp4");
+    button(111);
+    settings = getPopup();
+    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(8*28+14,dpi,96)));
+    key(settings, VK_RIGHT);
+    waitFor([&] { return query(26) == 1; }, "Preview dimension dropdown keyboard selection failed");
+    dismiss(settings);
     require(!IsWindowVisible(list) && query(1) == 1, "Narrow thumbnail mode did not default to one per row");
     require(IsWindowVisible(childControl(process.window, 114)) && IsWindowVisible(childControl(process.window, 115)),
             "Thumbnail sort controls missing");
@@ -942,6 +966,15 @@ int run(const std::filesystem::path& executable) {
     require(!query(8) && picture.top >= viewport.top && picture.bottom < viewport.bottom &&
                 viewport.bottom == full.bottom,
             "Video did not play inside its thumbnail");
+    auto bodyPoint = POINT{(picture.left + picture.right) / 2, (picture.top + picture.bottom) / 2};
+    const auto clickedPosition = query(9);
+    clickScreen(bodyPoint);
+    waitAudioState(process, 4, "Clicking playing thumbnail must pause");
+    require(query(9) >= clickedPosition - 120, "Clicking playing thumbnail reset the time");
+    const auto pausedPosition = query(9);
+    clickScreen(bodyPoint);
+    waitAudioState(process, 3, "Clicking paused thumbnail must resume");
+    require(query(9) >= pausedPosition - 120, "Click resume reset the time");
     HWND bar = childControl(process.window, 116), zoom = childControl(process.window, 117);
     require(bar && IsWindowVisible(bar), "Missing inline seek bar");
     SetCursorPos(picture.right - 18, picture.bottom - 22);
@@ -1131,7 +1164,6 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(8) && audioState(process) == 3; }, "Missing dock on resume");
     button(111);
     settings = getPopup();
-    menuClick(settings, 7);
     HWND heightField = GetDlgItem(settings, 301);
     require(heightField && IsWindowVisible(heightField) && query(10) == 320, "Missing maximum-height field or default");
     menuClick(settings, 9, 13);
@@ -1150,14 +1182,11 @@ int run(const std::filesystem::path& executable) {
     RECT expanded{};
     GetClientRect(surface, &expanded);
     GetClientRect(process.window, &client);
-    require(expanded.bottom > contained.bottom && expanded.right >= client.right - MulDiv(22, dpi, 96) &&
-                std::abs(expanded.right * 4 - expanded.bottom * 3) <= 4,
-            "Auto-scale should expand a portrait video at its original aspect ratio");
+    require(expanded.bottom > contained.bottom &&
+                std::abs(expanded.right * 4 - expanded.bottom * 3) <= 4 &&
+                expanded.bottom <= MulDiv(400, dpi, 96),
+            "Portrait dock should fit its original aspect ratio and maximum height");
     captureWindow(process.window, L"ui-smoke-portrait.bmp");
-    button(111);
-    settings = getPopup();
-    menuClick(settings, 7);
-    dismiss(settings);
     wheel(8);
     require(!query(8), "Visible portrait video stayed docked");
     SendMessageW(process.window, WM_ENTERSIZEMOVE, 0, 0);
@@ -1175,11 +1204,11 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-grid.bmp");
     button(111);
     settings = getPopup();
-    menuClick(settings, 12);
-    menuClick(settings, 13);
-    menuClick(settings, 15, 85);
+    menuClick(settings, 11, 25);
+    menuClick(settings, 11, 75);
+    menuClick(settings, 7, 85);
     require(query(1) == 3, "Three thumbnails per row setting failed");
-    menuClick(settings, 15, 50);
+    menuClick(settings, 7, 50);
     require(query(1) == 2, "Fixed thumbnail count was not applied");
     captureWindow(process.window, L"ui-smoke-wrapped.bmp");
     menuClick(settings, 6, 20);
@@ -1196,10 +1225,10 @@ int run(const std::filesystem::path& executable) {
             "Audio mode did not hide video");
     // The native MOVE above took one file out of the audio folder.
     openByEnter(process, path, list, audio, kFixtureCount - 1);
-    button(109);
-    waitFor([&] { return count() == 14; }, "Video path was not remembered");
-    button(108);
-    waitFor([&] { return count() == kFixtureCount - 1; }, "Audio path was not remembered");
+    key(list, '2');
+    waitFor([&] { return count() == 14; }, "2 did not jump to remembered Video path");
+    key(grid, '1');
+    waitFor([&] { return count() == kFixtureCount - 1; }, "1 did not jump to remembered Audio path");
     // NTFS can represent an offline placeholder even on a runner with no
     // provider credentials. Test discovery, cache-only browsing and routing
     // status clicks independently from a live provider transfer.
@@ -1240,7 +1269,7 @@ int run(const std::filesystem::path& executable) {
     openByEnter(process, path, list, nested, 1);
     button(111);
     settings = getPopup();
-    menuClick(settings, 2);
+    menuClick(settings, 3);
     waitFor([&] { return count() == 3; }, "Show subfolders failed");
     dismiss(settings);
     require(SendMessageW(header,HDM_GETITEMCOUNT,0,0)==4,"Removed Path column is still visible");
@@ -1318,7 +1347,7 @@ int run(const std::filesystem::path& executable) {
     button(111);
     settings=getPopup();
     menuClick(settings,6,80);
-    menuClick(settings,15,85);
+    menuClick(settings,7,85);
     dismiss(settings);
     waitFor([&]{return IsWindowVisible(grid) && query(1)==3;},"Thumbnails should have three columns");
     captureWindow(process.window,L"ui-smoke-folder-grid.bmp");
@@ -1366,7 +1395,7 @@ int run(const std::filesystem::path& executable) {
     openByEnter(process, path, list, batch, 40, grid);
     button(111);
     settings = getPopup();
-    menuClick(settings, 17);
+    menuClick(settings, 16);
     dismiss(settings);
     require(query(25, 0) == 1 && query(25, 39) == 40, "Retrieval did not order the browser by file size");
     // Ordinary offline test attributes are ineligible for hydration. Visiting
@@ -1374,7 +1403,7 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(24, 39); }, "Retrieval stopped at the viewport", 20000);
     button(111);
     settings = getPopup();
-    menuClick(settings, 17);
+    menuClick(settings, 16);
     dismiss(settings);
     SetFileAttributesW(remoteClip.c_str(), FILE_ATTRIBUTE_NORMAL);
     openByEnter(process, path, list, videos, 17, grid);
@@ -1432,6 +1461,23 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return !query(23); }, "Clicking the enlarged image did not close it");
     button(111);
     settings = getPopup();
+    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(8*28+14,dpi,96)));
+    key(settings, VK_LEFT);
+    waitFor([&] { return query(26) == 0; }, "Could not return to longest-side limit");
+    dismiss(settings);
+    focusControl(process.window, grid);
+    key(grid, VK_OEM_PLUS);
+    waitFor([&] { return query(23); }, "Plus did not enlarge selected image");
+    GetWindowRect(enlarged, &imageRect);
+    require(std::abs((imageRect.right - imageRect.left) - MulDiv(400,dpi,96)) <= 2,
+            "Longest-side limit did not cap landscape image width");
+    key(grid, VK_OEM_MINUS);
+    waitFor([&] { return !query(23); }, "Minus did not close image preview");
+    button(111);
+    settings = getPopup();
+    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(8*28+14,dpi,96)));
+    key(settings, VK_RIGHT);
+    waitFor([&] { return query(26) == 1; }, "Could not restore height limit");
     RECT menu{};
     GetClientRect(settings, &menu);
     require(menu.bottom >= MulDiv(16 * 28 + 5, dpi, 96), "Settings bottom padding is missing");
@@ -1442,8 +1488,8 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-image-details.bmp");
     button(109);
     waitFor([&] { return count() == 17 && IsWindowVisible(play); }, "Video path or controls lost after images");
-    button(120);
-    waitFor([&] { return count() == 6 && !IsWindowVisible(play); }, "Image path was not remembered");
+    key(list, '3');
+    waitFor([&] { return count() == 6 && !IsWindowVisible(play); }, "3 did not jump to remembered Image path");
     focusControl(process.window, list);
     INPUT keys[4]{};
     for (int i = 0; i < 4; i++) {
@@ -1501,7 +1547,7 @@ int run(const std::filesystem::path& executable) {
             "Closing the player overwrote its saved size");
     require(saved.find("S saved ") != std::string::npos && saved.find("S recent ") != std::string::npos,
             "Saved or recent locations not persisted");
-    require(saved.find("S videoMaxHeight 400") != std::string::npos && saved.find("Favourites") != std::string::npos,
+    require(saved.find("S previewMaxSize 400") != std::string::npos && saved.find("Favourites") != std::string::npos,
             "Player height or custom label missing from AppData");
     require(saved.find("S folder ") != std::string::npos, "Last folder was not remembered");
     require(saved.find("S col1 ") != std::string::npos, "Column width was not remembered");

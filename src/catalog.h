@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -20,6 +22,15 @@ using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5, Size = 6 };
 
 enum class MediaMode { Audio, Video, Image };
+
+enum class PreviewLimit { LongestSide, Height, Width };
+
+// Convert the chosen maximum dimension into a height for aspect-ratio fitting.
+inline int previewHeightLimit(int pixels, double aspect, PreviewLimit limit) {
+    double divisor = limit == PreviewLimit::Width ? aspect :
+                     limit == PreviewLimit::LongestSide ? std::max(1.0, aspect) : 1.0;
+    return std::max(1, int(std::floor(pixels / std::max(.0001, divisor))));
+}
 
 enum class Availability { Local, Synced, OnlineOnly };
 
@@ -73,11 +84,12 @@ struct Settings {
         return separatePaths && !own.empty() ? own : lastFolder;
     }
     bool alignNameRight = false, alignDateRight = false;
-    bool pauseOnBlur = true, grid = true, autoSync = false, autoScale = false;
+    bool pauseOnBlur = true, grid = true, autoSyncFolder = false;
     bool retrieveThumbnails = false;
-    bool showName = true, showDate = false, truncate = true;
+    bool showDate = false, truncate = true;
     int perRow = 0, lastColor = -1;
-    int videoMaxHeight = 320; // logical pixels at 96 DPI
+    int previewMaxSize = 320; // logical pixels at 96 DPI
+    PreviewLimit previewLimit = PreviewLimit::LongestSide;
     VideoSize videoSize;
     std::vector<std::wstring> saved, recent;
     bool categories() const { return (columns & 1u) != 0; }
@@ -118,6 +130,7 @@ class MetadataStore {
 struct ScanResult {
     std::wstring folder;
     std::vector<FileEntry> files;
+    std::vector<std::wstring> onlineFiles; // Includes files outside the selected media mode.
     bool cloud = false;
     std::wstring error;
 };

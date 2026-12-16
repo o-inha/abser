@@ -123,12 +123,12 @@ void Grid::layout(RECT area, int scaleDpi, HFONT font, const Settings& s, int co
     }
     const int w = std::max(scale(16), (width - 2 * scale(5)) / across - 2 * scale(7));
     previewHeight = MulDiv(w, 9, 16);
-    int caption = std::max((s.showName ? scale(17) : 0) + (s.showDate ? scale(16) : 0), categories ? scale(17) : 0);
+    int caption = std::max(scale(17) + (s.showDate ? scale(16) : 0), categories ? scale(17) : 0);
     rowHeight = previewHeight + caption + scale(caption ? 17 : 14);
     tops.clear();
     // The common single-line case is constant-time even for large folders.
     // With wrapping, every cell in a row shares its tallest caption.
-    const bool wrap = s.showName && !s.truncate;
+    const bool wrap = !s.truncate;
     if ((!starts.empty() || wrap) && rows) {
         HDC dc = wrap ? GetDC(window) : nullptr;
         HGDIOBJ old = dc ? SelectObject(dc, font) : nullptr;

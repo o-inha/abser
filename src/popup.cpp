@@ -76,7 +76,7 @@ void Popup::refresh() {
     const RECT work = info.rcWork;
     width = std::min(width, static_cast<int>(work.right - work.left));
     const int content = contentHeight();
-    height = std::min({content, scale(600), int(work.bottom - work.top) - scale(12)});
+    height = std::min({content, scale(items.size() > 16 ? 730 : 600), int(work.bottom - work.top) - scale(12)});
     int x = std::clamp<int>(anchor.x, work.left, work.right - width);
     int y = anchor.y;
     if (y + height > work.bottom && y - height - scale(28) >= work.top)
@@ -121,7 +121,7 @@ void Popup::layoutEditor() {
         return;
     const bool number = items[editRow].kind == Option::Height;
     const int x = number ? width - scale(74) : scale(39), end = width - scale(number ? 34 : 38);
-    MoveWindow(editor, x, editRow * rowHeight() - offset + scale(6), end - x, scale(16), TRUE);
+    MoveWindow(editor, x, rowTop(editRow) - offset + scale(6), end - x, scale(16), TRUE);
 }
 void Popup::commitEditor() {
     if (!editor)
@@ -192,7 +192,8 @@ LRESULT CALLBACK Popup::editorProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
 int Popup::indexAt(int y) const {
     if (y < 0 || y >= height)
         return -1;
-    int i = (offset + y) / rowHeight();
+    int i = 0;
+    while (i < int(items.size()) && rowTop(i + 1) <= offset + y) ++i;
     if (i < 0 || i >= static_cast<int>(items.size()) || items[i].disabled || items[i].kind == Option::Hint ||
         items[i].kind == Option::Title)
         return -1;
@@ -221,7 +222,25 @@ void Popup::choose(int x, bool keyboard, int direction) {
         }
         return;
     }
-    if (item.kind == Option::Choice) {
+    if (item.kind == Option::Dropdown) {
+        if (keyboard && direction) {
+            value = (item.value + direction + int(item.choices.size())) % int(item.choices.size());
+        } else {
+            HMENU menu = CreatePopupMenu();
+            for (int i = 0; i < int(item.choices.size()); ++i)
+                AppendMenuW(menu, MF_STRING | (i == item.value ? MF_CHECKED : 0), i + 1, item.choices[i].c_str());
+            POINT pt{width - scale(120), rowTop(hot + 1) - offset};
+            ClientToScreen(window, &pt);
+            int chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN,
+                                       pt.x, pt.y, 0, window, nullptr);
+            DestroyMenu(menu);
+            if (!chosen || !window) return;
+            value = chosen - 1;
+        }
+    } else if (item.kind == Option::Pair) {
+        const int bit = keyboard ? (direction > 0 ? 2 : 1) : (x >= width / 2 ? 2 : 1);
+        value = item.value ^ bit;
+    } else if (item.kind == Option::Choice) {
         int count = static_cast<int>(item.choices.size());
         const int start = scale(9), w = width - 2 * start;
         value = keyboard ? (item.value + (direction ? direction : 1) + count) % count
@@ -245,16 +264,18 @@ void Popup::move(int direction) {
             break;
     }
     mouseX = -1;
-    offset = std::clamp(offset, std::max(0, (hot + 1) * rowHeight() - height), hot * rowHeight());
+    offset = std::clamp(offset, std::max(0, rowTop(hot + 1) - height), rowTop(hot));
     layoutEditor();
     InvalidateRect(window, nullptr, FALSE);
 }
 void Popup::paint(HDC dc) {
     fill(dc, {0, 0, width, height}, SURFACE);
-    auto p = scale(11), h = rowHeight();
-    for (int i = offset / h; i < static_cast<int>(items.size()) && i * h - offset < height; ++i) {
+    auto p = scale(11);
+    for (int i = 0; i < static_cast<int>(items.size()) && rowTop(i) - offset < height; ++i) {
         auto& item = items[i];
-        int top = i * h - offset;
+        int h = rowHeight() * item.lines;
+        int top = rowTop(i) - offset;
+        if (top + h <= 0) continue;
         RECT row{0, top, width, top + h}, label{p, top, width - p, top + h};
         bool hover = i == hot;
         COLORREF back = hover ? HOVER : SURFACE;
@@ -282,11 +303,38 @@ void Popup::paint(HDC dc) {
             SelectObject(dc, captionFont);
             if (i && item.kind == Option::Title)
                 line(dc, p, top, width - p, top, RGB(57, 63, 68));
-            if (item.kind == Option::Hint && measure(dc, item.label) > label.right - label.left)
+            if (item.kind == Option::Hint && (item.lines > 1 || measure(dc, item.label) > label.right - label.left))
                 textDraw(dc, item.label, label, MUTED, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
             else
                 textDraw(dc, item.label, label, MUTED);
             break;
+        case Option::Dropdown: {
+            RECT field{width - scale(125), top + scale(3), width - p, top + h - scale(3)};
+            fill(dc, field, BG);
+            RECT caption = field;
+            caption.left += scale(7);
+            caption.right -= scale(16);
+            textDraw(dc, item.choices[item.value], caption, TEXT);
+            int x = field.right - scale(10), y = top + h / 2;
+            line(dc, x - scale(3), y - scale(2), x, y + scale(1), MUTED);
+            line(dc, x, y + scale(1), x + scale(3), y - scale(2), MUTED);
+            label.right = field.left - scale(4);
+            textDraw(dc, item.label, label, TEXT);
+            break;
+        }
+        case Option::Pair: {
+            for (int j = 0; j < 2; ++j) {
+                int left = p + j * width / 2;
+                RECT box{left, top + scale(7), left + scale(14), top + scale(21)};
+                bool checked = (item.value & (1 << j)) != 0;
+                fill(dc, box, checked ? ACCENT : RGB(77, 85, 94));
+                if (checked) icon(dc, box, Icon::Done, BG, scale(12));
+                else { InflateRect(&box, -scale(1), -scale(1)); fill(dc, box, back); }
+                RECT caption{left + scale(21), top, (j + 1) * width / 2 - scale(3), top + h};
+                textDraw(dc, item.choices[j], caption, TEXT);
+            }
+            break;
+        }
         case Option::Choice: {
             const int count = static_cast<int>(item.choices.size());
             for (int j = 0; j < count; ++j) {
@@ -458,7 +506,8 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         else if (w == VK_RETURN || w == VK_SPACE)
             p->choose(0, true);
         else if ((w == VK_LEFT || w == VK_RIGHT) && p->hot >= 0 &&
-                 (p->items[p->hot].kind == Option::Choice || p->items[p->hot].kind == Option::Height))
+                 (p->items[p->hot].kind == Option::Choice || p->items[p->hot].kind == Option::Height ||
+                  p->items[p->hot].kind == Option::Dropdown || p->items[p->hot].kind == Option::Pair))
             p->choose(0, true, w == VK_LEFT ? -1 : 1);
         else if (w == VK_DELETE && p->hot >= 0 && p->items[p->hot].kind == Option::Location)
             p->choose(p->width);

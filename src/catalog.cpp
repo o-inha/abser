@@ -183,10 +183,8 @@ constexpr std::pair<const char*, bool Settings::*> toggles[] = {
                                                                 {"alignDateRight", &Settings::alignDateRight},
                                                                 {"pauseOnBlur", &Settings::pauseOnBlur},
                                                                 {"grid", &Settings::grid},
-                                                                {"autoSync", &Settings::autoSync},
+                                                                {"autoSyncFolder", &Settings::autoSyncFolder},
                                                                 {"retrieveThumbnails", &Settings::retrieveThumbnails},
-                                                                {"autoScale", &Settings::autoScale},
-                                                                {"showName", &Settings::showName},
                                                                 {"showDate", &Settings::showDate},
                                                                 {"truncate", &Settings::truncate}};
 
@@ -224,12 +222,14 @@ void readSetting(std::istringstream& line, Settings& settings) {
                                      : settings.videoFolder) = wide(path);
     } else if (name == "perRow") {
         if (readNumber(line, n) && n >= 0 && n <= 3) settings.perRow = n == 1 ? 0 : n;
-    } else if (name == "videoMaxHeight") {
-        if (readNumber(line, n)) settings.videoMaxHeight = std::clamp(n, kMinVideoHeight, kMaxVideoHeight);
+    } else if (name == "previewMaxSize" || name == "videoMaxHeight") {
+        if (readNumber(line, n)) settings.previewMaxSize = std::clamp(n, kMinVideoHeight, kMaxVideoHeight);
+    } else if (name == "previewLimit") {
+        if (readNumber(line, n) && n >= 0 && n <= 2) settings.previewLimit = static_cast<PreviewLimit>(n);
     } else if (name == "videoSize") {
         int height;
         if ((line >> n >> height) && onlyWhitespace(line) && (n == 0 || n == 1) &&
-            height >= 0 && height <= kMaxVideoHeight)
+            height >= 0 && height <= 32768)
             settings.videoSize = {n != 0, height};
     } else if (name == "lastColor") {
         if (readNumber(line, n) && n >= -1 && n <= 10) settings.lastColor = n;
@@ -380,7 +380,8 @@ bool MetadataStore::save(std::wstring* error) {
     update(&Settings::columns);
     update(&Settings::perRow);
     update(&Settings::lastColor);
-    update(&Settings::videoMaxHeight);
+    update(&Settings::previewMaxSize);
+    update(&Settings::previewLimit);
     update(&Settings::videoSize);
     update(&Settings::sortColumn);
     update(&Settings::ascending);
@@ -467,7 +468,8 @@ bool MetadataStore::writeFile(std::wstring* error) const {
         out << '\n';
         out << "S columns " << settings.columns << '\n'
             << "S perRow " << settings.perRow << '\n'
-            << "S videoMaxHeight " << settings.videoMaxHeight << '\n'
+            << "S previewLimit " << static_cast<int>(settings.previewLimit) << '\n'
+            << "S previewMaxSize " << settings.previewMaxSize << '\n'
             << "S videoSize " << settings.videoSize.enlarged << ' ' << settings.videoSize.height << '\n'
             << "S lastColor " << settings.lastColor << '\n';
         for (auto [key, field] : toggles) out << "S " << key << ' ' << settings.*field << '\n';
@@ -657,6 +659,10 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
             const bool folder = (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
             if (folder && (!wcscmp(found.cFileName, L".") || !wcscmp(found.cFileName, L"..")))
                 continue;
+            if (!folder && settings.autoSyncFolder && recallRequired(found.dwFileAttributes)) {
+                result.onlineFiles.push_back((dir / found.cFileName).wstring());
+                synced = true;
+            }
             if (folder ? !settings.showFolders : !accepts(found.cFileName))
                 continue;
             FileEntry entry;

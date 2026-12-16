@@ -384,9 +384,24 @@ void testBrowser(const fs::path& root) {
     auto scan = scanDirectory(asWide(dir), data, MediaMode::Video);
     require(scan.files.size() == 2 && scan.files[0].name == L"clip2.MP4" && scan.files[1].name == L"clip10.mov",
             "Video enumeration failed");
-    require(s.pauseOnBlur && !s.autoSync && !s.retrieveThumbnails && !s.autoScale && s.grid && s.showName && s.truncate && !s.showDate &&
-                !s.perRow && s.videoMaxHeight == 320,
+    require(s.pauseOnBlur && !s.autoSyncFolder && !s.retrieveThumbnails && s.previewLimit == PreviewLimit::LongestSide && s.grid && s.truncate && !s.showDate &&
+                !s.perRow && s.previewMaxSize == 320,
             "View defaults changed");
+    require(previewHeightLimit(320, 16. / 9, PreviewLimit::LongestSide) == 180 &&
+            previewHeightLimit(320, 3. / 4, PreviewLimit::LongestSide) == 320 &&
+            previewHeightLimit(320, 16. / 9, PreviewLimit::Height) == 320 &&
+            previewHeightLimit(320, 3. / 4, PreviewLimit::Width) == 426, "Preview dimension limit incorrect");
+#ifdef _WIN32
+    auto offline = dir / "clip.wav";
+    require(SetFileAttributesW(offline.c_str(), FILE_ATTRIBUTE_OFFLINE), "Could not mark mixed-media fixture offline");
+    s.autoSyncFolder = true;
+    auto all = scanDirectory(asWide(dir), data, MediaMode::Video);
+    require(all.files.size() == 2 && all.onlineFiles.size() == 1 && all.onlineFiles.front() == asWide(offline),
+            "Auto-sync did not include online-only files outside the selected mode");
+    s.autoSyncFolder = false;
+    require(scanDirectory(asWide(dir), data, MediaMode::Video).onlineFiles.empty(), "Auto-sync must be opt-in");
+    SetFileAttributesW(offline.c_str(), FILE_ATTRIBUTE_NORMAL);
+#endif
     require(matches(scan.files[0], s, L"z") && matches(scan.files[0], s, foldName(L"P2")) &&
                 !matches(scan.files[1], s, L"p2"),
             "Search failed");
@@ -405,14 +420,13 @@ void testBrowser(const fs::path& root) {
     require(matches(scan.files[0], s, L""), "Hidden categories still filter files");
     s.mode = MediaMode::Video;
     s.grid = false;
-    s.autoScale = true;
-    s.autoSync = true;
+    s.previewLimit = PreviewLimit::Width;
+    s.autoSyncFolder = true;
     s.retrieveThumbnails = true;
     s.truncate = false;
-    s.showName = false;
     s.showDate = true;
     s.perRow = 3;
-    s.videoMaxHeight = 253;
+    s.previewMaxSize = 253;
     s.videoSize = {false, 315};
     data.setLabel(asWide(dir), 1, L"  Good \"takes\" 日本語  ");
     data.setLabel(asWide(root), 1, L"Discard");
@@ -437,21 +451,23 @@ void testBrowser(const fs::path& root) {
     require(data.save() && restored.load(), "Settings save failed");
     auto& r = restored.settings;
     require(!r.videoSize.enlarged && r.videoSize.height == 315, "Collapse or a temporary cap lost the chosen height");
-    require(r.videoMaxHeight == 253 && restored.labelsFor(asWide(dir / "."))[1] == L"Good \"takes\" 日本語" &&
+    require(r.previewMaxSize == 253 && restored.labelsFor(asWide(dir / "."))[1] == L"Good \"takes\" 日本語" &&
                 restored.labelsFor(asWide(root))[1] == L"Discard" && restored.labelsFor(asWide(root))[10].empty() &&
                 restored.labelsFor(asWide(dir / "other"))[1].empty(),
             "Folder labels or player height did not round-trip");
-    writeText(root / "old.txt", "ABSER 1\nS perRow 1\nS videoMaxHeight 10000\n");
+    writeText(root / "old.txt", "ABSER 1\nS perRow 1\nS videoMaxHeight 10000\nS autoSync 1\nS autoScale 1\nS showName 0\n");
     MetadataStore legacy(root / "old.txt");
-    require(legacy.load() && !legacy.settings.perRow && legacy.settings.videoMaxHeight == kMaxVideoHeight,
+    require(legacy.load() && !legacy.settings.perRow && legacy.settings.previewMaxSize == kMaxVideoHeight,
             "Invalid height or retired one-column setting was not normalized");
+    require(!legacy.settings.autoSyncFolder && legacy.settings.previewLimit == PreviewLimit::LongestSide,
+            "Old opt-in selection sync must not enable bulk sync");
     require(!legacy.settings.videoSize.enlarged && !legacy.settings.videoSize.height,
             "Older settings should default to normal size");
     writeText(root / "old.txt", "ABSER 1\nS videoSize 1 -50\nS videoSize 2 320\nS videoSize 1 8000\n");
     require(legacy.load() && !legacy.settings.videoSize.enlarged && !legacy.settings.videoSize.height,
             "Invalid player size was accepted");
     require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid &&
-                r.autoScale && r.autoSync && r.retrieveThumbnails && !r.truncate && !r.showName && r.showDate && r.perRow == 3 &&
+                r.previewLimit == PreviewLimit::Width && r.autoSyncFolder && r.retrieveThumbnails && !r.truncate && r.showDate && r.perRow == 3 &&
                 r.lastColor == 8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur,
             "View preferences not restored");
     require(gridColumns(264, 264, 520, 0) == 1 && gridColumns(527, 264, 520, 0) == 1 &&

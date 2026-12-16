@@ -6,6 +6,7 @@ namespace abser::ui {
 void badge(HDC dc, RECT box) {
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
     Gdiplus::SolidBrush brush(Gdiplus::Color(235, 19, 22, 25));
     g.FillEllipse(&brush, int(box.left), int(box.top), int(box.right - box.left), int(box.bottom - box.top));
 }
@@ -13,6 +14,7 @@ void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
     using namespace Gdiplus;
     Graphics g(dc);
     g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
     g.TranslateTransform((target.left + target.right - size) / 2.f, (target.top + target.bottom - size) / 2.f);
     g.ScaleTransform(size / 24.f, size / 24.f);
     Color tint(255, GetRValue(color), GetGValue(color), GetBValue(color));

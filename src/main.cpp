@@ -182,6 +182,7 @@ class FolderWorker {
                         tree.nodes[id].loaded = child.error.empty();
                         tree.nodes[id].error = child.error;
                         scan->result.cloud |= child.cloud;
+                        for (auto& path : child.onlineFiles) scan->result.onlineFiles.push_back(std::move(path));
                         for (auto& item : child.files) {
                             tree.attach(item, id);
                             entries.push_back(std::move(item));
@@ -702,8 +703,6 @@ struct App {
         autoPlayWhenReady = false;
         awaiting.clear();
         if (store.settings.image()) {
-            if (store.settings.autoSync && onlineOnly(row))
-                jobs.download(value, true);
             InvalidateRect(browser(), nullptr, FALSE);
             priority(true);
             return;
@@ -711,7 +710,7 @@ struct App {
         if (onlineOnly(row)) {
             stop();
             awaiting = value;
-            autoPlayWhenReady = forceSync || store.settings.autoSync;
+            autoPlayWhenReady = forceSync;
             playback = {value, L"", autoPlayWhenReady ? AudioState::Loading : AudioState::Paused, -1, 0};
             if (autoPlayWhenReady)
                 jobs.download(value, true);
@@ -1073,7 +1072,7 @@ struct App {
     void showSettings() {
         RECT client{};
         GetClientRect(window, &client);
-        int width = std::min<int>(scale(292), client.right);
+        int width = std::min<int>(scale(352), client.right);
         POINT pos = below(gear);
         pos.x += scale(24) - width;
         popup.show(
@@ -1086,25 +1085,27 @@ struct App {
             width,
             [this] {
                 const auto& s = store.settings;
-                return Popup::Items{{Option::Toggle, L"Pause playback when switching apps", 1, s.pauseOnBlur},
-                                    {Option::Toggle, L"Show categories", 2, s.categories()},
-                                    {Option::Toggle, L"Show subfolders", 11, s.showFolders},
-                                    {Option::Toggle, L"Separate audio/video/image paths", 13, s.separatePaths},
-                                    {Option::Title, L"VIDEO AND IMAGE BROWSING"},
-                                    {Option::Toggle, L"Auto-sync on select", 3, s.autoSync},
-                                    {Option::Choice, L"", 4, s.grid, {L"Details", L"Thumbnails"}},
-                                    {Option::Toggle, L"Taller player for portrait videos", 5, s.autoScale},
-                                    {Option::Hint, L"Video player max height"},
-                                    {Option::Height, L"", 10, s.videoMaxHeight},
-                                    {Option::Title, L"THUMBNAIL VIEW"},
-                                    {Option::Toggle, L"Filename", 6, s.showName},
-                                    {Option::Toggle, L"Date modified", 7, s.showDate},
-                                    {Option::Toggle, L"Truncate filename", 8, s.truncate},
-                                    {Option::Title, L"THUMBNAILS PER ROW"},
-                                    {Option::Choice, L"", 9, s.perRow == 0 ? 0 : s.perRow - 1, {L"Auto", L"2", L"3"}},
-                                    {Option::Title, L"ONLINE-ONLY FILES"},
-                                    {Option::Toggle, L"Auto-retrieve thumbnails", 14, s.retrieveThumbnails},
-                                    {Option::Hint, L"Temporarily download files for thumbnail generation"}};
+                return Popup::Items{
+                    {Option::Title, L"GENERAL"},
+                    {Option::Toggle, L"Auto-pause playback when switching apps [P]", 1, s.pauseOnBlur},
+                    {Option::Toggle, L"Separate audio/video/image paths", 13, s.separatePaths},
+                    {Option::Toggle, L"Show subfolders", 11, s.showFolders},
+                    {Option::Toggle, L"Show categories [C]", 2, s.categories()},
+                    {Option::Title, L"VIDEO/IMAGE BROWSING"},
+                    {Option::Choice, L"", 4, s.grid, {L"Details", L"Thumbnails"}},
+                    {Option::Choice, L"", 9, s.perRow == 0 ? 0 : s.perRow - 1, {L"Auto", L"2 per row", L"3 per row"}},
+                    {Option::Dropdown, L"Large preview max", 5, static_cast<int>(s.previewLimit), {L"longest side", L"height", L"width"}},
+                    {Option::Height, L"", 10, s.previewMaxSize},
+                    {Option::Title, L"THUMBNAIL VIEW"},
+                    {Option::Pair, L"", 8, int(s.truncate) | (int(s.showDate) << 1), {L"Truncate filename", L"Date modified"}},
+                    {Option::Title, L"CLOUD FILES"},
+                    {Option::Hint, L"These settings apply only when the folder is located on a cloud drive (Dropbox, Google Drive, OneDrive, etc.)", 0, 0, {}, false, 2},
+                    {Option::Toggle, L"Auto-sync all files when opening a folder", 3, s.autoSyncFolder},
+                    {Option::Toggle, L"Auto-retrieve thumbnails", 14, s.retrieveThumbnails},
+                    {Option::Hint, L"Temporarily download files for thumbnail generation"},
+                    {Option::Title, L"KEYBOARD SHORTCUTS"},
+                    {Option::Hint, L"1: Audio  ·  2: Video  ·  3: Image  ·  Ctrl+O: Open folder  ·  Ctrl+D: Save this location  ·  Space: Play/pause  ·  Up/down: Move in file list  ·  +/-: Toggle large preview  ·  Ctrl+N: New window  ·  Ctrl+F: Search  ·  Ctrl+L: Path  ·  P: Auto-pause  ·  C: Categories  ·  N: Sort filename  ·  D: Sort date  ·  F5: Refresh  ·  Backspace / Alt+Up: Parent folder  ·  Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  Left/right, Home/End, PgUp/PgDn: Thumbnail navigation", 0, 0, {}, false, 8}
+                };
             },
             [this](const Option& item, int value) {
                 auto& s = store.settings;
@@ -1116,22 +1117,20 @@ struct App {
                     toggleCategories();
                     return true;
                 case 3:
-                    s.autoSync = value != 0;
+                    s.autoSyncFolder = value != 0;
                     break;
                 case 4:
                     s.grid = value != 0;
                     break;
                 case 5:
-                    s.autoScale = value != 0;
-                    break;
-                case 6:
-                    s.showName = value != 0;
-                    break;
-                case 7:
-                    s.showDate = value != 0;
-                    break;
+                    s.previewLimit = static_cast<PreviewLimit>(value);
+                    positionVideo(true);
+                    positionImage(true);
+                    dirty();
+                    return true;
                 case 8:
-                    s.truncate = value != 0;
+                    s.truncate = (value & 1) != 0;
+                    s.showDate = (value & 2) != 0;
                     break;
                 case 9:
                     s.perRow = value == 0 ? 0 : value + 1;
@@ -1158,9 +1157,9 @@ struct App {
                     dirty();
                     return true;
                 case 10:
-                    s.videoMaxHeight = value;
-                    if (s.video())
-                        positionVideo(true);
+                    s.previewMaxSize = value;
+                    if (s.video()) positionVideo(true);
+                    if (s.image()) positionImage(true);
                     dirty();
                     return true;
                 }
@@ -1234,7 +1233,6 @@ struct App {
         if (thumbnails()) {
             auto tile = grid.tile(row);
             r = tile.label;
-            if (!store.settings.showName) r.top = tile.image.bottom - scale(20);
         } else {
             auto name = std::find(columns.begin(), columns.end(), SortColumn::Name);
             if (name == columns.end()) return;
@@ -1410,7 +1408,7 @@ struct App {
         MONITORINFO monitor{sizeof(monitor)};
         GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &monitor);
         const RECT work = monitor.rcWork;
-        const int height = scale(store.settings.videoMaxHeight);
+        const int height = previewHeightLimit(scale(store.settings.previewMaxSize), double(info.bmWidth) / info.bmHeight, store.settings.previewLimit);
         RECT r = mediaPopupBounds(anchor, work, double(info.bmWidth) / info.bmHeight, height,
                                   work.right - anchor.right >= anchor.left - work.left, false);
         RECT old{};
@@ -1445,7 +1443,12 @@ struct App {
         const auto selectedPath = file->path;
         HWND viewWindow = browser();
         SetFocus(viewWindow);
-        selectRow(row, true);
+        // A second click on an active inline video is transport control,
+        // not a request to reopen its decoder. Preserve drag-to-pause.
+        const bool activeVideo = thumbnails() && store.settings.video() &&
+            selected() == row && playback.path == selectedPath &&
+            (playback.state == AudioState::Playing || playback.state == AudioState::Paused);
+        if (!activeVideo) selectRow(row, true);
         UpdateWindow(viewWindow);
         if (DragDetect(viewWindow, screen)) {
             for (size_t i = 0; i < visible.size(); ++i)
@@ -1453,6 +1456,8 @@ struct App {
                     beginDrag(static_cast<int>(i));
                     break;
                 }
+        } else if (activeVideo) {
+            togglePlay();
         } else if (store.settings.image() && current == selectedPath) {
             if (enlargedImage == selectedPath) closeImage();
             else {
@@ -1500,7 +1505,7 @@ struct App {
             playback = player.snapshot();
             const bool showFrame = player.frameReady() && playback.state != AudioState::Finished;
             if (showFrame != frame || before.state != playback.state || std::abs(player.aspect() - aspect) > .0001) {
-                const bool resizeDock = store.settings.autoScale && std::abs(player.aspect() - aspect) > .0001;
+                const bool resizeDock = std::abs(player.aspect() - aspect) > .0001;
                 aspect = player.aspect();
                 frame = showFrame;
                 positionVideo(resizeDock);
@@ -1555,10 +1560,10 @@ struct App {
         docked = bottomPlayer && s.video() && frame;
         int ph = s.video() ? 0 : scale(46);
         if (docked) {
-            const double ratio = s.autoScale ? aspect : 16. / 9;
+            const double ratio = aspect;
             const int available = std::max(1, height - listTop() - scale(166));
             ph = std::clamp(
-                int(std::lround((width - 2 * padding) / ratio)), 1, std::min(scale(s.videoMaxHeight), available));
+                int(std::lround((width - 2 * padding) / ratio)), 1, std::min(previewHeightLimit(scale(s.previewMaxSize), ratio, s.previewLimit), available));
         }
         preview = {padding, bottom - ph, width - padding, bottom};
         const int top = listTop() + (thumbnails() ? scale(21) : 0);
@@ -1566,7 +1571,7 @@ struct App {
     }
     RECT fitted(RECT box) const {
         const int w = box.right - box.left, h = box.bottom - box.top;
-        const int limit = std::min(h, scale(store.settings.videoMaxHeight));
+        const int limit = std::min(h, previewHeightLimit(scale(store.settings.previewMaxSize), aspect, store.settings.previewLimit));
         const int vw = std::max(1, std::min(w, int(std::lround(limit * aspect))));
         const int vh = std::max(1, std::min(limit, int(std::lround(w / aspect))));
         const int x = box.left + (w - vw) / 2, y = box.top + (h - vh) / 2;
@@ -1629,7 +1634,7 @@ struct App {
         const RECT picture = fitted(box);
         const auto file = fileIndex.find(playback.path);
         const bool synced = file != fileIndex.end() && files[file->second].availability == Availability::Synced;
-        videoView.place(box, clip, picture, docked, synced, scale(store.settings.videoMaxHeight), dpi);
+        videoView.place(box, clip, picture, docked, synced, previewHeightLimit(scale(store.settings.previewMaxSize), aspect, store.settings.previewLimit), dpi);
     }
     ULONGLONG lastSpin = 0, lastInspect = 0;
     void jobsTick() {
@@ -2187,7 +2192,7 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
         drawStatus(a, dc, t.status, *e);
     }
     auto label = t.label;
-    if (s.showName) {
+    {
         SelectObject(dc, a.font);
         if (s.truncate) {
             auto value =
@@ -3070,6 +3075,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                         item.category = a->store.category(item.path);
                     a->files.push_back(std::move(item));
                 }
+                if (a->store.settings.autoSyncFolder)
+                    for (const auto& path : result->result.onlineFiles) a->jobs.download(path);
                 if (!a->cloud && result->result.cloud) {
                     a->cloud = true;
                     a->startThumbnailOrder();
@@ -3114,6 +3121,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                 file.category = a->store.category(file.path);
         }
         a->jobs.clearImages();
+        if (a->store.settings.autoSyncFolder)
+            for (const auto& path : result->result.onlineFiles) a->jobs.download(path);
         a->startThumbnailOrder();
         a->setColumns();
         a->rebuild(true, true, a->refreshAnchor.index >= 0);
@@ -3178,6 +3187,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             const auto* file = a->entry(int(lParam));
             return file ? static_cast<LRESULT>(file->sizeBytes) : -1;
         }
+        if (wParam == 26) return static_cast<int>(a->store.settings.previewLimit);
+        if (wParam == 27) return a->store.settings.autoSyncFolder;
+        if (wParam == 28) return a->store.settings.pauseOnBlur;
+        if (wParam == 29) return a->store.settings.savedIndex(a->folder) >= 0;
         if (wParam == 22)
             return a->store.settings.retrieveThumbnails;
         if (wParam == 20)
@@ -3195,7 +3208,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (wParam == 9)
             return static_cast<LRESULT>(std::lround(a->player.snapshot().positionSeconds * 1000));
         if (wParam == 10)
-            return a->store.settings.videoMaxHeight;
+            return a->store.settings.previewMaxSize;
         if (wParam == 11 && lParam >= 0 && lParam < int(kCategoryCount)) {
             wchar_t text[512]{};
             TOOLINFOW ti{sizeof(ti)};
@@ -3411,6 +3424,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         if (msg.message == WM_KEYDOWN) {
             const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
             HWND focus = GetFocus();
+            if (ctrl && msg.wParam == 'D') {
+                if (!(msg.lParam & (1L << 30)) && !a.folder.empty() && !a.loading &&
+                    a.store.settings.savedIndex(a.folder) < 0) a.bookmarkClick();
+                continue;
+            }
             if (ctrl && (msg.wParam == 'O' || msg.wParam == 'L' || msg.wParam == 'F')) {
                 if (msg.wParam == 'O')
                     a.browse();
@@ -3455,16 +3473,36 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                     if (firstPress) a.sortBy(msg.wParam == 'N' ? SortColumn::Name : SortColumn::Modified);
                     continue;
                 }
+                if (!ctrl && GetKeyState(VK_MENU) >= 0 && (msg.wParam >= '1' && msg.wParam <= '3')) {
+                    const auto mode = static_cast<MediaMode>(msg.wParam - '1');
+                    if (firstPress && a.store.settings.mode != mode) a.switchMode(mode);
+                    continue;
+                }
+                if (!ctrl && msg.wParam == 'P') {
+                    if (firstPress) {
+                        a.store.settings.pauseOnBlur = !a.store.settings.pauseOnBlur;
+                        a.dirty();
+                    }
+                    continue;
+                }
                 if (!ctrl && msg.wParam == 'C') {
                     if (firstPress)
                         a.toggleCategories();
                     continue;
                 }
-                if (!ctrl && a.store.settings.video() &&
+                if (!ctrl && !a.store.settings.audio() &&
                     (msg.wParam == VK_OEM_PLUS || msg.wParam == VK_OEM_MINUS ||
                      msg.wParam == VK_ADD || msg.wParam == VK_SUBTRACT)) {
-                    if (firstPress && a.frame)
+                    if (firstPress && a.store.settings.video() && a.frame)
                         a.videoView.toggle();
+                    if (firstPress && a.store.settings.image()) {
+                        if (!a.enlargedImage.empty()) a.closeImage();
+                        else if (const auto* f = a.entry(a.selected()); f && !f->directory) {
+                            a.enlargedImage = f->path;
+                            a.priority(true);
+                            a.positionImage();
+                        }
+                    }
                     continue;
                 }
                 if (msg.wParam == VK_SPACE &&
