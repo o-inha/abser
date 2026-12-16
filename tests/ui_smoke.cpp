@@ -522,6 +522,8 @@ int testShutdown(const std::filesystem::path& executable) {
     const auto metadata = root / L"settings.txt";
     enum Scenario { startup, audio, animation, drag };
     for (auto scenario : {startup, audio, animation, drag}) {
+        const char* names[] = {"startup", "audio playback", "frame extraction", "native drag"};
+        std::cout << "Closing during " << names[scenario] << std::endl;
         std::ofstream(metadata) << "ABSER 1\nS mode " << (scenario == animation ? 1 : 0) << '\n';
         Process child;
         STARTUPINFOW startupInfo{sizeof(startupInfo)};
@@ -556,7 +558,11 @@ int testShutdown(const std::filesystem::path& executable) {
             waitFor([&] { return WaitForSingleObject(child.info.hProcess, 0) == WAIT_OBJECT_0; },
                     "Abser process remained alive after close", 5000);
             DWORD status = STILL_ACTIVE;
-            require(GetExitCodeProcess(child.info.hProcess, &status) && !status, "Abser crashed during shutdown");
+            require(GetExitCodeProcess(child.info.hProcess, &status), "Missing Abser exit code");
+            if (status) {
+                std::cerr << "Abser exit code 0x" << std::hex << status << std::dec << std::endl;
+                throw std::runtime_error("Abser exited abnormally during shutdown");
+            }
         };
         if (scenario == drag) {
             RECT window{}, target{};

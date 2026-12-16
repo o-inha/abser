@@ -285,7 +285,7 @@ struct App {
         RECT area{}, previewArea{};
         bool dragging = false, resume = false, fromPreview = false;
     } filePress;
-    bool externalDrag = false, dragDockHold = false;
+    bool externalDrag = false, dragDockHold = false, closeAfterDrag = false;
     HBITMAP displayedImage{};
     DWORD launchedPid = 0;
     std::wstring savedSelection, addressAtScanStart;
@@ -1656,8 +1656,8 @@ struct App {
     void beginDrag(const std::wstring& value) {
         DragAcceptFiles(window, FALSE);
         auto result = dragFile(window, value);
-        // The Shell ran a nested message loop. It can dispatch WM_CLOSE and
-        // consume WM_QUIT before returning to the main loop.
+        // The Shell ran a nested message loop. Leave the source controls
+        // intact until the original mouse event has finished dispatching.
         if (closing) {
             PostQuitMessage(0);
             return;
@@ -1673,6 +1673,11 @@ struct App {
         }
         DragAcceptFiles(window, TRUE);
         externalDrag = false;
+        if (closeAfterDrag) {
+            closeAfterDrag = false;
+            PostMessageW(window, WM_CLOSE, 0, 0);
+            return;
+        }
         if (smokeTest) {
             SetPropW(window, L"Abser.Smoke.DragResult",
                      reinterpret_cast<HANDLE>(static_cast<UINT_PTR>(static_cast<uint32_t>(result.result))));
@@ -3549,6 +3554,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     }
     case WM_CLOSE:
         if (a->closing) return 0;
+        if (a->externalDrag) {
+            a->closeAfterDrag = true;
+            if (HWND capture = GetCapture()) PostMessageW(capture, WM_CANCELMODE, 0, 0);
+            return 0;
+        }
         a->closing = true;
         a->animations.cancel();
         a->jobs.requestStop();
