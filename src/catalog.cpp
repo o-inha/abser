@@ -185,6 +185,7 @@ constexpr std::pair<const char*, bool Settings::*> toggles[] = {
                                                                 {"grid", &Settings::grid},
                                                                 {"autoSyncFolder", &Settings::autoSyncFolder},
                                                                 {"retrieveThumbnails", &Settings::retrieveThumbnails},
+                                                                {"animatedThumbnails", &Settings::animatedThumbnails},
                                                                 {"showDate", &Settings::showDate},
                                                                 {"truncate", &Settings::truncate}};
 

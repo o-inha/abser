@@ -86,6 +86,7 @@ struct Settings {
     bool alignNameRight = false, alignDateRight = false;
     bool pauseOnBlur = true, grid = true, autoSyncFolder = false;
     bool retrieveThumbnails = false;
+    bool animatedThumbnails = true;
     bool showDate = false, truncate = true;
     int perRow = 0, lastColor = -1;
     int previewMaxSize = 320; // logical pixels at 96 DPI

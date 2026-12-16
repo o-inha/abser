@@ -384,7 +384,7 @@ void testBrowser(const fs::path& root) {
     auto scan = scanDirectory(asWide(dir), data, MediaMode::Video);
     require(scan.files.size() == 2 && scan.files[0].name == L"clip2.MP4" && scan.files[1].name == L"clip10.mov",
             "Video enumeration failed");
-    require(s.pauseOnBlur && !s.autoSyncFolder && !s.retrieveThumbnails && s.previewLimit == PreviewLimit::LongestSide && s.grid && s.truncate && !s.showDate &&
+    require(s.pauseOnBlur && !s.autoSyncFolder && !s.retrieveThumbnails && s.animatedThumbnails && s.previewLimit == PreviewLimit::LongestSide && s.grid && s.truncate && !s.showDate &&
                 !s.perRow && s.previewMaxSize == 320,
             "View defaults changed");
     require(previewHeightLimit(320, 16. / 9, PreviewLimit::LongestSide) == 180 &&
@@ -423,6 +423,7 @@ void testBrowser(const fs::path& root) {
     s.previewLimit = PreviewLimit::Width;
     s.autoSyncFolder = true;
     s.retrieveThumbnails = true;
+    s.animatedThumbnails = false;
     s.truncate = false;
     s.showDate = true;
     s.perRow = 3;
@@ -467,7 +468,7 @@ void testBrowser(const fs::path& root) {
     require(legacy.load() && !legacy.settings.videoSize.enlarged && !legacy.settings.videoSize.height,
             "Invalid player size was accepted");
     require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid &&
-                r.previewLimit == PreviewLimit::Width && r.autoSyncFolder && r.retrieveThumbnails && !r.truncate && r.showDate && r.perRow == 3 &&
+                r.previewLimit == PreviewLimit::Width && r.autoSyncFolder && r.retrieveThumbnails && !r.animatedThumbnails && !r.truncate && r.showDate && r.perRow == 3 &&
                 r.lastColor == 8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur,
             "View preferences not restored");
     require(gridColumns(264, 264, 520, 0) == 1 && gridColumns(527, 264, 520, 0) == 1 &&

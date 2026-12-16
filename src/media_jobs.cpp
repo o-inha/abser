@@ -565,6 +565,12 @@ void MediaJobs::download(const std::wstring& path, bool forPlayback) {
         p.sync[lane] = std::thread([&p, lane] { p.syncFiles(lane); });
     p.wake.notify_all();
 }
+bool MediaJobs::foregroundIdle() const {
+    auto& p = *impl_;
+    std::lock_guard<std::mutex> lock(p.mutex);
+    return p.queue[0].empty() && p.queue[1].empty() && p.active[0].empty() &&
+           p.active[1].empty() && p.ready.empty() && p.temporary.empty() && p.downloading.empty();
+}
 bool MediaJobs::busy() const {
     return !impl_->downloading.empty() || !impl_->temporary.empty();
 }

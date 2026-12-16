@@ -42,6 +42,7 @@ class MediaJobs {
     void inspectVisible(std::vector<MediaRequest> viewport);
     std::vector<MediaRequest> changedAvailability();
     bool busy() const;
+    bool foregroundIdle() const;
     bool downloading(const std::wstring& path) const;
     void retryImage(const std::wstring& path);
 

@@ -21,6 +21,7 @@ class Grid {
     HWND window{};
     std::function<const FileEntry*(int)> entry;
     std::function<int()> selected;
+    std::function<bool(int)> sectionEnd;
     std::function<void(HDC, int, const Tile&)> render;
     std::function<void(int, Hit, POINT)> click;
     std::function<void(HDC, RECT)> empty;

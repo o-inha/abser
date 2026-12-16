@@ -20,6 +20,8 @@ class PlayerView {
     HWND surface{};
     std::function<void()> sizeChanged;
     std::function<HWND()> browser;
+    std::function<void(HWND, POINT)> filePress;
+    std::function<bool(HWND, UINT, WPARAM, LPARAM)> fileMouse;
 
   private:
     HWND owner{}, clipWindow{}, overflow{}, bar{}, zoom{}, status{};

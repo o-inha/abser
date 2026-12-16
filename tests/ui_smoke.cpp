@@ -263,8 +263,39 @@ void testFileDrag(Process& process, HWND list, const std::filesystem::path& expe
     // Retain the rapid-click gesture, then stop so the following held press
     // must itself start playback before its button-up or any drag movement.
     clickScreen(source); pumpFor(80);
+    key(list, VK_DOWN);
+    waitFor([&] { return SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == 1; },
+            "Could not select the different file before drag");
     key(list, VK_ESCAPE);
     waitAudioState(process, 1, "Could not stop audio before testing a held filename press");
+    if (cancel) {
+        moveScreen(source); mouseButton(MOUSEEVENTF_LEFTDOWN);
+        try {
+            waitAudioState(process, 3, "Internal drag did not start playback");
+            pumpFor(220);
+            const auto time = SendMessageW(process.window, WM_APP + 5, 18, 0);
+            moveScreen({source.x + std::max(25, GetSystemMetrics(SM_CXDRAG) + 4), source.y + 2});
+            waitAudioState(process, 4, "Internal drag did not pause playback");
+            const auto paused = SendMessageW(process.window, WM_APP + 5, 18, 0);
+            require(paused >= time - 40, "Drag pause reset playback position");
+            mouseButton(MOUSEEVENTF_LEFTUP);
+            waitAudioState(process, 3, "Releasing inside file area did not resume playback");
+            require(SendMessageW(process.window, WM_APP + 5, 18, 0) >= paused - 40,
+                    "Internal drag release restarted playback");
+            clickScreen(source);
+            pumpFor(70);
+            require(SendMessageW(process.window, WM_APP + 5, 18, 0) >= paused - 40,
+                    "Clicking current audio restarted playback");
+        } catch (...) {
+            mouseButton(MOUSEEVENTF_LEFTUP);
+            throw;
+        }
+        key(list, VK_DOWN);
+        waitFor([&] { return SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == 1; },
+                "Could not reselect the different file before drag");
+        key(list, VK_ESCAPE);
+        waitAudioState(process, 1, "Could not stop audio before external drag");
+    }
     moveScreen(source); mouseButton(MOUSEEVENTF_LEFTDOWN);
     try {
         // A held click must already play; only crossing the drag threshold pauses.
@@ -714,14 +745,16 @@ int run(const std::filesystem::path& executable) {
     button(111);
     HWND settings = getPopup();
     captureWindow(settings, L"ui-smoke-settings.bmp");
-    require(!query(22) && !query(27) && query(26) == 0, "Cloud download or preview defaults changed");
-    menuClick(settings, 15);
+    require(!query(22) && !query(27) && query(26) == 0 && query(31), "Cloud or preview defaults changed");
+    menuClick(settings, 12);
+    require(!query(31), "Animated thumbnails setting did not disable");
+    menuClick(settings, 16);
     require(query(27), "Folder auto-sync did not enable");
-    menuClick(settings, 15);
+    menuClick(settings, 16);
     require(!query(27), "Folder auto-sync did not disable");
-    menuClick(settings, 16);
+    menuClick(settings, 17);
     require(query(22), "Temporary thumbnail retrieval did not enable");
-    menuClick(settings, 16);
+    menuClick(settings, 17);
     require(!query(22), "Temporary thumbnail retrieval did not disable");
     menuClick(settings, 4);
     require(!IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
@@ -970,8 +1003,10 @@ int run(const std::filesystem::path& executable) {
     auto bodyPoint = POINT{(picture.left + picture.right) / 2, (picture.top + picture.bottom) / 2};
     const auto clickedPosition = query(9);
     clickScreen(bodyPoint);
-    waitAudioState(process, 4, "Clicking playing thumbnail must pause");
-    require(query(9) >= clickedPosition - 120, "Clicking playing thumbnail reset the time");
+    waitFor([&] { return audioState(process) == 3 && query(9) > clickedPosition + 80; },
+            "Clicking the playing thumbnail interrupted or restarted playback");
+    key(grid, VK_SPACE);
+    waitAudioState(process, 4, "Space did not pause playing thumbnail");
     const auto pausedPosition = query(9);
     clickScreen(bodyPoint);
     waitAudioState(process, 3, "Clicking paused thumbnail must resume");
@@ -1065,6 +1100,37 @@ int run(const std::filesystem::path& executable) {
     require(query(8) && picture.top >= viewport.bottom && viewport.bottom < full.bottom && IsWindowVisible(surface),
             "Video did not dock when scrolled out of view");
     require(IsWindowVisible(bar), "Docked seek bar missing");
+    key(grid, 'P');
+    waitFor([&] { return !query(28); }, "Auto-pause could not be disabled for native video drag");
+    {
+        const auto playingFile = videos / L"Example long video filename with a number 1.mp4";
+        RECT appRect{}; GetWindowRect(process.window, &appRect);
+        const auto anchorRow = query(2);
+        const auto anchorTop = query(32, anchorRow);
+        DropWindow sink(appRect, DROPEFFECT_COPY, {}, playingFile);
+        RECT target{}; GetWindowRect(sink.window, &target);
+        POINT destination{(target.left + target.right) / 2, (target.top + target.bottom) / 2};
+        RECT videoRect{}; GetWindowRect(surface, &videoRect);
+        POINT source{(videoRect.left + videoRect.right) / 2, (videoRect.top + videoRect.bottom) / 2};
+        focusControl(process.window, grid);
+        moveScreen(source); mouseButton(MOUSEEVENTF_LEFTDOWN);
+        try {
+            moveScreen(destination);
+            waitFor([&] { return sink.target->entered; }, "Could not drag the docked video to native drop target", 4000);
+            mouseButton(MOUSEEVENTF_LEFTUP);
+            waitFor([&] { return sink.target->dropped && !GetPropW(process.window, L"Abser.Smoke.DragActive"); },
+                    "Docked video drop did not complete", 4000);
+            require(sink.target->matchedSource, "Docked player dragged the wrong video");
+            require(query(8) && query(32, anchorRow) == anchorTop && count() == 14,
+                    "Dragging the docked video shifted the file list");
+            waitAudioState(process, 4, "Docked file drag did not pause");
+        } catch (...) { mouseButton(MOUSEEVENTF_LEFTUP); throw; }
+        focusControl(process.window, grid);
+        key(grid, VK_SPACE);
+        waitAudioState(process, 3, "Docked video did not resume after drag");
+    }
+    key(grid, 'P');
+    waitFor([&] { return query(28); }, "Auto-pause could not be restored after native video drag");
     clickControl(surface);
     require(query(13), "Docked video did not enlarge");
     RECT dockedLarge{};
@@ -1216,6 +1282,11 @@ int run(const std::filesystem::path& executable) {
     require(!IsWindowVisible(grid) && IsWindowVisible(list) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 5,
             "Video Details needs five columns in a local folder");
     dismiss(settings);
+    focusControl(process.window, list);
+    key(list, 'B');
+    waitFor([&]{return IsWindowVisible(grid) && !IsWindowVisible(list);}, "B did not switch to Thumbnails");
+    key(grid, 'B');
+    waitFor([&]{return IsWindowVisible(list) && !IsWindowVisible(grid);}, "B did not switch to Details");
     captureWindow(process.window, L"ui-smoke-video-details.bmp");
     waitFor([&] { return query(4, 1) != 0; }, "Windows did not supply a thumbnail for local MP4", 5000);
     require(query(8) && IsWindowVisible(surface), "Details view did not show the active player");
@@ -1226,10 +1297,15 @@ int run(const std::filesystem::path& executable) {
             "Audio mode did not hide video");
     // The native MOVE above took one file out of the audio folder.
     openByEnter(process, path, list, audio, kFixtureCount - 1);
+    SendMessageW(list, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-4 * WHEEL_DELTA)), 0);
+    pumpFor(230);
+    const auto audioTabTop = SendMessageW(list, LVM_GETTOPINDEX, 0, 0);
+    require(audioTabTop > 0, "Could not scroll Audio tab before switching");
     key(list, '2');
     waitFor([&] { return count() == 14; }, "2 did not jump to remembered Video path");
     key(grid, '1');
-    waitFor([&] { return count() == kFixtureCount - 1; }, "1 did not jump to remembered Audio path");
+    waitFor([&] { return count() == kFixtureCount - 1 && !query(14); }, "1 did not jump to remembered Audio path");
+    require(SendMessageW(list, LVM_GETTOPINDEX, 0, 0) == audioTabTop, "Audio tab lost its scroll position");
     // NTFS can represent an offline placeholder even on a runner with no
     // provider credentials. Test discovery, cache-only browsing and routing
     // status clicks independently from a live provider transfer.
@@ -1296,9 +1372,18 @@ int run(const std::filesystem::path& executable) {
     require(SendMessageW(list, LVM_GETTOPINDEX, 0, 0) == nestedTop + 1 && query(15) == 1,
             "Refresh did not keep the same Details row anchored after inserting a file above");
     std::filesystem::remove(nested / L"Child" / L"Grandchild" / L"ZZ insert.wav");
-    button(108);
-    waitFor([&] { return count() == 37 && !query(14); }, "Refresh did not remove the nested file");
-    require(SendMessageW(list, LVM_GETTOPINDEX, 0, 0) == nestedTop, "Button refresh lost the Details anchor");
+    focusControl(process.window, list);
+    INPUT refresh[4]{};
+    for (auto& i : refresh) i.type = INPUT_KEYBOARD;
+    refresh[0].ki.wVk = VK_CONTROL; refresh[1].ki.wVk = 'R';
+    refresh[2].ki.wVk = 'R'; refresh[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    refresh[3].ki.wVk = VK_CONTROL; refresh[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    require(SendInput(4, refresh, sizeof(INPUT)) == 4, "Could not send Ctrl+R");
+    waitFor([&] { return count() == 37 && !query(14); }, "Ctrl+R did not remove the nested file");
+    require(SendMessageW(list, LVM_GETTOPINDEX, 0, 0) == nestedTop, "Ctrl+R refresh lost the Details anchor");
+    key(list, VK_BACK);
+    pumpFor(100);
+    require(count() == 37 && !query(14), "Backspace accidentally navigated to parent folder");
     HWND headers=childControl(process.window,119);
     RECT fixed{};
     GetWindowRect(headers,&fixed);
@@ -1339,6 +1424,41 @@ int run(const std::filesystem::path& executable) {
     calendar = openCalendar();
     calendarClick(calendar, 60, 360);
     waitFor([&] { return count() == 37; }, "Clear date filter failed");
+    {
+        // Name ascending: Another, Child, Grandchild, timestamp, Sound 0..31, root file.
+        if (query(20) != 2) {
+            key(list, 'N');
+            waitFor([&] { return query(20) == 2; }, "Could not sort nested move fixture");
+        }
+        const int row = 16;
+        const auto sourceFile = nested / L"Child" / L"Grandchild" / L"Sound 12.wav";
+        const auto movedFile = root / L"Moved nested Sound 12.wav";
+        SendMessageW(list, LVM_ENSUREVISIBLE, row, FALSE);
+        pumpFor(100);
+        RECT rowRect = remoteRect(process, list, LVM_GETITEMRECT, row);
+        POINT source{MulDiv(100, dpi, 96), (rowRect.top + rowRect.bottom) / 2};
+        ClientToScreen(list, &source);
+        const auto topBefore = SendMessageW(list, LVM_GETTOPINDEX, 0, 0);
+        RECT appRect{}; GetWindowRect(process.window, &appRect);
+        DropWindow sink(appRect, DROPEFFECT_MOVE, movedFile, sourceFile);
+        RECT target{}; GetWindowRect(sink.window, &target);
+        POINT destination{(target.left + target.right) / 2, (target.top + target.bottom) / 2};
+        focusControl(process.window, list);
+        moveScreen(source); mouseButton(MOUSEEVENTF_LEFTDOWN);
+        try {
+            moveScreen(destination);
+            waitFor([&] { return sink.target->entered; }, "Nested file did not enter native drop target", 4000);
+            mouseButton(MOUSEEVENTF_LEFTUP);
+            waitFor([&] { return sink.target->dropped && count() == 36; }, "Nested MOVE did not remove only the moved file", 4000);
+            require(sink.target->matchedSource && std::filesystem::exists(movedFile) && !std::filesystem::exists(sourceFile),
+                    "Nested file move supplied the wrong file");
+            require(SendMessageW(list, LVM_GETTOPINDEX, 0, 0) == topBefore && !query(14),
+                    "Nested move reset the scroll position or rescanned the folder");
+            wchar_t address[32768]{};
+            SendMessageW(path, WM_GETTEXT, 32768, reinterpret_cast<LPARAM>(address));
+            require(nested.wstring() == address, "Nested move changed the root path");
+        } catch (...) { mouseButton(MOUSEEVENTF_LEFTUP); throw; }
+    }
     std::filesystem::create_directories(videos / L"Subvideos");
     std::filesystem::create_directories(videos / L"Empty");
     for(int i=0;i<24;++i)makeVideo(videos/L"Subvideos"/(L"Movie "+std::to_wstring(i)+L".mp4"),false);
@@ -1396,7 +1516,7 @@ int run(const std::filesystem::path& executable) {
     openByEnter(process, path, list, batch, 40, grid);
     button(111);
     settings = getPopup();
-    menuClick(settings, 16);
+    menuClick(settings, 17);
     dismiss(settings);
     require(query(25, 0) == 1 && query(25, 39) == 40, "Retrieval did not order the browser by file size");
     // Ordinary offline test attributes are ineligible for hydration. Visiting
@@ -1404,7 +1524,7 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(24, 39); }, "Retrieval stopped at the viewport", 20000);
     button(111);
     settings = getPopup();
-    menuClick(settings, 16);
+    menuClick(settings, 17);
     dismiss(settings);
     SetFileAttributesW(remoteClip.c_str(), FILE_ATTRIBUTE_NORMAL);
     openByEnter(process, path, list, videos, 17, grid);

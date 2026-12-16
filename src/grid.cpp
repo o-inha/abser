@@ -100,8 +100,9 @@ void Grid::endResize() {
 }
 Grid::Tile Grid::tile(int index) const {
     int row = rowFor(index), col = index - firstIn(row), count = entry(index)->directory ? 1 : across;
-    const int gap = scale(5), edge = scale(5), w = width - 2 * edge;
-    RECT cell{edge + col * w / count, topOf(row) - offset, edge + (col + 1) * w / count, topOf(row + 1) - offset};
+    const int gap = scale(5), edge = scale(5), indent = entry(index)->parent ? scale(6) : 0;
+    const int w = width - 2 * edge - indent;
+    RECT cell{edge + indent + col * w / count, topOf(row) - offset, edge + indent + (col + 1) * w / count, topOf(row + 1) - offset};
     InflateRect(&cell, -scale(2), -scale(2));
     if (entry(index)->directory)
         return {{0, topOf(row) - offset, width, topOf(row + 1) - offset}, {}, {}, {}, {}};
@@ -171,7 +172,7 @@ void Grid::layout(RECT area, int scaleDpi, HFONT font, HFONT smallFont, const Se
                 for (int i = firstIn(row); i < std::min(items, firstIn(row + 1)); ++i) {
                     const auto* f = entry(i);
                     if (!f) continue;
-                    const int col = i - firstIn(row), content = width - 2 * scale(5);
+                    const int col = i - firstIn(row), content = width - 2 * scale(5) - (f->parent ? scale(6) : 0);
                     const int cellWidth = (col + 1) * content / across - col * content / across - 2 * scale(7);
                     auto cap = thumbnailCaption(dc, *f, s, std::max(1, cellWidth - (categories ? scale(19) : 0)),
                                                 dpi, font, smallFont);
@@ -243,8 +244,17 @@ void Grid::paint(HDC dc) {
         return;
     }
     auto [first, last] = range();
-    for (int i = first; i < last; ++i)
-        render(dc, i, tile(i));
+    RECT dirty{};
+    GetClipBox(dc, &dirty);
+    for (int i = first; i < last; ++i) {
+        auto t = tile(i);
+        RECT intersection{};
+        if (IntersectRect(&intersection, &t.cell, &dirty)) render(dc, i, t);
+        if (sectionEnd && sectionEnd(i)) {
+            const int y = topOf(rowFor(i) + 1) - offset - 1;
+            line(dc, scale(5), y, width - scale(5), y, SURFACE);
+        }
+    }
     if (maxOffset())
         fill(dc, thumb(), drag < 0 ? RGB(88, 96, 103) : MUTED);
 }
