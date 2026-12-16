@@ -96,6 +96,7 @@ class FolderWorker {
     uint64_t request(std::wstring path, const MetadataStore& store, std::unordered_set<std::wstring> reopen) {
         std::lock_guard<std::mutex> lock(mutex_);
         requests_.clear();
+        extraProbes_.clear();
         requests_.push_back({0, std::move(path)});
         store_ = store;
         reopen_ = std::move(reopen);
@@ -109,6 +110,11 @@ class FolderWorker {
         requests_.push_back({section, path});
         cv_.notify_one();
     }
+    void probe(const std::wstring& path) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        extraProbes_.push_back(path);
+        cv_.notify_one();
+    }
     void setView(const Settings& s) {
         std::lock_guard<std::mutex> lock(mutex_);
         durations_ = needsDuration(s);
@@ -119,7 +125,7 @@ class FolderWorker {
   private:
     static bool needsDuration(const Settings& s) {
         return !s.image() &&
-               (s.sortColumn == SortColumn::Duration || (!(s.video() && s.grid) && s.shows(SortColumn::Duration)));
+               (s.video() || s.sortColumn == SortColumn::Duration || s.shows(SortColumn::Duration));
     }
     void run() {
         struct ComApartment {
@@ -144,7 +150,7 @@ class FolderWorker {
             std::unordered_set<std::wstring> reopen;
             {
                 std::unique_lock<std::mutex> lock(mutex_);
-                cv_.wait(lock, [&] { return quit_ || !requests_.empty() || (durations_ && !probes.empty()); });
+                cv_.wait(lock, [&] { return quit_ || !requests_.empty() || (durations_ && (!probes.empty() || !extraProbes_.empty())); });
                 if (quit_)
                     return;
                 if (!requests_.empty()) {
@@ -156,6 +162,9 @@ class FolderWorker {
                         reopen = std::move(reopen_);
                         probes.clear();
                     }
+                } else {
+                    for (auto& path : extraProbes_) probes.push_back({std::move(path), Availability::Synced});
+                    extraProbes_.clear();
                 }
             }
             if (!request.second.empty()) {
@@ -191,7 +200,8 @@ class FolderWorker {
                     if (generation_.load() != generation) continue;
                 }
                 for (const auto& file : scan->result.files)
-                    if (!store.settings.image() && !file.directory && file.availability != Availability::OnlineOnly)
+                    if (!store.settings.image() && !file.directory &&
+                        (store.settings.video() || file.availability != Availability::OnlineOnly))
                         probes.push_back({file.path, file.availability});
                 if (PostMessageW(window_, WM_SCAN, 0, reinterpret_cast<LPARAM>(scan.get())))
                     scan.release();
@@ -208,9 +218,12 @@ class FolderWorker {
                 }
                 auto file = std::move(probes.front());
                 probes.pop_front();
-                if (file.availability == Availability::Synced && recallRequired(GetFileAttributesW(file.path.c_str())))
-                    continue;
-                const double duration = store.settings.video() ? videoDuration(file.path) : probeDuration(file.path);
+                const bool remote = file.availability == Availability::OnlineOnly ||
+                    (file.availability == Availability::Synced && recallRequired(GetFileAttributesW(file.path.c_str())));
+                const double duration = store.settings.video()
+                    ? (remote ? cachedVideoDuration(store.dataFile().parent_path() / L"Thumbnails", file.path)
+                              : videoDuration(file.path))
+                    : (remote ? -1 : probeDuration(file.path));
                 batch->values.emplace_back(std::move(file.path), duration);
                 if (batch->values.size() >= 16 ||
                     std::chrono::steady_clock::now() - start > std::chrono::milliseconds(140))
@@ -228,6 +241,7 @@ class FolderWorker {
     std::atomic<uint64_t> generation_{0};
     std::atomic<bool> durations_{true};
     std::deque<std::pair<size_t, std::wstring>> requests_;
+    std::vector<std::wstring> extraProbes_;
     MetadataStore store_;
     std::unordered_set<std::wstring> reopen_;
     std::thread thread_;
@@ -256,7 +270,7 @@ struct App {
     std::unordered_map<std::wstring, size_t> fileIndex;
     uint64_t generation = 0;
     bool suppressSelection = false, ready = false, loading = false, closing = false;
-    bool durationSortDirty = false, sizeOrder = false;
+    bool durationSortDirty = false, durationCaptionDirty = false, sizeOrder = false;
     HWND imagePopup{};
     std::wstring enlargedImage, activityTitle;
     std::wstring folder, notice;
@@ -551,7 +565,7 @@ struct App {
         });
     }
     void planThumbnails() {
-        if (retrievesThumbnails()) jobs.planRetrieval(files, visible);
+        if (retrievesThumbnails()) jobs.planRetrieval(files, visible, store.settings.video());
         else jobs.planRetrieval(files, {});
     }
     void rebuild(bool sort = true, bool reset = false, bool preserve = false) {
@@ -591,7 +605,7 @@ struct App {
             ListView_EnsureVisible(list, 0, FALSE);
         suppressSelection = false;
         if (thumbnails()) {
-            grid.layout(view, dpi, font, store.settings, static_cast<int>(visible.size()), cloud, reset, preserve);
+            grid.layout(view, dpi, font, smallFont, store.settings, static_cast<int>(visible.size()), cloud, reset, preserve);
             if (reset && !preserve && restore >= 0)
                 ensureRow(restore);
         }
@@ -1101,8 +1115,8 @@ struct App {
                     {Option::Title, L"CLOUD FILES"},
                     {Option::Hint, L"These settings apply only when the folder is located on a cloud drive (Dropbox, Google Drive, OneDrive, etc.)", 0, 0, {}, false, 2},
                     {Option::Toggle, L"Auto-sync all files when opening a folder", 3, s.autoSyncFolder},
-                    {Option::Toggle, L"Auto-retrieve thumbnails", 14, s.retrieveThumbnails},
-                    {Option::Hint, L"Temporarily download files for thumbnail generation"},
+                    {Option::Toggle, L"Auto-retrieve thumbnails and metadata", 14, s.retrieveThumbnails},
+                    {Option::Hint, L"Temporarily download files for thumbnails and video durations"},
                     {Option::Title, L"KEYBOARD SHORTCUTS"},
                     {Option::Hint, L"1: Audio  ·  2: Video  ·  3: Image  ·  Ctrl+O: Open folder  ·  Ctrl+D: Save this location  ·  Space: Play/pause  ·  Up/down: Move in file list  ·  +/-: Toggle large preview  ·  Ctrl+N: New window  ·  Ctrl+F: Search  ·  Ctrl+L: Path  ·  P: Auto-pause  ·  C: Categories  ·  N: Sort filename  ·  D: Sort date  ·  F5: Refresh  ·  Backspace / Alt+Up: Parent folder  ·  Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  Left/right, Home/End, PgUp/PgDn: Thumbnail navigation", 0, 0, {}, false, 8}
                 };
@@ -1518,8 +1532,7 @@ struct App {
             if (playback.durationSeconds > 0 && playback.durationSeconds != before.durationSeconds) {
                 auto it = fileIndex.find(playback.path);
                 if (it != fileIndex.end()) {
-                    files[it->second].duration = playback.durationSeconds;
-                    InvalidateRect(list, nullptr, FALSE);
+                    setDuration(it->second, playback.durationSeconds);
                 }
             }
         } else {
@@ -1637,9 +1650,21 @@ struct App {
         videoView.place(box, clip, picture, docked, synced, previewHeightLimit(scale(store.settings.previewMaxSize), aspect, store.settings.previewLimit), dpi);
     }
     ULONGLONG lastSpin = 0, lastInspect = 0;
+    void setDuration(size_t index, double seconds) {
+        if (seconds < 0 || !std::isfinite(seconds) || files[index].duration == seconds) return;
+        files[index].duration = seconds;
+        if (store.settings.sortColumn == SortColumn::Duration) durationSortDirty = true;
+        if (thumbnails()) durationCaptionDirty = true;
+        else InvalidateRect(list, nullptr, FALSE);
+    }
     void jobsTick() {
         std::vector<DownloadResult> results;
-        bool repaint = jobs.collect(results);
+        std::vector<DurationResult> durations;
+        bool repaint = jobs.collect(results, durations);
+        for (const auto& result : durations) {
+            auto it = fileIndex.find(result.path);
+            if (it != fileIndex.end()) setDuration(it->second, result.seconds);
+        }
         auto warning = jobs.retrievalWarning();
         if (!warning.empty() && !closing) {
             store.settings.retrieveThumbnails = false;
@@ -1680,6 +1705,7 @@ struct App {
                     continue;
                 auto& file = files[it->second];
                 file.availability = item.onlineOnly ? Availability::OnlineOnly : Availability::Synced;
+                if (!item.onlineOnly && store.settings.video() && file.duration < 0) worker->probe(file.path);
                 if (!item.onlineOnly && awaiting == item.path) {
                     awaiting.clear();
                     playback = {};
@@ -1701,6 +1727,7 @@ struct App {
             repaint = true;
             if (result.success) {
                 file.availability = Availability::Synced;
+                if (store.settings.video() && file.duration < 0 && !loading) worker->probe(file.path);
                 jobs.retryImage(result.path);
                 priority(true);
             } else {
@@ -2192,23 +2219,31 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
         drawStatus(a, dc, t.status, *e);
     }
     auto label = t.label;
-    {
-        SelectObject(dc, a.font);
-        if (s.truncate) {
-            auto value =
-                abbreviate(e->name, label.right - label.left, [&](const auto& text) { return measure(dc, text); });
-            textDraw(dc, value, label, TEXT, DT_TOP | DT_SINGLELINE);
-            label.top += a.scale(17);
-        } else {
-            RECT height = label;
-            DrawTextW(dc, e->name.c_str(), -1, &height, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
-            textDraw(dc, e->name, label, TEXT, DT_TOP | DT_WORDBREAK | DT_EDITCONTROL);
-            label.top = std::max(label.top + a.scale(17), height.bottom);
-        }
+    const auto cap = thumbnailCaption(dc, *e, s, label.right - label.left, a.dpi, a.font, a.smallFont);
+    RECT name = label;
+    name.bottom = name.top + cap.nameHeight;
+    if (!cap.duration.empty() && !cap.durationSecond)
+        name.right -= cap.durationWidth + a.scale(8);
+    SelectObject(dc, a.font);
+    if (s.truncate) {
+        auto value = abbreviate(e->name, name.right - name.left, [&](const auto& text) { return measure(dc, text); });
+        textDraw(dc, value, name, TEXT, DT_TOP | DT_SINGLELINE);
+    } else {
+        textDraw(dc, e->name, name, TEXT, DT_TOP | DT_WORDBREAK | DT_EDITCONTROL);
     }
+    SelectObject(dc, a.smallFont);
+    RECT second = label;
+    second.top += cap.nameHeight;
+    second.bottom = second.top + a.scale(16);
     if (s.showDate) {
-        SelectObject(dc, a.smallFont);
-        textDraw(dc, modifiedText(e->modified), label, MUTED, DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+        RECT date = second;
+        if (cap.durationSecond) date.right -= cap.durationWidth + a.scale(8);
+        textDraw(dc, modifiedText(e->modified), date, MUTED, DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+    }
+    if (!cap.duration.empty()) {
+        RECT duration = cap.durationSecond ? second : label;
+        duration.bottom = duration.top + a.scale(cap.durationSecond ? 16 : 17);
+        textDraw(dc, cap.duration, duration, MUTED, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
     }
 }
 void drawCell(App& a, NMLVCUSTOMDRAW* cd) {
@@ -2327,7 +2362,7 @@ void layout(App& a) {
     ShowWindow(a.scrollbars.host(), a.thumbnails() ? SW_HIDE : SW_SHOWNA);
     ShowWindow(a.grid.window, a.thumbnails() ? SW_SHOWNA : SW_HIDE);
     if (a.thumbnails())
-        a.grid.layout(a.view, a.dpi, a.font, s, static_cast<int>(a.visible.size()), a.cloud);
+        a.grid.layout(a.view, a.dpi, a.font, a.smallFont, s, static_cast<int>(a.visible.size()), a.cloud);
     else
         a.scrollbars.layout(a.view, a.dpi);
     a.updatePins();
@@ -3143,12 +3178,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         for (const auto& value : result->values) {
             auto found = a->fileIndex.find(value.first);
             if (found != a->fileIndex.end() && value.second >= 0)
-                a->files[found->second].duration = value.second;
+                a->setDuration(found->second, value.second);
         }
-        if (a->store.settings.sortColumn == SortColumn::Duration)
-            a->durationSortDirty = true;
-        if (!a->thumbnails())
-            InvalidateRect(a->list, nullptr, FALSE);
         return 0;
     }
     case WM_AUDIO:
@@ -3186,6 +3217,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (wParam == 25) {
             const auto* file = a->entry(int(lParam));
             return file ? static_cast<LRESULT>(file->sizeBytes) : -1;
+        }
+        if (wParam == 30) {
+            const auto* file = a->entry(int(lParam));
+            return file && file->duration >= 0 ? static_cast<LRESULT>(std::lround(file->duration * 1000)) : -1;
         }
         if (wParam == 26) return static_cast<int>(a->store.settings.previewLimit);
         if (wParam == 27) return a->store.settings.autoSyncFolder;
@@ -3254,10 +3289,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         else if (wParam == TIMER_UI) {
             a->updateAudio();
             a->jobsTick();
-            if (a->durationSortDirty) {
-                a->durationSortDirty = false;
+            if (a->durationSortDirty || a->durationCaptionDirty) {
+                const bool sort = a->durationSortDirty;
+                a->durationSortDirty = a->durationCaptionDirty = false;
                 const auto anchor = a->captureAnchor();
-                a->rebuild(true, false, true);
+                a->rebuild(sort, false, true);
                 a->restoreAnchor(anchor);
             }
         }

@@ -11,6 +11,8 @@ struct MediaRequest {
     unsigned pixels = 448;
 };
 
+struct DurationResult { std::wstring path; double seconds; };
+
 struct DownloadResult {
     std::wstring path;
     bool success;
@@ -25,7 +27,7 @@ class MediaJobs {
     void setCacheFolder(std::filesystem::path folder);
     void shutdown();
     void clearImages();
-    void planRetrieval(const std::vector<FileEntry>& files, const std::vector<size_t>& filtered);
+    void planRetrieval(const std::vector<FileEntry>& files, const std::vector<size_t>& filtered, bool video = false);
     void retrieveNext(bool enabled);
     const wchar_t* activityLabel(const std::wstring& path) const;
     std::wstring activity() const;
@@ -34,7 +36,7 @@ class MediaJobs {
     std::wstring retrievalWarning();
     void prioritize(const std::vector<MediaRequest>& viewport, const std::wstring& selected);
     HBITMAP image(const std::wstring& path);
-    bool collect(std::vector<DownloadResult>& results);
+    bool collect(std::vector<DownloadResult>& results, std::vector<DurationResult>& durations);
     void download(const std::wstring& path, bool forPlayback = false);
     void cancelPreviewDownload();
     void inspectVisible(std::vector<MediaRequest> viewport);
@@ -48,4 +50,5 @@ class MediaJobs {
     std::unique_ptr<Impl> impl_;
 };
 double videoDuration(const std::wstring& path);
+double cachedVideoDuration(const std::filesystem::path& folder, const std::wstring& path);
 } // namespace abser

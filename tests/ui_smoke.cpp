@@ -932,6 +932,7 @@ int run(const std::filesystem::path& executable) {
     HWND grid = childControl(process.window, 112), surface = childControl(process.window, 113);
     waitFor([&] { return grid && IsWindowVisible(grid) && count() == 14; }, "Video grid did not load");
     testRefresh(109, videos / L"Example long video filename with a number 1.mp4");
+    waitFor([&] { return query(30, 0) > 0; }, "Video duration missing in thumbnail mode", 6000);
     button(111);
     settings = getPopup();
     SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(8*28+14,dpi,96)));

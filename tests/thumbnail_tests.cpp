@@ -46,15 +46,21 @@ static void basics(const Path& root) {
     check(!key.empty() && !read(key), "empty cache");
     auto image = smallBitmap();
     check(save(key, image.get()), "create JPEG");
+    check(!readDuration(key), "empty metadata cache");
+    check(saveDuration(key, 123.45) && readDuration(key).value_or(0) == 123.45, "persistent duration cache");
+    check(saveDuration(key, -1) && readDuration(key).value_or(0) == -1, "negative probe result cache");
+    check(saveDuration(key, 123.45), "restore duration");
     auto restored = read(cacheFile(cache, source.wstring()));
     BITMAP bm{};
     check(restored && GetObjectW(restored.get(), sizeof(bm), &bm) && bm.bmWidth == 32 && bm.bmHeight == 16,
           "persistent cache didn't restore a valid bitmap");
     std::ofstream(source, std::ios::app) << " more";
-    check(key != cacheFile(cache, source.wstring()), "stale key for changed file");
+    check(key != cacheFile(cache, source.wstring()) && !readDuration(cacheFile(cache, source.wstring())),
+          "stale thumbnail or metadata key for changed file");
     std::ofstream(cache / "unrelated.jpg") << "keep";
     trim(cache, 0);
-    check(fs::exists(cache / "unrelated.jpg") && !fs::exists(key), "trim must touch only cache entries");
+    check(fs::exists(cache / "unrelated.jpg") && !fs::exists(key) && !readDuration(key),
+          "trim must touch only cache entries");
     std::atomic<bool> cancel{false}, keep{false};
     bool extracted = false;
     SetFileAttributesW(source.c_str(), FILE_ATTRIBUTE_OFFLINE);
@@ -145,7 +151,23 @@ static int provider(const Path& root) {
     auto result = retrieve(cache, path.wstring(), cancel, keep, extract, smallBitmap);
     check(result.image && requests == 0 && abser::recallRequired(GetFileAttributesW(path.c_str())),
           "a Windows thumbnail cache hit must bypass every file transfer");
-    result = retrieve(cache, path.wstring(), cancel, keep, extract);
+    bool probed = false;
+    auto duration = [&] {
+        check(!abser::recallRequired(GetFileAttributesW(path.c_str())), "metadata accessed before hydration");
+        probed = true;
+        return 12.5;
+    };
+    result = retrieve(cache, path.wstring(), cancel, keep, extract, smallBitmap, {}, duration);
+    check(probed && result.duration.value_or(-1) == 12.5 && requests > 0 &&
+          abser::recallRequired(GetFileAttributesW(path.c_str())), "cached thumbnail with missing duration");
+    const int metadataTransfers = requests;
+    probed = false;
+    result = retrieve(cache, path.wstring(), cancel, keep, extract, smallBitmap, {}, duration);
+    check(!probed && result.duration.value_or(-1) == 12.5 && requests == metadataTransfers,
+          "cached metadata should not transfer file");
+    trim(cache, 0);
+    result = retrieve(cache, path.wstring(), cancel, keep, extract, {}, {}, duration);
+    check(result.duration.value_or(-1) == 12.5, "duration was not extracted alongside thumbnail");
     std::wcerr << L"requests " << requests.load() << L" flags " << GetFileAttributesW(path.c_str()) << L" "
                << result.warning << L"\n";
     check(result.image && requests > 0 && result.warning.empty() &&

@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <windows.h>
 
@@ -32,15 +33,21 @@ constexpr ULONGLONG reserve = 512ull << 20;
 inline bool fits(ULONGLONG free, ULONGLONG size) { return free >= reserve && size <= free - reserve; }
 Path cacheFile(const Path& folder, const std::wstring& path);
 Bitmap read(const Path& file);
+// Sidecar uses the same path/size/mtime key as the JPEG. -1 records an
+// attempted but unavailable duration; absence means not yet attempted.
+std::optional<double> readDuration(const Path& file);
+bool saveDuration(const Path& file, double seconds);
 bool save(const Path& file, HBITMAP image);
 void trim(const Path& folder, uintmax_t limit = 256ull << 20);
 struct Result {
     Bitmap image;
+    std::optional<double> duration;
     std::wstring warning;
     bool retry = false;
     const wchar_t* skipped = nullptr;
 };
 Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
                 const std::atomic<bool>& keep, const std::function<Bitmap()>& extract,
-                const std::function<Bitmap()>& cached = {}, const std::function<void()>& onFetch = {});
+                const std::function<Bitmap()>& cached = {}, const std::function<void()>& onFetch = {},
+                const std::function<double()>& probeDuration = {});
 } // namespace abser::thumb

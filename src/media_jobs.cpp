@@ -126,6 +126,10 @@ double videoDuration(const std::wstring& path) {
     return SUCCEEDED(item->GetUInt64(duration, &ticks)) && ticks ? ticks / 1.0e7 : -1;
 }
 
+double cachedVideoDuration(const std::filesystem::path& folder, const std::wstring& path) {
+    return thumb::readDuration(thumb::cacheFile(folder, path)).value_or(-1);
+}
+
 struct MediaJobs::Impl {
     struct Cached {
         Bitmap image;
@@ -166,14 +170,14 @@ struct MediaJobs::Impl {
 
     std::filesystem::path folder;
     std::deque<std::wstring> candidates;
-    std::unordered_set<std::wstring> listed;
+    std::unordered_set<std::wstring> listed, needDurations;
     std::unordered_map<std::wstring, const wchar_t*> skipped;
     std::unordered_set<std::wstring> attempted;
     std::wstring temporary, warning;
     ULONGLONG nextAttempt = 0;
     std::atomic<bool> cancel{false}, keep{false};
     std::thread retrieval;
-    bool complete = false;
+    bool complete = false, temporaryDuration = false;
     thumb::Result result;
     uint64_t retrievalVersion = 0;
 
@@ -234,11 +238,13 @@ struct MediaJobs::Impl {
         CoCreateInstance(__uuidof(LocalThumbnailCache), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&provider));
         for (;;) {
             std::wstring path;
+            bool needDuration = false;
             {
                 std::unique_lock<std::mutex> lock(mutex);
                 wake.wait(lock, [&] { return quit || (!temporary.empty() && !complete); });
                 if (quit) break;
                 path = temporary;
+                needDuration = temporaryDuration;
             }
             thumb::Result output;
             if (provider) {
@@ -246,7 +252,9 @@ struct MediaJobs::Impl {
                     return fetchImage(provider.Get(), {path, false});
                 }, [&] {
                     return fetchImage(provider.Get(), {path, true});
-                }, [&] { fetching = true; });
+                }, [&] { fetching = true; }, needDuration
+                        ? std::function<double()>([&] { return videoDuration(path); })
+                        : std::function<double()>{});
             }
             {
                 std::lock_guard<std::mutex> lock(mutex);
@@ -336,15 +344,17 @@ const wchar_t* MediaJobs::skippedReason(const std::wstring& path) const {
     const auto it = impl_->skipped.find(path);
     return it == impl_->skipped.end() ? nullptr : it->second;
 }
-void MediaJobs::planRetrieval(const std::vector<FileEntry>& files, const std::vector<size_t>& filtered) {
+void MediaJobs::planRetrieval(const std::vector<FileEntry>& files, const std::vector<size_t>& filtered, bool video) {
     auto& p = *impl_;
     std::vector<const FileEntry*> candidates;
     p.listed.clear();
+    p.needDurations.clear();
     p.candidates.clear();
     for (size_t i : filtered) {
         const auto& file = files[i];
         if (!file.directory && file.availability == Availability::OnlineOnly) {
             p.listed.insert(file.path);
+            if (video && file.duration < 0) p.needDurations.insert(file.path);
             if (!p.attempted.count(file.path)) candidates.push_back(&file);
         }
     }
@@ -367,10 +377,12 @@ void MediaJobs::retrieveNext(bool enabled) {
         auto path = std::move(p.candidates.front());
         p.candidates.pop_front();
         auto it = p.cache.find(path);
-        if (!p.attempted.insert(path).second || (it != p.cache.end() && it->second.image)) continue;
+        bool needDuration = p.needDurations.count(path) != 0;
+        if (!p.attempted.insert(path).second || (!needDuration && it != p.cache.end() && it->second.image)) continue;
         {
             std::lock_guard<std::mutex> lock(p.mutex);
             p.temporary = path;
+            p.temporaryDuration = needDuration;
             p.retrievalVersion = p.version;
             p.cancel = false;
             p.keep = false;
@@ -441,7 +453,7 @@ void MediaJobs::retryImage(const std::wstring& path) {
         std::remove_if(p.ready.begin(), p.ready.end(), [&](const auto& done) { return done.job.path == path; }),
         p.ready.end());
 }
-bool MediaJobs::collect(std::vector<DownloadResult>& results) {
+bool MediaJobs::collect(std::vector<DownloadResult>& results, std::vector<DurationResult>& durations) {
     auto& p = *impl_;
     std::vector<Impl::Done> ready;
     std::vector<Impl::Finished> completed;
@@ -453,6 +465,8 @@ bool MediaJobs::collect(std::vector<DownloadResult>& results) {
         ready.swap(p.ready);
         if (p.complete) {
             if (p.retrievalVersion == p.version) {
+                if (p.result.duration && *p.result.duration >= 0)
+                    durations.push_back({p.temporary, *p.result.duration});
                 if (p.result.image)
                     ready.push_back({p.version, {p.temporary, true}, std::move(p.result.image)});
                 if (p.result.skipped)
