@@ -35,6 +35,7 @@ class PlayerView {
     HWND pressed{};
     void collapse();
     void scrub(int x, bool precise);
+    bool seekHit(POINT screen) const;
     void updateHover();
     int minimum = 0, maximum = 0;
     bool extendsRight = true;

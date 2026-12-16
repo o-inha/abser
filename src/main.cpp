@@ -1154,6 +1154,18 @@ struct App {
         if (selected() >= 0) ensureRow(selected());
         dirty();
     }
+    void setAnimatedThumbnails(bool enabled) {
+        store.settings.animatedThumbnails = enabled;
+        // Stop decoder work without discarding already displayed frames.
+        // Painting still checks the file size and modification time.
+        if (!enabled) animations.cancel();
+        lastAnimationTick = 0;
+        if (store.settings.video() && thumbnails()) {
+            if (enabled) animationTick();
+            InvalidateRect(grid.window, nullptr, FALSE);
+        }
+        dirty();
+    }
     void showSettings() {
         RECT client{};
         GetClientRect(window, &client);
@@ -1183,14 +1195,14 @@ struct App {
                     {Option::Height, L"", 10, s.previewMaxSize},
                     {Option::Title, L"THUMBNAIL VIEW"},
                     {Option::Pair, L"", 8, int(s.truncate) | (int(s.showDate) << 1), {L"Truncate filename", L"Date modified"}},
-                    {Option::Toggle, L"Animated thumbnails", 15, s.animatedThumbnails},
+                    {Option::Toggle, L"Animated thumbnails [A]", 15, s.animatedThumbnails},
                     {Option::Title, L"CLOUD FILES"},
                     {Option::Hint, L"These settings apply only when the folder is located on a cloud drive (Dropbox, Google Drive, OneDrive, etc.)", 0, 0, {}, false, 2},
                     {Option::Toggle, L"Auto-sync all files when opening a folder", 3, s.autoSyncFolder},
                     {Option::Toggle, L"Auto-retrieve thumbnails and metadata", 14, s.retrieveThumbnails},
                     {Option::Hint, L"Temporarily download files for thumbnails and video durations"},
                     {Option::Title, L"KEYBOARD SHORTCUTS"},
-                    {Option::Hint, L"1: Audio  ·  2: Video  ·  3: Image  ·  Ctrl+O: Open folder  ·  Ctrl+D: Save this location  ·  Space: Play/pause  ·  Up/down: Move in file list  ·  +/-: Toggle large preview  ·  Ctrl+N: New window  ·  Ctrl+F: Search  ·  Ctrl+L: Path  ·  P: Auto-pause  ·  C: Categories  ·  N: Sort filename  ·  D: Sort date  ·  B: Details / Thumbnails  ·  F5 / Ctrl+R: Refresh  ·  Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  Left/right, Home/End, PgUp/PgDn: Thumbnail navigation", 0, 0, {}, false, 8}
+                    {Option::Hint, L"1: Audio  ·  2: Video  ·  3: Image  ·  Ctrl+O: Open folder  ·  Ctrl+D: Save this location  ·  Space: Play/pause  ·  Up/down: Move in file list  ·  +/-: Toggle large preview  ·  Ctrl+N: New window  ·  Ctrl+F: Search  ·  Ctrl+L: Path  ·  P: Auto-pause  ·  C: Categories  ·  N: Sort filename  ·  D: Sort date  ·  B: Details / Thumbnails  ·  A: Animated thumbnails  ·  F5 / Ctrl+R: Refresh  ·  Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  Left/right, Home/End, PgUp/PgDn: Thumbnail navigation", 0, 0, {}, false, 8}
                 };
             },
             [this](const Option& item, int value) {
@@ -1229,11 +1241,7 @@ struct App {
                         load(folder);
                     return true;
                 case 15:
-                    s.animatedThumbnails = value != 0;
-                    if (!s.animatedThumbnails) animations.clear();
-                    lastAnimationTick = 0;
-                    InvalidateRect(browser(), nullptr, FALSE);
-                    dirty();
+                    setAnimatedThumbnails(value != 0);
                     return true;
                 case 14:
                     s.retrieveThumbnails = value != 0;
@@ -3420,6 +3428,11 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return file ? static_cast<LRESULT>(file->sizeBytes) : -1;
         }
         if (wParam == 31) return a->store.settings.animatedThumbnails;
+        if (wParam == 33) {
+            const auto* file = a->entry(int(lParam));
+            return file && a->store.settings.animatedThumbnails &&
+                   a->animations.image({file->path, file->sizeBytes, file->modified}) != nullptr;
+        }
         if (wParam == 32) return a->thumbnails() && lParam >= 0 && lParam < int(a->visible.size()) ? a->grid.itemTop(int(lParam)) : -1;
         if (wParam == 30) {
             const auto* file = a->entry(int(lParam));
@@ -3724,6 +3737,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 if (!ctrl && GetKeyState(VK_MENU) >= 0 && (msg.wParam >= '1' && msg.wParam <= '3')) {
                     const auto mode = static_cast<MediaMode>(msg.wParam - '1');
                     if (firstPress && a.store.settings.mode != mode) a.switchMode(mode);
+                    continue;
+                }
+                if (!ctrl && GetKeyState(VK_MENU) >= 0 && msg.wParam == 'A') {
+                    if (firstPress) a.setAnimatedThumbnails(!a.store.settings.animatedThumbnails);
                     continue;
                 }
                 if (!ctrl && msg.wParam == 'P') {

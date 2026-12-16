@@ -181,6 +181,12 @@ void PlayerView::tick(const AudioSnapshot& playback) {
         }
     }
 }
+bool PlayerView::seekHit(POINT screen) const {
+    RECT track{};
+    if (!IsWindowVisible(bar) || !GetWindowRect(bar, &track)) return false;
+    track.top -= scale(20);
+    return PtInRect(&track, screen);
+}
 void PlayerView::scrub(int x, bool precise) {
     RECT client{};
     GetClientRect(bar, &client);
@@ -203,7 +209,7 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
     if (msg == WM_MOUSEWHEEL && a.browser)
         return SendMessageW(a.browser(), msg, w, l);
     if (msg == WM_NCHITTEST && body && !a.sticky && !a.expanded)
-        return HTTRANSPARENT;
+        return a.seekHit({GET_X_LPARAM(l), GET_Y_LPARAM(l)}) ? HTCLIENT : HTTRANSPARENT;
     if (body && a.expanded) {
         POINT pt{};
         GetCursorPos(&pt);
@@ -232,6 +238,21 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
                     ReleaseCapture();
                 return 0;
             }
+        }
+    }
+    // Keep the five-pixel track and the picture unchanged. Let the bar own
+    // capture for the entire gesture, even if it starts just above the bar.
+    if (body && (msg == WM_LBUTTONDOWN || msg == WM_SETCURSOR)) {
+        POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        if (msg == WM_SETCURSOR) GetCursorPos(&pt);
+        else ClientToScreen(window, &pt);
+        if (a.seekHit(pt)) {
+            if (msg == WM_SETCURSOR) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            ScreenToClient(a.bar, &pt);
+            return SendMessageW(a.bar, WM_LBUTTONDOWN, w, MAKELPARAM(pt.x, 0));
         }
     }
     if (window == a.bar) {

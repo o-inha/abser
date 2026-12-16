@@ -968,6 +968,26 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return grid && IsWindowVisible(grid) && count() == 14; }, "Video grid did not load");
     testRefresh(109, videos / L"Example long video filename with a number 1.mp4");
     waitFor([&] { return query(30, 0) > 0; }, "Video duration missing in thumbnail mode", 6000);
+    focusControl(process.window, grid);
+    key(grid, 'A');
+    waitFor([&] { return query(31) && query(33, 0); }, "A did not start animated previews", 10000);
+    // Both toggle paths must reuse the frames before the 700 ms idle delay
+    // would allow even the first fresh decode.
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 12);
+    require(!query(31) && !query(33, 0), "Disabling animations left the animated frame visible");
+    menuClick(settings, 12);
+    require(query(31) && query(33, 0), "Settings discarded the cached preview");
+    dismiss(settings);
+    focusControl(process.window, grid);
+    key(grid, 'A');
+    waitFor([&] { return !query(31); }, "A did not disable animated previews");
+    key(grid, 'A');
+    waitFor([&] { return query(31); }, "A did not re-enable animated previews");
+    require(query(33, 0), "Shortcut did not immediately restore cached frames");
+    key(grid, 'A');
+    waitFor([&] { return !query(31); }, "A did not restore the previous preference");
     button(111);
     settings = getPopup();
     SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(8*28+14,dpi,96)));
@@ -1015,6 +1035,19 @@ int run(const std::filesystem::path& executable) {
     require(query(9) >= pausedPosition - 120, "Click resume reset the time");
     HWND bar = childControl(process.window, 116), zoom = childControl(process.window, 117);
     require(bar && IsWindowVisible(bar), "Missing inline seek bar");
+    auto seekAbove = [&](int percent, int above, bool expanded, bool docked) {
+        RECT track{};
+        GetWindowRect(bar, &track);
+        require(track.bottom - track.top == MulDiv(5, dpi, 96), "Visible seek bar changed height");
+        clickScreen({track.left + MulDiv(track.right - track.left - 1, percent, 100),
+                     track.top - MulDiv(above, dpi, 96)});
+        const auto target = query(30, 0) * percent / 100;
+        waitFor([&] { return query(9) >= target - 200 && query(9) <= target + 450; },
+                "Click in invisible seek strip did not move the playhead", 1500);
+        require(bool(query(13)) == expanded && bool(query(8)) == docked && audioState(process) == 3,
+                "Seeking above the track changed preview size, docking or playback");
+    };
+    seekAbove(50, 20, false, false);
     SetCursorPos(picture.right - 18, picture.bottom - 22);
     waitFor([&] { return IsWindowVisible(zoom); }, "Inline enlarge button missing on hover");
     RECT original{}, large{}, after{};
@@ -1032,6 +1065,7 @@ int run(const std::filesystem::path& executable) {
     require(query(13) && EqualRect(&original, &after) && large.right - large.left > picture.right - picture.left &&
                 (large.right > original.right || large.left < original.left),
             "Enlarged video must overflow without resizing Abser");
+    seekAbove(10, 12, true, false);
     auto dragEdge = [&](bool onLeft, int delta) {
         RECT before{}, resized{};
         GetWindowRect(surface, &before);
@@ -1102,6 +1136,7 @@ int run(const std::filesystem::path& executable) {
     require(query(8) && picture.top >= viewport.bottom && viewport.bottom < full.bottom && IsWindowVisible(surface),
             "Video did not dock when scrolled out of view");
     require(IsWindowVisible(bar), "Docked seek bar missing");
+    seekAbove(50, 16, false, true);
     key(grid, 'P');
     waitFor([&] { return !query(28); }, "Auto-pause could not be disabled for native video drag");
     {
