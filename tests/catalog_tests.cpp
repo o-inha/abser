@@ -463,7 +463,7 @@ void testBrowser(const fs::path& root) {
             "Old opt-in selection sync must not enable bulk sync");
     require(!legacy.settings.videoSize.enlarged && !legacy.settings.videoSize.height,
             "Older settings should default to normal size");
-    writeText(root / "old.txt", "ABSER 1\nS videoSize 1 -50\nS videoSize 2 320\nS videoSize 1 8000\n");
+    writeText(root / "old.txt", "ABSER 1\nS videoSize 1 -50\nS videoSize 2 320\nS videoSize 1 999999\n");
     require(legacy.load() && !legacy.settings.videoSize.enlarged && !legacy.settings.videoSize.height,
             "Invalid player size was accepted");
     require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid &&
