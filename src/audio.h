@@ -46,6 +46,7 @@ public:
     void pause();
     void stop();
     void setVolume(float volume);
+    void setLoop(bool enabled);
     AudioSnapshot snapshot() const;
     // Copies a tiny completed waveform; never performs file access or decoding.
     WaveformSnapshot waveformSnapshot() const;

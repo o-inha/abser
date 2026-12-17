@@ -211,6 +211,7 @@ struct AnimatedThumbnails::Impl {
     };
     std::unordered_map<std::wstring, Cached> cache;
     std::vector<AnimationRequest> wanted;
+    std::optional<ULONGLONG> pausedAt;
     ULONGLONG stableSince = 0;
     std::mutex mutex;
     std::condition_variable wake;
@@ -258,6 +259,19 @@ struct AnimatedThumbnails::Impl {
 };
 AnimatedThumbnails::AnimatedThumbnails() : impl_(std::make_unique<Impl>()) {}
 AnimatedThumbnails::~AnimatedThumbnails() = default;
+bool AnimatedThumbnails::paused() const { return impl_->pausedAt.has_value(); }
+void AnimatedThumbnails::setPaused(bool pause, ULONGLONG now) {
+    if (pause == paused()) return;
+    auto& p = *impl_;
+    if (pause) {
+        p.pausedAt = now;
+        cancel();
+    } else {
+        // Exclude the inactive interval from each cached animation's clock.
+        for (auto& pair : p.cache) pair.second.start += now - *p.pausedAt;
+        p.pausedAt.reset();
+    }
+}
 bool AnimatedThumbnails::extracting() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     return impl_->active.has_value();
@@ -276,6 +290,7 @@ void AnimatedThumbnails::clear() {
     impl_->wanted.clear();
 }
 std::vector<std::wstring> AnimatedThumbnails::update(const std::vector<AnimationRequest>& visible, bool allowExtraction, ULONGLONG now) {
+    if (paused()) return {};
     auto& p = *impl_;
     if (p.wanted != visible) {
         p.wanted = visible;

@@ -538,6 +538,7 @@ int testShutdown(const std::filesystem::path& executable) {
         }, "Missing shutdown test window");
         auto list = childControl(child.window, kList);
         if (scenario == animation) {
+            focusControl(child.window, childControl(child.window, 112));
             waitFor([&] { return SendMessageW(child.window, WM_APP + 5, 34, 0); },
                     "No animated frame extraction started", 10000);
         } else if (scenario != startup) {
@@ -802,6 +803,15 @@ int run(const std::filesystem::path& executable) {
     button(106);
     require(!query(12), "Unmute failed");
     focusControl(process.window, list);
+    key(list, 'M');
+    waitFor([&] { return query(12); }, "M did not mute");
+    key(list, 'M');
+    waitFor([&] { return !query(12); }, "M did not restore audio");
+    require(!query(40), "Loop media should default to off");
+    key(list, 'L');
+    waitFor([&] { return query(40); }, "L did not enable looping");
+    key(list, 'L');
+    waitFor([&] { return !query(40); }, "L did not disable looping");
     INPUT saveKeys[4]{};
     for (int i = 0; i < 4; ++i) {
         saveKeys[i].type = INPUT_KEYBOARD;
@@ -827,15 +837,24 @@ int run(const std::filesystem::path& executable) {
     HWND settings = getPopup();
     captureWindow(settings, L"ui-smoke-settings.bmp");
     require(!query(22) && !query(27) && query(26) == 0 && query(31), "Cloud or preview defaults changed");
+    require(query(37) && !query(36) && !query(38) && !query(39), "Playback defaults changed");
+    menuClick(settings, 17);
+    require(query(40), "Loop setting did not enable");
+    menuClick(settings, 17);
+    require(!query(40), "Loop setting did not disable");
+    menuClick(settings, 13, 15);
+    require(!query(37), "Could not disable the inactivity timeout");
+    menuClick(settings, 13, 15);
+    require(query(37), "Could not restore the inactivity timeout");
     menuClick(settings, 12);
     require(!query(31), "Animated thumbnails setting did not disable");
-    menuClick(settings, 16);
+    menuClick(settings, 21);
     require(query(27), "Folder auto-sync did not enable");
-    menuClick(settings, 16);
+    menuClick(settings, 21);
     require(!query(27), "Folder auto-sync did not disable");
-    menuClick(settings, 17);
+    menuClick(settings, 22);
     require(query(22), "Temporary thumbnail retrieval did not enable");
-    menuClick(settings, 17);
+    menuClick(settings, 22);
     require(!query(22), "Temporary thumbnail retrieval did not disable");
     menuClick(settings, 4);
     require(!IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
@@ -1048,8 +1067,28 @@ int run(const std::filesystem::path& executable) {
     testRefresh(109, videos / L"Example long video filename with a number 1.mp4");
     waitFor([&] { return query(30, 0) > 0; }, "Video duration missing in thumbnail mode", 6000);
     focusControl(process.window, grid);
+    SendMessageW(process.window, WM_ACTIVATEAPP, TRUE, 0);
     key(grid, 'A');
     waitFor([&] { return query(31) && query(33, 0); }, "A did not start animated previews", 10000);
+    SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
+    require(query(35) && query(31) && query(33, 0), "Default blur did not freeze the cached thumbnail");
+    SendMessageW(process.window, WM_ACTIVATEAPP, TRUE, 0);
+    require(!query(35) && query(33, 0), "Activation did not resume thumbnails");
+    button(111);
+    settings = getPopup();
+    HWND secondsField = GetDlgItem(settings, 302);
+    require(secondsField && IsWindowVisible(secondsField), "Missing thumbnail timeout field");
+    focusControl(settings, secondsField);
+    SendMessageW(secondsField, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"1"));
+    key(secondsField, VK_RETURN);
+    waitFor([&] { return query(36) == 1 && query(10) == 320; }, "Timeout field altered the player height");
+    dismiss(settings);
+    SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
+    pumpFor(250);
+    require(!query(35), "Inactivity timeout fired too early");
+    waitFor([&] { return query(35) && query(31); }, "Inactivity timeout did not expire", 2000);
+    SendMessageW(process.window, WM_ACTIVATEAPP, TRUE, 0);
+    require(!query(35) && query(33, 0), "Returning to app failed to restore cached animation");
     // Both toggle paths must reuse the frames before the 700 ms idle delay
     // would allow even the first fresh decode.
     button(111);
@@ -1067,6 +1106,9 @@ int run(const std::filesystem::path& executable) {
     require(query(33, 0), "Shortcut did not immediately restore cached frames");
     key(grid, 'A');
     waitFor([&] { return !query(31); }, "A did not restore the previous preference");
+    SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
+    SendMessageW(process.window, WM_ACTIVATEAPP, TRUE, 0);
+    require(!query(31) && query(35), "Activation overrode a manual animation disable");
     button(111);
     settings = getPopup();
     SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(8*28+14,dpi,96)));
@@ -1104,14 +1146,43 @@ int run(const std::filesystem::path& executable) {
     auto bodyPoint = POINT{(picture.left + picture.right) / 2, (picture.top + picture.bottom) / 2};
     const auto clickedPosition = query(9);
     clickScreen(bodyPoint);
-    waitFor([&] { return audioState(process) == 3 && query(9) > clickedPosition + 80; },
-            "Clicking the playing thumbnail interrupted or restarted playback");
-    key(grid, VK_SPACE);
-    waitAudioState(process, 4, "Space did not pause playing thumbnail");
+    waitFor([&] { return query(13) && audioState(process) == 3 && query(9) > clickedPosition + 80; },
+            "Inline Toggle Size failed or restarted playback");
+    auto clickVideo = [&] {
+        RECT body{};
+        GetWindowRect(surface, &body);
+        clickScreen({(body.left + body.right) / 2, (body.top + body.bottom) / 2});
+    };
+    clickVideo();
+    waitFor([&] { return !query(13); }, "Second size click did not collapse");
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 16, 60);
+    require(query(39), "Could not select Toggle Pause");
+    dismiss(settings);
+    clickVideo();
+    waitAudioState(process, 4, "Inline video did not pause on click");
     const auto pausedPosition = query(9);
-    clickScreen(bodyPoint);
+    clickVideo();
     waitAudioState(process, 3, "Clicking paused thumbnail must resume");
-    require(query(9) >= pausedPosition - 120, "Click resume reset the time");
+    require(!query(13) && query(9) >= pausedPosition - 120, "Click resume reset time or enlarged video");
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 15, 87);
+    require(query(38) && query(8), "Bottom location did not dock the visible video");
+    dismiss(settings);
+    clickVideo();
+    waitAudioState(process, 4, "Bottom video did not pause on click");
+    require(query(8) && IsWindowVisible(surface), "Click pause hid its resume target");
+    clickVideo();
+    waitAudioState(process, 3, "Bottom video did not resume on click");
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 15, 60);
+    menuClick(settings, 16, 87);
+    require(!query(39) && !query(38) && !query(8), "Auto did not restore inline playback");
+    dismiss(settings);
+    GetWindowRect(surface, &picture);
     HWND bar = childControl(process.window, 116), zoom = childControl(process.window, 117);
     require(bar && IsWindowVisible(bar), "Missing inline seek bar");
     auto seekAbove = [&](int percent, int above, bool expanded, bool docked) {
@@ -1222,6 +1293,19 @@ int run(const std::filesystem::path& executable) {
     require(query(8) && picture.top >= viewport.bottom && viewport.bottom < full.bottom && IsWindowVisible(surface),
             "Video did not dock when scrolled out of view");
     require(IsWindowVisible(bar), "Docked seek bar missing");
+    seekAbove(50, 16, false, true);
+    const auto anchorBeforeLoop = query(2);
+    const auto topBeforeLoop = query(32, anchorBeforeLoop);
+    key(grid, 'L');
+    waitFor([&] { return query(40); }, "Loop shortcut unavailable in video mode");
+    seekAbove(90, 8, false, true);
+    waitFor([&] {
+        require(query(8) && query(3) && audioState(process) == 3 && query(32, anchorBeforeLoop) == topBeforeLoop,
+                "Looping changed layout, scroll or playback");
+        return query(9) < 1000;
+    }, "Docked video did not loop", 3000);
+    key(grid, 'L');
+    waitFor([&] { return !query(40); }, "Could not disable video loop");
     seekAbove(50, 16, false, true);
     key(grid, 'P');
     waitFor([&] { return !query(28); }, "Auto-pause could not be disabled for native video drag");
@@ -1638,7 +1722,7 @@ int run(const std::filesystem::path& executable) {
     openByEnter(process, path, list, batch, 40, grid);
     button(111);
     settings = getPopup();
-    menuClick(settings, 17);
+    menuClick(settings, 22);
     dismiss(settings);
     require(query(25, 0) == 1 && query(25, 39) == 40, "Retrieval did not order the browser by file size");
     // Ordinary offline test attributes are ineligible for hydration. Visiting
@@ -1646,7 +1730,7 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(24, 39); }, "Retrieval stopped at the viewport", 20000);
     button(111);
     settings = getPopup();
-    menuClick(settings, 17);
+    menuClick(settings, 22);
     dismiss(settings);
     SetFileAttributesW(remoteClip.c_str(), FILE_ATTRIBUTE_NORMAL);
     openByEnter(process, path, list, videos, 17, grid);

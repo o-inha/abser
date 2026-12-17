@@ -25,6 +25,8 @@ class AnimatedThumbnails {
     AnimatedThumbnails& operator=(const AnimatedThumbnails&) = delete;
     void cancel();
     bool extracting() const;
+    void setPaused(bool paused, ULONGLONG now);
+    bool paused() const;
     void clear();
     // Return the visible paths whose displayed frame changed.
     std::vector<std::wstring> update(const std::vector<AnimationRequest>& visible, bool allowExtraction, ULONGLONG now);

@@ -208,8 +208,11 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
         return MA_NOACTIVATE;
     if (msg == WM_MOUSEWHEEL && a.browser)
         return SendMessageW(a.browser(), msg, w, l);
-    if (msg == WM_NCHITTEST && body && !a.sticky && !a.expanded)
-        return a.seekHit({GET_X_LPARAM(l), GET_Y_LPARAM(l)}) ? HTCLIENT : HTTRANSPARENT;
+    if (msg == WM_NCHITTEST && window == a.clipWindow && !a.sticky && !a.expanded) {
+        RECT image{};
+        GetWindowRect(a.surface, &image);
+        return PtInRect(&image, {GET_X_LPARAM(l), GET_Y_LPARAM(l)}) ? HTCLIENT : HTTRANSPARENT;
+    }
     if (body && a.expanded) {
         POINT pt{};
         // A queued press can be delivered after the cursor has already
@@ -282,7 +285,7 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
             return 0;
         }
     }
-    bool clickable = window == a.zoom || (body && (a.sticky || a.expanded));
+    bool clickable = window == a.zoom || body;
     if (msg == WM_SETCURSOR && (clickable || window == a.bar)) {
         SetCursor(LoadCursorW(nullptr, IDC_HAND));
         return TRUE;

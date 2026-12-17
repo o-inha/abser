@@ -40,6 +40,16 @@ int main() {
             Sleep(25);
         }
         if (frames.size() != 5) throw std::runtime_error("Did not decode five animation frames");
+        const auto frozen = tested.image(request);
+        auto now = GetTickCount64();
+        tested.setPaused(true, now);
+        now += 86'401'000;
+        if (!tested.update(wanted, true, now).empty() || tested.extracting() || tested.image(request) != frozen)
+            throw std::runtime_error("Paused thumbnail advanced in the background");
+        tested.setPaused(false, now);
+        tested.update(wanted, true, now + 500);
+        if (tested.image(request) == frozen || !frames.count(tested.image(request)))
+            throw std::runtime_error("Reactivation did not resume the cached animation");
         auto obsolete = request;
         ++obsolete.modified;
         if (tested.image(obsolete)) throw std::runtime_error("Stale thumbnail returned for modified file");

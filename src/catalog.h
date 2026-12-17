@@ -17,6 +17,7 @@ namespace abser {
 constexpr unsigned kCategoryCount = 11;
 constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 1u;
 constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
+constexpr int kMaxThumbnailDelay = 9999;
 using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
 enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5, Size = 6 };
@@ -87,6 +88,8 @@ struct Settings {
     bool pauseOnBlur = true, grid = true, autoSyncFolder = false;
     bool retrieveThumbnails = false;
     bool animatedThumbnails = true;
+    bool pauseThumbnails = true, videoAtBottom = false, clickToPause = false, loopMedia = false;
+    int thumbnailDelay = 0; // Seconds after losing activation.
     bool showDate = false, truncate = true;
     int perRow = 0, lastColor = -1;
     int previewMaxSize = 320; // logical pixels at 96 DPI

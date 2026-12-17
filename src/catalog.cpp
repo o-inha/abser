@@ -186,6 +186,10 @@ constexpr std::pair<const char*, bool Settings::*> toggles[] = {
                                                                 {"autoSyncFolder", &Settings::autoSyncFolder},
                                                                 {"retrieveThumbnails", &Settings::retrieveThumbnails},
                                                                 {"animatedThumbnails", &Settings::animatedThumbnails},
+                                                                {"pauseThumbnails", &Settings::pauseThumbnails},
+                                                                {"videoAtBottom", &Settings::videoAtBottom},
+                                                                {"clickToPause", &Settings::clickToPause},
+                                                                {"loopMedia", &Settings::loopMedia},
                                                                 {"showDate", &Settings::showDate},
                                                                 {"truncate", &Settings::truncate}};
 
@@ -223,6 +227,8 @@ void readSetting(std::istringstream& line, Settings& settings) {
                                      : settings.videoFolder) = wide(path);
     } else if (name == "perRow") {
         if (readNumber(line, n) && n >= 0 && n <= 3) settings.perRow = n == 1 ? 0 : n;
+    } else if (name == "thumbnailDelay") {
+        if (readNumber(line, n)) settings.thumbnailDelay = std::clamp(n, 0, kMaxThumbnailDelay);
     } else if (name == "previewMaxSize" || name == "videoMaxHeight") {
         if (readNumber(line, n)) settings.previewMaxSize = std::clamp(n, kMinVideoHeight, kMaxVideoHeight);
     } else if (name == "previewLimit") {
@@ -382,6 +388,7 @@ bool MetadataStore::save(std::wstring* error) {
     update(&Settings::perRow);
     update(&Settings::lastColor);
     update(&Settings::previewMaxSize);
+    update(&Settings::thumbnailDelay);
     update(&Settings::previewLimit);
     update(&Settings::videoSize);
     update(&Settings::sortColumn);
@@ -471,6 +478,7 @@ bool MetadataStore::writeFile(std::wstring* error) const {
             << "S perRow " << settings.perRow << '\n'
             << "S previewLimit " << static_cast<int>(settings.previewLimit) << '\n'
             << "S previewMaxSize " << settings.previewMaxSize << '\n'
+            << "S thumbnailDelay " << settings.thumbnailDelay << '\n'
             << "S videoSize " << settings.videoSize.enlarged << ' ' << settings.videoSize.height << '\n'
             << "S lastColor " << settings.lastColor << '\n';
         for (auto [key, field] : toggles) out << "S " << key << ' ' << settings.*field << '\n';

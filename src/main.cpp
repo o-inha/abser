@@ -285,7 +285,7 @@ struct App {
         RECT area{}, previewArea{};
         bool dragging = false, resume = false, fromPreview = false;
     } filePress;
-    bool externalDrag = false, dragDockHold = false, closeAfterDrag = false;
+    bool externalDrag = false, holdPausedDock = false, closeAfterDrag = false;
     HBITMAP displayedImage{};
     DWORD launchedPid = 0;
     std::wstring savedSelection, addressAtScanStart;
@@ -308,6 +308,11 @@ struct App {
     Calendar calendar;
     DateFilter dates;
     float effectiveVolume() const { return store.settings.muted ? 0.f : store.settings.volume; }
+    void setLoop(bool enabled) {
+        store.settings.loopMedia = enabled;
+        audio.setLoop(enabled);
+        player.setLoop(enabled);
+    }
     void updateVolume() {
         audio.setVolume(effectiveVolume());
         player.setVolume(effectiveVolume());
@@ -344,6 +349,8 @@ struct App {
     MediaJobs jobs;
     AnimatedThumbnails animations;
     ULONGLONG lastAnimationTick = 0;
+    bool appActive = false;
+    ULONGLONG inactiveSince = GetTickCount64();
     bool cloud = false, checked = false, autoPlayWhenReady = false, frame = false;
     std::wstring query, previous, current, awaiting, revealed;
     std::vector<SortColumn> columns;
@@ -648,7 +655,7 @@ struct App {
         scrubbing = false;
     }
     void stop() {
-        dragDockHold = false;
+        holdPausedDock = false;
         closeImage();
         cancelScrub();
         jobs.cancelPreviewDownload();
@@ -719,7 +726,7 @@ struct App {
         if (!forceSync && !store.settings.image() && playback.path == value &&
             (playback.state == AudioState::Playing || playback.state == AudioState::Loading))
             return;
-        dragDockHold = false;
+        holdPausedDock = false;
         if (value != current) {
             closeImage();
             jobs.cancelPreviewDownload();
@@ -786,8 +793,8 @@ struct App {
         ensureRow(row);
         SetFocus(browser());
     }
-    void togglePlay() {
-        dragDockHold = false;
+    void togglePlay(bool keepDock = false) {
+        holdPausedDock = keepDock;
         if (store.settings.image())
             return;
         if (!awaiting.empty()) {
@@ -1167,9 +1174,7 @@ struct App {
         dirty();
     }
     void showSettings() {
-        RECT client{};
-        GetClientRect(window, &client);
-        int width = std::min<int>(scale(352), client.right);
+        const int width = scale(392);
         POINT pos = below(gear);
         pos.x += scale(24) - width;
         popup.show(
@@ -1196,13 +1201,18 @@ struct App {
                     {Option::Title, L"THUMBNAIL VIEW"},
                     {Option::Pair, L"", 8, int(s.truncate) | (int(s.showDate) << 1), {L"Truncate filename", L"Date modified"}},
                     {Option::Toggle, L"Animated thumbnails [A]", 15, s.animatedThumbnails},
+                    {Option::Delay, L"Pause when inactive after", 16, s.thumbnailDelay, {}, false, 1, s.pauseThumbnails},
+                    {Option::Title, L"PLAYBACK"},
+                    {Option::Choice, L"Video player location", 17, s.videoAtBottom, {L"Auto", L"Bottom"}},
+                    {Option::Choice, L"Click playing video", 18, !s.clickToPause, {L"Toggle Pause", L"Toggle Size"}},
+                    {Option::Toggle, L"Loop media [L]", 19, s.loopMedia},
                     {Option::Title, L"CLOUD FILES"},
                     {Option::Hint, L"These settings apply only when the folder is located on a cloud drive (Dropbox, Google Drive, OneDrive, etc.)", 0, 0, {}, false, 2},
                     {Option::Toggle, L"Auto-sync all files when opening a folder", 3, s.autoSyncFolder},
                     {Option::Toggle, L"Auto-retrieve thumbnails and metadata", 14, s.retrieveThumbnails},
                     {Option::Hint, L"Temporarily download files for thumbnails and video durations"},
                     {Option::Title, L"KEYBOARD SHORTCUTS"},
-                    {Option::Hint, L"1: Audio  ·  2: Video  ·  3: Image  ·  Ctrl+O: Open folder  ·  Ctrl+D: Save this location  ·  Space: Play/pause  ·  Up/down: Move in file list  ·  +/-: Toggle large preview  ·  Ctrl+N: New window  ·  Ctrl+F: Search  ·  Ctrl+L: Path  ·  P: Auto-pause  ·  C: Categories  ·  N: Sort filename  ·  D: Sort date  ·  B: Details / Thumbnails  ·  A: Animated thumbnails  ·  F5 / Ctrl+R: Refresh  ·  Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  Left/right, Home/End, PgUp/PgDn: Thumbnail navigation", 0, 0, {}, false, 8}
+                    {Option::Hint, L"1: Audio  ·  2: Video  ·  3: Image  ·  Ctrl+O: Open folder  ·  Ctrl+D: Save this location  ·  Space: Play/pause  ·  M: Mute  ·  L: Loop media  ·  Up/down: Move in file list  ·  +/-: Toggle large preview  ·  Ctrl+N: New window  ·  Ctrl+F: Search  ·  Ctrl+L: Path  ·  P: Auto-pause  ·  C: Categories  ·  N: Sort filename  ·  D: Sort date  ·  B: Details / Thumbnails  ·  A: Animated thumbnails  ·  F5 / Ctrl+R: Refresh  ·  Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  Left/right, Home/End, PgUp/PgDn: Thumbnail navigation", 0, 0, {}, false, 8}
                 };
             },
             [this](const Option& item, int value) {
@@ -1242,6 +1252,26 @@ struct App {
                     return true;
                 case 15:
                     setAnimatedThumbnails(value != 0);
+                    return true;
+                case 16:
+                    if (value < 0) s.pauseThumbnails = !s.pauseThumbnails;
+                    else s.thumbnailDelay = value;
+                    lastAnimationTick = 0;
+                    animationTick();
+                    dirty();
+                    return true;
+                case 17:
+                    s.videoAtBottom = value != 0;
+                    if (s.video()) positionVideo(true);
+                    dirty();
+                    return true;
+                case 18:
+                    s.clickToPause = value == 0;
+                    dirty();
+                    return true;
+                case 19:
+                    setLoop(value != 0);
+                    dirty();
                     return true;
                 case 14:
                     s.retrieveThumbnails = value != 0;
@@ -1577,7 +1607,7 @@ struct App {
                     (playback.state == AudioState::Playing || playback.state == AudioState::Loading);
                 // Keep the dock occupied during a drag pause so the grid does
                 // not suddenly grow or scroll under the pointer.
-                dragDockHold = docked && frame;
+                holdPausedDock = docked && frame;
                 pause();
                 ++dragSerial;
                 if (smokeTest) {
@@ -1602,7 +1632,12 @@ struct App {
                     playback.state == AudioState::Paused)
                     togglePlay();
             } else if (!outside && completed.fromPreview) {
-                if (playback.path == completed.path) videoView.toggle();
+                if (playback.path == completed.path && frame) {
+                    if (store.settings.clickToPause)
+                        togglePlay(docked && playback.state != AudioState::Paused);
+                    else
+                        videoView.toggle();
+                }
             } else if (!outside && store.settings.image() && current == completed.path) {
                 if (enlargedImage == completed.path) closeImage();
                 else {
@@ -1772,7 +1807,7 @@ struct App {
         return {x, y, x + vw, y + vh};
     }
     bool inlineBounds(RECT& tile, RECT& clip) const {
-        if (!thumbnails() || !frame)
+        if (store.settings.videoAtBottom || !thumbnails() || !frame)
             return false;
         // Filtering can clear the list selection while playback continues.
         // Resolve the actual playing file in the filtered, sorted index.
@@ -1802,7 +1837,7 @@ struct App {
         RECT box{}, clip{};
         bool inGrid = inlineBounds(box, clip);
         const bool needDock = store.settings.video() && frame && !inGrid &&
-            (playback.state != AudioState::Paused || dragDockHold);
+            (store.settings.videoAtBottom || playback.state != AudioState::Paused || holdPausedDock);
         if (docked != needDock || (needDock && heightChanged)) {
             browserBounds(needDock);
             if (thumbnails()) {
@@ -1844,11 +1879,17 @@ struct App {
         const auto now = GetTickCount64();
         if (now - lastAnimationTick < 100) return;
         lastAnimationTick = now;
-        if (!store.settings.animatedThumbnails || !store.settings.video() || !thumbnails() ||
-            loading || closing || IsIconic(window)) {
-            animations.cancel();
-            return;
+        const auto& s = store.settings;
+        const bool expired = !appActive && s.pauseThumbnails &&
+            now - inactiveSince >= ULONGLONG(s.thumbnailDelay) * 1000;
+        bool pause = expired || !s.animatedThumbnails || !s.video() || !thumbnails() ||
+                     loading || closing || IsIconic(window);
+        if (!pause) {
+            DWORD cloaked = 0;
+            pause = SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked;
         }
+        animations.setPaused(pause, now);
+        if (pause) return;
         std::vector<AnimationRequest> wanted;
         const auto [first, last] = grid.range();
         for (int i = first; i < last && wanted.size() < 24; ++i) {
@@ -3048,7 +3089,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         tooltip(hwnd, a->path, L"Paste a folder path and press Enter. Ctrl+L to focus.");
         for (int i = 0; i < 11; ++i)
             tooltip(hwnd, a->filters[i], COLOR_NAMES[i]);
-        tooltip(hwnd, a->mute, L"Mute / unmute");
+        tooltip(hwnd, a->mute, L"Mute / unmute (M)");
         tooltip(hwnd, a->locations, L"Open folder (Ctrl+O), save and recent locations");
         a->updateModeButtons(true);
         tooltip(hwnd, a->gear, L"Settings");
@@ -3066,6 +3107,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->worker = std::make_unique<FolderWorker>(hwnd);
         a->audio.setNotify([hwnd] { PostMessageW(hwnd, WM_AUDIO, 0, 0); });
         a->updateVolume();
+        a->setLoop(a->store.settings.loopMedia);
         a->audioInit = std::thread([a, hwnd] {
             bool success = a->audio.initialize(a->smokeTest);
             PostMessageW(hwnd, WM_AUDIO_READY, success ? 1 : 0, 0);
@@ -3084,6 +3126,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         return 0;
     }
     case WM_ACTIVATEAPP:
+        if (a->appActive != (wParam != 0)) {
+            a->appActive = wParam != 0;
+            a->player.setActive(a->appActive && !IsIconic(hwnd));
+            if (!a->appActive) a->inactiveSince = GetTickCount64();
+            a->lastAnimationTick = 0;
+            if (a->ready && !a->closing) a->animationTick();
+        }
         if (!wParam) {
             a->clearFilePress();
             a->closeImage();
@@ -3099,6 +3148,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->grid.endResize();
         break;
     case WM_SIZE:
+        a->player.setActive(a->appActive && wParam != SIZE_MINIMIZED);
         if (a->list && wParam != SIZE_MINIMIZED) {
             layout(*a);
             a->dirty();
@@ -3446,6 +3496,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         }
         if (wParam == 31) return a->store.settings.animatedThumbnails;
         if (wParam == 34) return a->animations.extracting();
+        if (wParam == 35) return a->animations.paused();
+        if (wParam == 36) return a->store.settings.thumbnailDelay;
+        if (wParam == 37) return a->store.settings.pauseThumbnails;
+        if (wParam == 38) return a->store.settings.videoAtBottom;
+        if (wParam == 39) return a->store.settings.clickToPause;
+        if (wParam == 40) return a->store.settings.loopMedia;
         if (wParam == 33) {
             const auto* file = a->entry(int(lParam));
             return file && a->store.settings.animatedThumbnails &&
@@ -3771,6 +3827,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 if (!ctrl && GetKeyState(VK_MENU) >= 0 && (msg.wParam >= '1' && msg.wParam <= '3')) {
                     const auto mode = static_cast<MediaMode>(msg.wParam - '1');
                     if (firstPress && a.store.settings.mode != mode) a.switchMode(mode);
+                    continue;
+                }
+                if (!ctrl && GetKeyState(VK_MENU) >= 0 && (msg.wParam == 'M' || msg.wParam == 'L')) {
+                    if (firstPress && msg.wParam == 'M') SendMessageW(a.mute, BM_CLICK, 0, 0);
+                    if (firstPress && msg.wParam == 'L') {
+                        a.setLoop(!a.store.settings.loopMedia);
+                        a.dirty();
+                    }
                     continue;
                 }
                 if (!ctrl && GetKeyState(VK_MENU) >= 0 && msg.wParam == 'A') {

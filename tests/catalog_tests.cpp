@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "browser.h"
+#include "video_loop.h"
 #include "sections.h"
 #include "dates.h"
 #ifdef _WIN32
@@ -375,6 +376,19 @@ void testImages(const fs::path& root) {
     require(old.load() && old.settings.video(), "Legacy video setting did not migrate");
 }
 void testBrowser(const fs::path& root) {
+    BackgroundVideoLoops background;
+    background.reset(5000);
+    for (unsigned i = 0; i < 50; ++i)
+        require(background.allowReplay(1, 5000 + (i + 1) * 1000), "Stopped before 50 background repeats");
+    require(!background.allowReplay(1, 56000), "Allowed a 51st background repeat");
+    background.reset(70000);
+    require(background.allowReplay(900, 970000), "Skipped the protected first replay");
+    require(!background.allowReplay(900, 1870000), "Time limit failed at a natural end");
+    background.reset(0);
+    require(background.allowReplay(20, 20000) && background.allowReplay(20, 899999) &&
+            !background.allowReplay(20, 900000), "Incorrect 15-minute boundary");
+    for (unsigned i = 0; i < 60; ++i)
+        require(background.allowReplay(900.1, 1000000ull * (i + 1)), "Long videos must be exempt");
     const auto dir = root / "video";
     fs::create_directories(dir);
     for (auto name : {"clip2.MP4", "clip10.mov", "clip.wav", "skip.mp4.txt"})
@@ -385,7 +399,8 @@ void testBrowser(const fs::path& root) {
     require(scan.files.size() == 2 && scan.files[0].name == L"clip2.MP4" && scan.files[1].name == L"clip10.mov",
             "Video enumeration failed");
     require(s.pauseOnBlur && !s.autoSyncFolder && !s.retrieveThumbnails && s.animatedThumbnails && s.previewLimit == PreviewLimit::LongestSide && s.grid && s.truncate && !s.showDate &&
-                !s.perRow && s.previewMaxSize == 320,
+                !s.perRow && s.previewMaxSize == 320 && s.pauseThumbnails && !s.thumbnailDelay &&
+                !s.videoAtBottom && !s.clickToPause && !s.loopMedia,
             "View defaults changed");
     require(previewHeightLimit(320, 16. / 9, PreviewLimit::LongestSide) == 180 &&
             previewHeightLimit(320, 3. / 4, PreviewLimit::LongestSide) == 320 &&
@@ -424,6 +439,9 @@ void testBrowser(const fs::path& root) {
     s.autoSyncFolder = true;
     s.retrieveThumbnails = true;
     s.animatedThumbnails = false;
+    s.pauseThumbnails = false;
+    s.thumbnailDelay = 76;
+    s.videoAtBottom = s.clickToPause = s.loopMedia = true;
     s.truncate = false;
     s.showDate = true;
     s.perRow = 3;
@@ -469,7 +487,8 @@ void testBrowser(const fs::path& root) {
             "Invalid player size was accepted");
     require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid &&
                 r.previewLimit == PreviewLimit::Width && r.autoSyncFolder && r.retrieveThumbnails && !r.animatedThumbnails && !r.truncate && r.showDate && r.perRow == 3 &&
-                r.lastColor == 8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur,
+                r.lastColor == 8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur &&
+                !r.pauseThumbnails && r.thumbnailDelay == 76 && r.videoAtBottom && r.clickToPause && r.loopMedia,
             "View preferences not restored");
     require(gridColumns(264, 264, 520, 0) == 1 && gridColumns(527, 264, 520, 0) == 1 &&
                 gridColumns(528, 264, 520, 0) == 2 && gridColumns(2800, 264, 520, 0) == 10 &&

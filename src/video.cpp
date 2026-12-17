@@ -1,4 +1,5 @@
 #include "video.h"
+#include "video_loop.h"
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
@@ -49,7 +50,9 @@ struct VideoPlayer::Impl {
     ComPtr<IMFMediaEngineEx> extended;
     HMODULE platform = nullptr;
     HWND surface{};
-    bool started = false, paused = false, frame = false;
+    bool started = false, paused = false, frame = false, looping = false;
+    bool active = true, replayPending = false;
+    BackgroundVideoLoops background;
     AudioSnapshot status;
     double aspect = 16.0 / 9;
     ~Impl() {
@@ -72,6 +75,7 @@ struct VideoPlayer::Impl {
         status = {};
         frame = false;
         paused = false;
+        replayPending = false;
         aspect = 16.0 / 9;
     }
     HRESULT initialize(HWND hwnd) {
@@ -109,6 +113,7 @@ struct VideoPlayer::Impl {
         if (SUCCEEDED(hr)) {
             engine.As(&extended);
             engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
+            engine->SetLoop(looping && active);
         }
         return hr;
     }
@@ -131,6 +136,8 @@ void VideoPlayer::play(HWND surface, const std::wstring& path, float volume) {
     if (p.engine)
         p.engine->Pause();
     p.status = {path, L"", AudioState::Loading, -1, 0};
+    p.background.reset(GetTickCount64());
+    p.replayPending = false;
     p.paused = false;
     p.frame = false;
     HRESULT hr = p.initialize(surface);
@@ -179,6 +186,20 @@ void VideoPlayer::togglePause() {
     else
         p.status.state = AudioState::Loading;
 }
+void VideoPlayer::setLoop(bool enabled) {
+    if (impl_->looping == enabled) return;
+    impl_->looping = enabled;
+    impl_->background.reset(GetTickCount64());
+    if (impl_->engine) impl_->engine->SetLoop(enabled && impl_->active);
+}
+void VideoPlayer::setActive(bool active) {
+    if (impl_->active == active) return;
+    impl_->active = active;
+    impl_->background.reset(GetTickCount64());
+    // Let Media Foundation loop directly in the foreground. In the
+    // background we need one decision per EOF, independent of user seeks.
+    if (impl_->engine) impl_->engine->SetLoop(active && impl_->looping);
+}
 void VideoPlayer::setVolume(float value) {
     if (impl_->engine)
         impl_->engine->SetVolume(value);
@@ -226,9 +247,22 @@ AudioSnapshot VideoPlayer::snapshot() {
         p.frame = true;
         resize();
     }
-    if (engine->IsEnded())
-        p.status.state = AudioState::Finished;
-    else if (p.paused) {
+    if (engine->IsEnded()) {
+        if (p.replayPending) return p.status;
+        if (!p.active && p.looping && p.frame && !p.paused && p.status.state != AudioState::Finished &&
+            p.background.allowReplay(p.status.durationSeconds, GetTickCount64())) {
+            HRESULT hr = engine->SetCurrentTime(0);
+            if (SUCCEEDED(hr)) hr = engine->Play();
+            if (FAILED(hr)) p.error(hr, L"Could not repeat this video");
+            else {
+                p.replayPending = true;
+                p.status.positionSeconds = 0;
+            }
+        } else p.status.state = AudioState::Finished;
+        return p.status;
+    }
+    p.replayPending = false;
+    if (p.paused) {
         if (!engine->IsPaused())
             engine->Pause();
         p.status.state = AudioState::Paused;

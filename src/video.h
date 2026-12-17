@@ -14,6 +14,8 @@ class VideoPlayer {
     void pause();
     void togglePause();
     void setVolume(float value);
+    void setLoop(bool enabled);
+    void setActive(bool active);
     void resize();
     void seek(double seconds);
     AudioSnapshot snapshot();

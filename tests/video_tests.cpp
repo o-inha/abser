@@ -56,6 +56,30 @@ void run(HWND surface, const std::filesystem::path& path) {
     pump(250);
     if (player.snapshot().positionSeconds <= second.positionSeconds)
         throw std::runtime_error("Video failed to resume in place");
+    player.setLoop(true);
+    for (bool foreground : {true, false, false, true}) {
+        player.setActive(foreground);
+        player.seek(5.5);
+        bool nearEnd = false, wrapped = false;
+        const auto deadline = GetTickCount64() + 2500;
+        while (GetTickCount64() < deadline) {
+            pump(10);
+            auto state = player.snapshot();
+            if (state.path != path.wstring() || state.state != AudioState::Playing || !player.frameReady())
+                throw std::runtime_error("Video lost playback or its frame during loop");
+            if (state.positionSeconds > 5) nearEnd = true;
+            if (nearEnd && state.positionSeconds > .03 && state.positionSeconds < 1) {
+                wrapped = true;
+                break;
+            }
+        }
+        if (!wrapped) throw std::runtime_error("Video never looped to the beginning");
+    }
+    player.setLoop(false);
+    player.seek(5.6);
+    pump(850);
+    if (player.snapshot().state != AudioState::Finished)
+        throw std::runtime_error("Disabling video loop did not stop at EOF");
     player.play(surface, path.wstring() + L".missing", .3f);
     player.play(surface, path.wstring(), .3f);
     waitPlayback(player);
