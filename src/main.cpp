@@ -1201,7 +1201,7 @@ struct App {
                     {Option::Title, L"THUMBNAIL VIEW"},
                     {Option::Pair, L"", 8, int(s.truncate) | (int(s.showDate) << 1), {L"Truncate filename", L"Date modified"}},
                     {Option::Toggle, L"Animated thumbnails [A]", 15, s.animatedThumbnails},
-                    {Option::Delay, L"Pause when inactive after", 16, s.thumbnailDelay, {}, false, 1, s.pauseThumbnails},
+                    {Option::Delay, L"Pause animations when inactive for", 16, s.thumbnailDelay, {}, false, 1, s.pauseThumbnails},
                     {Option::Title, L"PLAYBACK"},
                     {Option::Choice, L"Video player location", 17, s.videoAtBottom, {L"Auto", L"Bottom"}},
                     {Option::Choice, L"Click playing video", 18, !s.clickToPause, {L"Toggle Pause", L"Toggle Size"}},
@@ -1882,12 +1882,16 @@ struct App {
         const auto& s = store.settings;
         const bool expired = !appActive && s.pauseThumbnails &&
             now - inactiveSince >= ULONGLONG(s.thumbnailDelay) * 1000;
-        bool pause = expired || !s.animatedThumbnails || !s.video() || !thumbnails() ||
-                     loading || closing || IsIconic(window);
-        if (!pause) {
+        bool hidden = IsIconic(window);
+        const bool animate = !expired && s.animatedThumbnails && s.video() && thumbnails() && !loading && !closing;
+        const bool checkLoop = s.video() && s.loopMedia && appActive && frame;
+        if (!hidden && (animate || checkLoop)) {
             DWORD cloaked = 0;
-            pause = SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked;
+            hidden = SUCCEEDED(DwmGetWindowAttribute(window, DWMWA_CLOAKED, &cloaked, sizeof(cloaked))) && cloaked;
         }
+        // A virtual desktop switch can hide a window before focus moves.
+        if (checkLoop) player.setActive(!hidden);
+        const bool pause = !animate || hidden;
         animations.setPaused(pause, now);
         if (pause) return;
         std::vector<AnimationRequest> wanted;

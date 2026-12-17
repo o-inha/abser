@@ -203,6 +203,9 @@ void PlayerView::scrub(int x, bool precise) {
 LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
     auto& a = *reinterpret_cast<PlayerView*>(data);
     const bool body = window == a.surface || window == a.clipWindow;
+    // STATIC sends DBLCLK instead of the second button-down on quick
+    // clicks. Each press needs its own capture, even for pause then resume.
+    if (msg == WM_LBUTTONDBLCLK) msg = WM_LBUTTONDOWN;
     if (a.fileMouse && a.fileMouse(window, msg, w, l)) return 0;
     if (msg == WM_MOUSEACTIVATE)
         return MA_NOACTIVATE;
