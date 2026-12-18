@@ -8,8 +8,10 @@ namespace abser {
 struct MediaRequest {
     std::wstring path;
     bool onlineOnly;
-    bool inView = true;
+    unsigned pixels = 448;
 };
+
+struct DurationResult { std::wstring path; double seconds; };
 
 struct DownloadResult {
     std::wstring path;
@@ -23,19 +25,24 @@ class MediaJobs {
     MediaJobs();
     ~MediaJobs();
     void setCacheFolder(std::filesystem::path folder);
-    void shutdown();
+    void requestStop();
     void clearImages();
+    void planRetrieval(const std::vector<FileEntry>& files, const std::vector<size_t>& filtered, bool video = false);
     void retrieveNext(bool enabled);
+    const wchar_t* activityLabel(const std::wstring& path) const;
+    std::wstring activity() const;
+    const wchar_t* skippedReason(const std::wstring& path) const;
     bool retrieving(const std::wstring& path) const;
     std::wstring retrievalWarning();
     void prioritize(const std::vector<MediaRequest>& viewport, const std::wstring& selected);
     HBITMAP image(const std::wstring& path);
-    bool collect(std::vector<DownloadResult>& results);
+    bool collect(std::vector<DownloadResult>& results, std::vector<DurationResult>& durations);
     void download(const std::wstring& path, bool forPlayback = false);
     void cancelPreviewDownload();
     void inspectVisible(std::vector<MediaRequest> viewport);
     std::vector<MediaRequest> changedAvailability();
     bool busy() const;
+    bool foregroundIdle() const;
     bool downloading(const std::wstring& path) const;
     void retryImage(const std::wstring& path);
 
@@ -44,4 +51,5 @@ class MediaJobs {
     std::unique_ptr<Impl> impl_;
 };
 double videoDuration(const std::wstring& path);
+double cachedVideoDuration(const std::filesystem::path& folder, const std::wstring& path);
 } // namespace abser

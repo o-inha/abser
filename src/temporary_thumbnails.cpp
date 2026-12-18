@@ -5,6 +5,8 @@
 #include <gdiplus.h>
 #include <shlwapi.h>
 #include <vector>
+#include <fstream>
+#include <cmath>
 
 namespace abser::thumb {
 namespace {
@@ -152,6 +154,31 @@ bool save(const Path& file, HBITMAP image) {
     DeleteFileW(temp.c_str());
     return false;
 }
+std::optional<double> readDuration(const Path& file) {
+    if (file.empty()) return {};
+    auto sidecar = file;
+    sidecar.replace_extension(L".duration");
+    std::ifstream in(sidecar, std::ios::binary);
+    double seconds = -1;
+    if (!in.read(reinterpret_cast<char*>(&seconds), sizeof(seconds)) || in.peek() != EOF ||
+        !std::isfinite(seconds) || seconds < -1 || seconds > 1e12) return {};
+    return seconds;
+}
+bool saveDuration(const Path& file, double seconds) {
+    if (file.empty() || !std::isfinite(seconds) || seconds < -1 || seconds > 1e12) return false;
+    auto sidecar = file;
+    sidecar.replace_extension(L".duration");
+    std::error_code ec;
+    std::filesystem::create_directories(sidecar.parent_path(), ec);
+    const auto temp = sidecar.wstring() + L".tmp";
+    {
+        std::ofstream out(std::filesystem::path(temp), std::ios::binary | std::ios::trunc);
+        if (!out.write(reinterpret_cast<const char*>(&seconds), sizeof(seconds))) return false;
+    }
+    if (MoveFileExW(temp.c_str(), sidecar.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    DeleteFileW(temp.c_str());
+    return false;
+}
 void trim(const Path& folder, uintmax_t limit) {
     namespace fs = std::filesystem;
     struct Entry {
@@ -165,7 +192,7 @@ void trim(const Path& folder, uintmax_t limit) {
     for (fs::directory_iterator i(folder, ec), end; !ec && i != end; i.increment(ec)) {
         const auto& file = i->path();
         const auto name = file.stem().wstring();
-        if (file.extension() != L".jpg" || name.size() != 32 ||
+        if ((file.extension() != L".jpg" && file.extension() != L".duration") || name.size() != 32 ||
             name.find_first_not_of(L"0123456789abcdef") != name.npos || !i->is_regular_file(ec))
             continue;
         auto size = i->file_size(ec);
@@ -183,9 +210,11 @@ void trim(const Path& folder, uintmax_t limit) {
     }
 }
 Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
-                const std::atomic<bool>& keep, const std::function<Bitmap()>& extract) {
+                const std::atomic<bool>& keep, const std::function<Bitmap()>& extract,
+                const std::function<Bitmap()>& cached, const std::function<void()>& onFetch,
+                const std::function<double()>& probeDuration) {
     Result result;
-    if (!hydrate || !setPin || cancel || keep || folder.empty()) return result;
+    if (cancel || keep || folder.empty()) return result;
     // Serialize across Abser windows too. Never queue a backlog behind a busy instance.
     Handle mutex{CreateMutexW(nullptr, FALSE, L"Local\\Abser.TemporaryThumbnail.v1")};
     if (!mutex.value) return result;
@@ -200,34 +229,62 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
     } unlock{mutex};
     const auto file = cacheFile(folder, path);
     if (file.empty()) return result;
-    result.image = read(file);
-    if (result.image) return result;
+    // Recheck the shell inside the cross-instance lock. Explorer may have
+    // populated its cache since the row was first painted.
+    if (cached) result.image = cached();
+    if (!result.image) result.image = read(file);
+    if (probeDuration) result.duration = readDuration(file);
+    if (result.image && (!probeDuration || result.duration.has_value())) return result;
     State initial;
-    if (!snapshot(path, initial) || !initial.eligible()) return result;
+    if (!hydrate || !setPin || !snapshot(path, initial)) {
+        result.skipped = L"Cloud placeholder unavailable";
+        return result;
+    }
+    if (!initial.eligible()) {
+        result.skipped = initial.bytes && initial.remote ? L"Partially available locally" : L"Unavailable for temporary download";
+        return result;
+    }
     ULARGE_INTEGER available{};
     if (!GetDiskFreeSpaceExW(Path(path).parent_path().c_str(), &available, nullptr, nullptr) ||
-        !fits(available.QuadPart, initial.size))
+        !fits(available.QuadPart, initial.size)) {
+        result.skipped = L"Insufficient free space";
         return result;
+    }
+    if (cancel || keep) return result;
+    if (onFetch) onFetch();
     bool started = false;
     const bool success = fetch(path, initial, cancel, started);
-    if (!started) return result;
+    if (!started) {
+        result.skipped = L"Could not open cloud file";
+        return result;
+    }
     try {
         State local;
         if (success && !cancel && snapshot(path, local) && local.unchanged(initial) && !local.remote) {
-            result.image = extract();
-            if (result.image && cacheFile(folder, path) == file && !save(file, result.image.get()))
-                result.warning = L"Could not save the thumbnail in local AppData.";
+            if (probeDuration && !result.duration.has_value()) {
+                const double seconds = probeDuration();
+                result.duration = std::isfinite(seconds) && seconds >= 0 ? seconds : -1;
+                if (cacheFile(folder, path) == file)
+                    saveDuration(file, *result.duration);
+            }
+            if (!result.image) {
+                result.image = extract();
+                if (result.image && cacheFile(folder, path) == file && !save(file, result.image.get()))
+                    result.warning = L"Could not save the thumbnail in local AppData.";
+            }
         }
     } catch (...) {
         result.warning = L"Could not create the thumbnail.";
     }
+    if (!result.image && !cancel && !keep)
+        result.skipped = success ? L"No thumbnail available" : L"Download unavailable";
     if (!release(path, initial, keep)) {
         result.warning = L"Windows could not confirm this file was returned to online-only. "
                          L"Check its status in Explorer before trying again.\n\n" +
                          path;
     }
     static unsigned saved = 0;
-    if (result.image && saved++ % 32 == 0) trim(folder);
+    if ((result.image || result.duration) && saved++ % 32 == 0) trim(folder);
     return result;
 }
 } // namespace abser::thumb

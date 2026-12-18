@@ -37,6 +37,7 @@ void PlayerView::collapse() {
         return;
     if (sizing && GetCapture() == sizing)
         ReleaseCapture();
+    ShowWindow(clipWindow, SW_HIDE);
     expanded = false;
     SetParent(clipWindow, owner);
     ShowWindow(overflow, SW_HIDE);
@@ -67,9 +68,14 @@ RECT PlayerView::enlargedBounds(RECT picture, int maxHeight) {
     minimum = std::clamp(int(picture.bottom - picture.top), 1, maximum);
     // Fit this frame without changing the saved height for the next clip.
     const int h = preference.height ? std::clamp(scale(preference.height), minimum, maximum) : maximum;
-    const int w = std::clamp(int(std::lround(h * aspect)), 1, int(work.right - work.left));
     if (!sizing)
         extendsRight = work.right - picture.right >= picture.left - work.left;
+    return mediaPopupBounds(picture, work, aspect, h, extendsRight, sticky);
+}
+RECT mediaPopupBounds(RECT picture, RECT work, double aspect, int height, bool extendsRight, bool sticky) {
+    const int h = std::clamp(height, 1, std::max(1, std::min(int(work.bottom - work.top),
+                                                             int((work.right - work.left) / aspect))));
+    const int w = std::clamp(int(std::lround(h * aspect)), 1, int(work.right - work.left));
     LONG x = std::clamp(extendsRight ? picture.left : picture.right - w, work.left, work.right - w);
     LONG y =
         std::clamp(sticky ? picture.bottom - h : (picture.top + picture.bottom - h) / 2, work.top, work.bottom - h);
@@ -100,47 +106,53 @@ void PlayerView::resizeFromEdge(int screenX, bool final) {
 }
 void PlayerView::place(RECT box, RECT clip, RECT picture, bool docked, bool synced, int maxHeight, UINT newDpi) {
     dpi = newDpi;
+    const bool switchingDock = sticky != docked;
     sticky = docked;
-    if (preference.enlarged && !expanded && overflow) {
+    // The clipping parent and the rendering surface have different parents:
+    // don't expose their intermediate positions while switching locations.
+    const bool changingParent = preference.enlarged && !expanded && overflow;
+    if ((switchingDock || changingParent) && IsWindowVisible(clipWindow))
+        ShowWindow(clipWindow, SW_HIDE);
+    if (changingParent) {
         SetParent(clipWindow, overflow);
         expanded = GetParent(clipWindow) == overflow;
     }
+    auto move = [](HWND window, HWND after, int x, int y, int w, int h, bool show, bool popup = false) {
+        RECT current{};
+        GetWindowRect(window, &current);
+        if (!popup) MapWindowPoints(nullptr, GetParent(window), reinterpret_cast<POINT*>(&current), 2);
+        const RECT desired{x, y, x + w, y + h};
+        const bool visible = (GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) != 0;
+        if (EqualRect(&current, &desired) && visible == show) return;
+        SetWindowPos(window, after, x, y, w, h,
+                     SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
+    };
     if (expanded) {
         const RECT r = enlargedBounds(picture, maxHeight);
         box = clip = picture = {0, 0, r.right - r.left, r.bottom - r.top};
-        SetWindowPos(overflow, HWND_TOP, r.left, r.top, clip.right, clip.bottom, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        move(overflow, HWND_TOP, r.left, r.top, clip.right, clip.bottom, true, true);
     }
     const int w = picture.right - picture.left, h = picture.bottom - picture.top;
     RECT old{};
     GetClientRect(surface, &old);
-    SetWindowPos(clipWindow,
-                 HWND_TOP,
-                 clip.left,
-                 clip.top,
-                 clip.right - clip.left,
-                 clip.bottom - clip.top,
-                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    SetWindowPos(
-        surface, HWND_BOTTOM, picture.left - clip.left, picture.top - clip.top, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    if (old.right != w || old.bottom != h)
-        player->resize();
+    // Lay out the parent invisibly for dock transfers. Reveal the final
+    // surface only after its size, controls and video engine are up to date.
+    const bool showNow = !switchingDock && !changingParent;
+    move(clipWindow, HWND_TOP, clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top, showNow);
+    move(surface, HWND_BOTTOM, picture.left - clip.left, picture.top - clip.top, w, h, true);
+    if (old.right != w || old.bottom != h) player->resize();
     const int height = scale(5), size = scale(23), pad = scale(4);
-    auto placeControl = [](HWND control, int x, int y, int width, int height, bool show) {
-        SetWindowPos(control, HWND_TOP, x, y, width, height, SWP_NOACTIVATE | (show ? SWP_SHOWWINDOW : SWP_HIDEWINDOW));
-    };
-    placeControl(bar, picture.left - clip.left, picture.bottom - clip.top - height, w, height, true);
-    placeControl(zoom,
-                 box.right - clip.left - size - pad,
-                 box.bottom - clip.top - size - height - pad,
-                 size,
-                 size,
-                 hover && !sticky);
-    placeControl(status, box.right - clip.left - size - pad, box.top - clip.top + pad, size, size, synced && !sticky);
+    move(bar, HWND_TOP, picture.left - clip.left, picture.bottom - clip.top - height, w, height, true);
+    move(zoom, HWND_TOP, box.right - clip.left - size - pad,
+         box.bottom - clip.top - size - height - pad, size, size, hover && !sticky);
+    move(status, HWND_TOP, box.right - clip.left - size - pad, box.top - clip.top + pad,
+         size, size, synced && !sticky);
     if (oldDpi != newDpi) {
         oldDpi = newDpi;
         for (HWND item : {zoom, status})
             SetWindowRgn(item, CreateEllipticRgn(0, 0, size, size), TRUE);
     }
+    if (!showNow) ShowWindow(clipWindow, SW_SHOWNA);
     updateHover();
     InvalidateRect(zoom, nullptr, FALSE);
     InvalidateRect(bar, nullptr, FALSE);
@@ -169,6 +181,12 @@ void PlayerView::tick(const AudioSnapshot& playback) {
         }
     }
 }
+bool PlayerView::seekHit(POINT screen) const {
+    RECT track{};
+    if (!IsWindowVisible(bar) || !GetWindowRect(bar, &track)) return false;
+    track.top -= scale(20);
+    return PtInRect(&track, screen);
+}
 void PlayerView::scrub(int x, bool precise) {
     RECT client{};
     GetClientRect(bar, &client);
@@ -185,15 +203,27 @@ void PlayerView::scrub(int x, bool precise) {
 LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
     auto& a = *reinterpret_cast<PlayerView*>(data);
     const bool body = window == a.surface || window == a.clipWindow;
+    // STATIC sends DBLCLK instead of the second button-down on quick
+    // clicks. Each press needs its own capture, even for pause then resume.
+    if (msg == WM_LBUTTONDBLCLK) msg = WM_LBUTTONDOWN;
+    if (a.fileMouse && a.fileMouse(window, msg, w, l)) return 0;
     if (msg == WM_MOUSEACTIVATE)
         return MA_NOACTIVATE;
     if (msg == WM_MOUSEWHEEL && a.browser)
         return SendMessageW(a.browser(), msg, w, l);
-    if (msg == WM_NCHITTEST && body && !a.sticky && !a.expanded)
-        return HTTRANSPARENT;
+    if (msg == WM_NCHITTEST && window == a.clipWindow && !a.sticky && !a.expanded) {
+        RECT image{};
+        GetWindowRect(a.surface, &image);
+        return PtInRect(&image, {GET_X_LPARAM(l), GET_Y_LPARAM(l)}) ? HTCLIENT : HTTRANSPARENT;
+    }
     if (body && a.expanded) {
         POINT pt{};
-        GetCursorPos(&pt);
+        // A queued press can be delivered after the cursor has already
+        // moved. Size from the actual input coordinates, just like seeking.
+        if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP || msg == WM_MOUSEMOVE) {
+            pt = {GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            ClientToScreen(window, &pt);
+        } else if (msg == WM_SETCURSOR) GetCursorPos(&pt);
         if (msg == WM_SETCURSOR && (a.sizing || a.onOuterEdge(pt))) {
             SetCursor(LoadCursorW(nullptr, IDC_SIZEWE));
             return TRUE;
@@ -221,6 +251,21 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
             }
         }
     }
+    // Keep the five-pixel track and the picture unchanged. Let the bar own
+    // capture for the entire gesture, even if it starts just above the bar.
+    if (body && (msg == WM_LBUTTONDOWN || msg == WM_SETCURSOR)) {
+        POINT pt{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        if (msg == WM_SETCURSOR) GetCursorPos(&pt);
+        else ClientToScreen(window, &pt);
+        if (a.seekHit(pt)) {
+            if (msg == WM_SETCURSOR) {
+                SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                return TRUE;
+            }
+            ScreenToClient(a.bar, &pt);
+            return SendMessageW(a.bar, WM_LBUTTONDOWN, w, MAKELPARAM(pt.x, 0));
+        }
+    }
     if (window == a.bar) {
         switch (msg) {
         case WM_LBUTTONDOWN:
@@ -243,7 +288,7 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
             return 0;
         }
     }
-    bool clickable = window == a.zoom || (body && (a.sticky || a.expanded));
+    bool clickable = window == a.zoom || body;
     if (msg == WM_SETCURSOR && (clickable || window == a.bar)) {
         SetCursor(LoadCursorW(nullptr, IDC_HAND));
         return TRUE;
@@ -253,6 +298,12 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
     if (msg == WM_CAPTURECHANGED && a.pressed == window)
         a.pressed = nullptr;
     if (clickable && msg == WM_LBUTTONDOWN) {
+        if (body && a.filePress) {
+            POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+            ClientToScreen(window, &point);
+            a.filePress(window, point);
+            return 0;
+        }
         a.pressed = window;
         SetCapture(window);
         return 0;

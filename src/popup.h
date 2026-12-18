@@ -6,13 +6,15 @@
 
 namespace abser {
 struct Option {
-    enum Kind { Toggle, Title, Choice, Color, Location, Hint, Height, Rename, Command, RenameFile };
+    enum Kind { Toggle, Title, Choice, Color, Location, Hint, Height, Rename, Command, RenameFile, Dropdown, Pair, Delay };
     Kind kind;
     std::wstring label;
     int id = 0;
     int value = 0;
     std::vector<std::wstring> choices;
     bool disabled = false;
+    int lines = 1; // Extra space for wrapped explanatory paragraphs.
+    bool checked = false; // Delay uses value for seconds and a separate on/off switch.
 };
 
 // Shared borderless popup for locations, category colours, columns and
@@ -30,9 +32,9 @@ class Popup {
   private:
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
     static LRESULT CALLBACK editorProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
-    void layoutEditor();
-    void commitEditor();
-    void setHeight(int value);
+    void layoutEditors();
+    void commitEditor(int row);
+    void setNumber(int row, int value);
     void dragHeight(int x);
     void paint(HDC dc);
     void refresh();
@@ -41,10 +43,15 @@ class Popup {
     int scale(int n) const { return MulDiv(n, dpi, 96); }
     int rowHeight() const { return scale(28); }
     int padding = 0;
-    int contentHeight() const { return int(items.size()) * rowHeight() + padding; }
+    int rowTop(int i) const {
+        int y = 0;
+        for (int j = 0; j < i; ++j) y += rowHeight() * items[j].lines;
+        return y;
+    }
+    int contentHeight() const { return rowTop(int(items.size())) + padding; }
     int indexAt(int y) const;
-    HWND window{}, previous{}, editor{};
-    int editRow = -1;
+    HWND window{}, previous{};
+    std::vector<HWND> editors;
     bool dragging = false;
     HFONT font{}, captionFont{};
     int dpi = 96, width = 0, height = 0, hot = -1, offset = 0, mouseX = -1, pressed = -1;

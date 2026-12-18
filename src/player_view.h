@@ -5,6 +5,7 @@
 
 namespace abser {
 struct VideoSize;
+RECT mediaPopupBounds(RECT anchor, RECT work, double aspect, int height, bool extendsRight, bool sticky);
 // The Media Engine always owns the same rendering HWND. A clipping parent
 // carries it and the controls between the app and a borderless owned popup.
 class PlayerView {
@@ -19,6 +20,8 @@ class PlayerView {
     HWND surface{};
     std::function<void()> sizeChanged;
     std::function<HWND()> browser;
+    std::function<void(HWND, POINT)> filePress;
+    std::function<bool(HWND, UINT, WPARAM, LPARAM)> fileMouse;
 
   private:
     HWND owner{}, clipWindow{}, overflow{}, bar{}, zoom{}, status{};
@@ -32,6 +35,7 @@ class PlayerView {
     HWND pressed{};
     void collapse();
     void scrub(int x, bool precise);
+    bool seekHit(POINT screen) const;
     void updateHover();
     int minimum = 0, maximum = 0;
     bool extendsRight = true;

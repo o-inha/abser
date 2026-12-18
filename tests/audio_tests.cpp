@@ -236,6 +236,15 @@ int main() {
 
         abser::AudioEngine audio;
         check(audio.initialize(true), "Silent test output must initialize");
+        audio.setLoop(true);
+        audio.play(shortFile.wstring());
+        for (int pass = 0; pass < 3; ++pass) {
+            check(eventually([&] { return audio.snapshot().positionSeconds > .045; }), "Audio loop stalled");
+            check(eventually([&] { auto s = audio.snapshot(); return s.state == AudioState::Playing &&
+                      s.path == shortFile.wstring() && s.positionSeconds < .035; }), "Audio did not rewind in place");
+        }
+        audio.setLoop(false);
+        check(eventually([&] { return audio.snapshot().state == AudioState::Finished; }), "Audio loop stayed enabled");
         audio.play(first.wstring());
         check(eventually([&] { return audio.snapshot().durationSeconds > 2.9; }), "Missing duration for seek");
         audio.pause();

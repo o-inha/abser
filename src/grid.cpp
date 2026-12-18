@@ -5,6 +5,33 @@
 
 namespace abser {
 using namespace ui;
+ThumbnailCaption thumbnailCaption(HDC dc, const FileEntry& file, const Settings& s,
+                                  int width, UINT dpi, HFONT font, HFONT smallFont) {
+    auto scale = [dpi](int n) { return MulDiv(n, dpi, 96); };
+    ThumbnailCaption result;
+    result.nameHeight = scale(17);
+    if (s.video() && file.duration >= 0 && std::isfinite(file.duration)) {
+        auto seconds = static_cast<long long>(std::round(file.duration));
+        wchar_t value[64]{};
+        if (seconds >= 3600)
+            swprintf(value, 64, L"%lld:%02lld:%02lld", seconds / 3600, seconds / 60 % 60, seconds % 60);
+        else
+            swprintf(value, 64, L"%lld:%02lld", seconds / 60, seconds % 60);
+        result.duration = value;
+        SelectObject(dc, smallFont);
+        result.durationWidth = measure(dc, result.duration);
+    }
+    SelectObject(dc, font);
+    result.durationSecond = !result.duration.empty() &&
+        measure(dc, file.name) + result.durationWidth + scale(8) > width;
+    if (!s.truncate) {
+        RECT bounds{0, 0, std::max(1, width), 0};
+        DrawTextW(dc, file.name.c_str(), -1, &bounds, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
+        result.nameHeight = std::max(result.nameHeight, int(bounds.bottom));
+    }
+    result.height = result.nameHeight + ((s.showDate || result.durationSecond) ? scale(16) : 0);
+    return result;
+}
 void Grid::create(HWND owner, int id) {
     WNDCLASSW cls{};
     cls.lpfnWndProc = proc;
@@ -73,8 +100,9 @@ void Grid::endResize() {
 }
 Grid::Tile Grid::tile(int index) const {
     int row = rowFor(index), col = index - firstIn(row), count = entry(index)->directory ? 1 : across;
-    const int gap = scale(5), edge = scale(5), w = width - 2 * edge;
-    RECT cell{edge + col * w / count, topOf(row) - offset, edge + (col + 1) * w / count, topOf(row + 1) - offset};
+    const int gap = scale(5), edge = scale(5), indent = entry(index)->parent ? scale(6) : 0;
+    const int w = width - 2 * edge - indent;
+    RECT cell{edge + indent + col * w / count, topOf(row) - offset, edge + indent + (col + 1) * w / count, topOf(row + 1) - offset};
     InflateRect(&cell, -scale(2), -scale(2));
     if (entry(index)->directory)
         return {{0, topOf(row) - offset, width, topOf(row + 1) - offset}, {}, {}, {}, {}};
@@ -92,7 +120,7 @@ Grid::Tile Grid::tile(int index) const {
     }
     return {cell, image, category, status, label};
 }
-void Grid::layout(RECT area, int scaleDpi, HFONT font, const Settings& s, int count, bool hasCloud, bool reset,
+void Grid::layout(RECT area, int scaleDpi, HFONT font, HFONT smallFont, const Settings& s, int count, bool hasCloud, bool reset,
                   bool preserve) {
     const int keep = reset ? -1 : (resizing ? resizeAnchor : anchor());
     const bool wasTop = offset == 0 && (selected() < 0 || selected() >= range().second);
@@ -123,14 +151,14 @@ void Grid::layout(RECT area, int scaleDpi, HFONT font, const Settings& s, int co
     }
     const int w = std::max(scale(16), (width - 2 * scale(5)) / across - 2 * scale(7));
     previewHeight = MulDiv(w, 9, 16);
-    int caption = std::max((s.showName ? scale(17) : 0) + (s.showDate ? scale(16) : 0), categories ? scale(17) : 0);
+    int caption = std::max(scale(17) + (s.showDate ? scale(16) : 0), categories ? scale(17) : 0);
     rowHeight = previewHeight + caption + scale(caption ? 17 : 14);
     tops.clear();
     // The common single-line case is constant-time even for large folders.
     // With wrapping, every cell in a row shares its tallest caption.
-    const bool wrap = s.showName && !s.truncate;
-    if ((!starts.empty() || wrap) && rows) {
-        HDC dc = wrap ? GetDC(window) : nullptr;
+    const bool measureCaptions = !s.truncate || s.video();
+    if ((!starts.empty() || measureCaptions) && rows) {
+        HDC dc = measureCaptions ? GetDC(window) : nullptr;
         HGDIOBJ old = dc ? SelectObject(dc, font) : nullptr;
         tops.reserve(rows + 1);
         tops.push_back(0);
@@ -140,16 +168,15 @@ void Grid::layout(RECT area, int scaleDpi, HFONT font, const Settings& s, int co
                 continue;
             }
             int tallest = rowHeight;
-            if (wrap)
+            if (dc)
                 for (int i = firstIn(row); i < std::min(items, firstIn(row + 1)); ++i) {
-                    auto f = entry(i);
-                    if (!f)
-                        continue;
-                    RECT bounds{0, 0, std::max(scale(12), w - scale(categories ? 19 : 0)), 0};
-                    DrawTextW(
-                        dc, f->name.c_str(), -1, &bounds, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
-                    int extra = std::max(0, int(bounds.bottom) - scale(17));
-                    tallest = std::max(tallest, rowHeight + extra + (!caption && extra ? scale(3) : 0));
+                    const auto* f = entry(i);
+                    if (!f) continue;
+                    const int col = i - firstIn(row), content = width - 2 * scale(5) - (f->parent ? scale(6) : 0);
+                    const int cellWidth = (col + 1) * content / across - col * content / across - 2 * scale(7);
+                    auto cap = thumbnailCaption(dc, *f, s, std::max(1, cellWidth - (categories ? scale(19) : 0)),
+                                                dpi, font, smallFont);
+                    tallest = std::max(tallest, previewHeight + cap.height + scale(17));
                 }
             tops.push_back(tops.back() + tallest);
         }
@@ -217,8 +244,17 @@ void Grid::paint(HDC dc) {
         return;
     }
     auto [first, last] = range();
-    for (int i = first; i < last; ++i)
-        render(dc, i, tile(i));
+    RECT dirty{};
+    GetClipBox(dc, &dirty);
+    for (int i = first; i < last; ++i) {
+        auto t = tile(i);
+        RECT intersection{};
+        if (IntersectRect(&intersection, &t.cell, &dirty)) render(dc, i, t);
+        if (sectionEnd && sectionEnd(i)) {
+            const int y = topOf(rowFor(i) + 1) - offset - 1;
+            line(dc, scale(5), y, width - scale(5), y, SURFACE);
+        }
+    }
     if (maxOffset())
         fill(dc, thumb(), drag < 0 ? RGB(88, 96, 103) : MUTED);
 }

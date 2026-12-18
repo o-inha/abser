@@ -5,6 +5,13 @@
 #include <vector>
 
 namespace abser {
+struct ThumbnailCaption {
+    std::wstring duration;
+    int nameHeight = 0, height = 0, durationWidth = 0;
+    bool durationSecond = false;
+};
+ThumbnailCaption thumbnailCaption(HDC dc, const FileEntry& file, const Settings& settings,
+                                  int width, UINT dpi, HFONT font, HFONT smallFont);
 class Grid {
   public:
     struct Tile {
@@ -14,12 +21,13 @@ class Grid {
     HWND window{};
     std::function<const FileEntry*(int)> entry;
     std::function<int()> selected;
+    std::function<bool(int)> sectionEnd;
     std::function<void(HDC, int, const Tile&)> render;
     std::function<void(int, Hit, POINT)> click;
     std::function<void(HDC, RECT)> empty;
     std::function<void()> scrolled;
     void create(HWND owner, int id);
-    void layout(RECT area, int dpi, HFONT font, const Settings& settings, int count, bool cloud, bool reset = false,
+    void layout(RECT area, int dpi, HFONT font, HFONT smallFont, const Settings& settings, int count, bool cloud, bool reset = false,
                 bool preserve = false);
     std::pair<int, int> range() const;
     void ensure(int index, int reserved = 0);

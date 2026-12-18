@@ -466,6 +466,7 @@ struct AudioEngine::Impl {
     std::atomic<bool> initialized{false};
     std::atomic<bool> quitting{false};
     std::atomic<bool> paused{false};
+    std::atomic<bool> looping{false};
     std::atomic<float> volume{0.8f};
     std::atomic<uint64_t> requested{0};
     std::atomic<uint64_t> firstBufferSerial{0};
@@ -702,6 +703,15 @@ struct AudioEngine::Impl {
             }
             if (active && active->serial == requested.load()) {
                 if (active->ended.load()) {
+                    // Rewind the same decoder without publishing Finished or
+                    // replacing the selection, waveform or playback request.
+                    if (looping.load() && active->read.load() && decoderOpen &&
+                        ma_decoder_seek_to_pcm_frame(&decoder, 0) == MA_SUCCESS) {
+                        if (requested.load() != serial || seekVersion.load() != handledSeek) continue;
+                        active = new Stream(serial, handledSeek);
+                        retireCurrent(active);
+                        continue;
+                    }
                     update(activeSerial, AudioState::Finished);
                     // A finished stream remains selected; Space starts it again.
                     active = nullptr;
@@ -911,6 +921,7 @@ void AudioEngine::stop() {
 }
 
 void AudioEngine::setVolume(float volume) { impl_->volume.store(std::clamp(volume, 0.0f, 1.0f)); }
+void AudioEngine::setLoop(bool enabled) { impl_->looping.store(enabled); }
 
 AudioSnapshot AudioEngine::snapshot() const {
     std::lock_guard<std::mutex> lock(impl_->stateMutex);
