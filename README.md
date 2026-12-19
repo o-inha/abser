@@ -124,6 +124,8 @@ For two main purposes:
   - Abser checks its own cache and the Windows thumbnail cache before downloading. A preview with no duration information may still require one download to check the duration. Unsupported durations are left blank. The badge and window title show **Retrieving thumbnail** or **Downloading** during a transfer. **This can download every video in the list in full.** Leave it off on a metered connection. Switching it off cancels the current temporary transfer.
   - Abser checks that the file is fully online-only, in sync and unpinned, and that downloading it would leave at least 512 MiB free. It skips partial downloads, unsupported providers and files that don't fit. Local files and explicit downloads are kept.
   - After reading a thumbnail or duration, Abser asks Windows to return the same, unchanged file to online-only, even if extraction failed. Windows or your cloud provider may delay or prevent this, so files can stay downloaded. Abser never deletes the source file. If it cannot confirm the space was released, it stops automatic retrieval and warns you. Check the file in Explorer and use the sync app’s **Make online-only** or **Free up space** command if needed. Forced shutdown can also leave a local copy.
+  - This setting depends on Windows Cloud Files support in the installed sync app. A file can still lack a preview if its format or codec is unsupported.
+
   ### Cache
 
   Abser saves static cloud thumbnails and video duration information under `%LOCALAPPDATA%\Abser\Thumbnails`, including previews obtained while the files were already synced. Making a file online-only leaves this cache available across restarts, even with auto-retrieval off. The path, size and modification time must still match. Older versions may have displayed previews without saving them, so some files may need to be retrieved once. Abser periodically trims the cache to 256 MiB.
@@ -131,7 +133,6 @@ For two main purposes:
   - **Settings → Cache** shows the size of the saved previews and duration data. **Clear** removes them for all folders. Previews already on screen can remain in memory. Browsing or automatic retrieval can refill the cache.
   - Right-click the active **Refresh** button and choose **Clear cache & refresh** to clear just the current folder and reload its list. Subfolders keep their caches.
   - Both commands leave your media files, settings, saved locations and category labels alone.
-  - This setting depends on Windows Cloud Files support in the installed sync app. A file can still lack a preview if its format or codec is unsupported.
 
   ## Data and performance
 

@@ -324,16 +324,16 @@ static int provider(const Path& root, const Path& executable) {
     // A normal local preview and metadata probe must survive a provider
     // eviction and an entirely new Abser process with retrieval enabled.
     trim(cache, 0);
-    const auto key = cacheFile(cache, path.wstring());
-    check(loadPreview(key, path.wstring(), extract) &&
+    const auto previewKey = cacheFile(cache, path.wstring());
+    check(loadPreview(previewKey, path.wstring(), extract) &&
           abser::cloudVideoDuration(cache, path.wstring(), false, 12.5) == 12.5, "cache local cloud video");
     h = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
     LARGE_INTEGER all{};
     all.QuadPart = -1;
-    hr = CfDehydratePlaceholder(h, {}, all, CF_DEHYDRATE_FLAG_NONE, nullptr);
+    hr = CfDehydratePlaceholder(h, {}, all, {}, nullptr);
     CloseHandle(h);
     check(SUCCEEDED(hr) && abser::recallRequired(GetFileAttributesW(path.c_str())), "make online-only");
-    check(cacheFile(cache, path.wstring()) == key && read(key) && readDuration(key) == 12.5,
+    check(cacheFile(cache, path.wstring()) == previewKey && read(previewKey) && readDuration(previewKey) == 12.5,
           "availability change invalidated a matching preview");
     if (!executable.empty()) runCloudBrowser(executable, dir, true);
     for (const auto* name : {L"first.bin", L"second.bin"}) {
