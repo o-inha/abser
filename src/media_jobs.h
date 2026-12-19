@@ -27,8 +27,10 @@ class MediaJobs {
     void setCacheFolder(std::filesystem::path folder);
     void requestStop();
     void clearImages();
-    void planRetrieval(const std::vector<FileEntry>& files, const std::vector<size_t>& filtered, bool video = false);
-    void retrieveNext(bool enabled);
+    void cancelRetrieval();
+    void refreshRetrieval();
+    void retrieveVisible(const std::vector<FileEntry>& files, const std::vector<size_t>& rows,
+                         int first, int end, int offset, bool moving, bool video);
     const wchar_t* activityLabel(const std::wstring& path) const;
     std::wstring activity() const;
     const wchar_t* skippedReason(const std::wstring& path) const;

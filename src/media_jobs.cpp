@@ -1,4 +1,5 @@
 #include "media_jobs.h"
+#include "thumbnail_queue.h"
 #include "cloud.h"
 #include "temporary_thumbnails.h"
 #include <unordered_set>
@@ -169,8 +170,7 @@ struct MediaJobs::Impl {
     uint64_t version = 0, use = 0;
 
     std::filesystem::path folder;
-    std::deque<std::wstring> candidates;
-    std::unordered_set<std::wstring> listed, needDurations;
+    ThumbnailQueue viewport;
     std::unordered_map<std::wstring, const wchar_t*> skipped;
     std::unordered_set<std::wstring> attempted;
     std::wstring temporary, warning;
@@ -347,63 +347,47 @@ const wchar_t* MediaJobs::skippedReason(const std::wstring& path) const {
     const auto it = impl_->skipped.find(path);
     return it == impl_->skipped.end() ? nullptr : it->second;
 }
-void MediaJobs::planRetrieval(const std::vector<FileEntry>& files, const std::vector<size_t>& filtered, bool video) {
-    auto& p = *impl_;
-    std::vector<const FileEntry*> candidates;
-    p.listed.clear();
-    p.needDurations.clear();
-    p.candidates.clear();
-    for (size_t i : filtered) {
-        const auto& file = files[i];
-        if (!file.directory && file.availability == Availability::OnlineOnly) {
-            p.listed.insert(file.path);
-            if (video && file.duration < 0) p.needDurations.insert(file.path);
-            if (!p.attempted.count(file.path)) candidates.push_back(&file);
-        }
-    }
-    std::stable_sort(candidates.begin(), candidates.end(), [](const auto* a, const auto* b) {
-        return a->sizeBytes < b->sizeBytes;
-    });
-    for (const auto* f : candidates) p.candidates.push_back(f->path);
-    if (!p.listed.count(p.temporary)) p.cancel = true;
+void MediaJobs::cancelRetrieval() {
+    impl_->cancel = true;
+    impl_->viewport = {};
 }
-void MediaJobs::retrieveNext(bool enabled) {
+void MediaJobs::refreshRetrieval() {
+    impl_->viewport.refresh();
+}
+void MediaJobs::retrieveVisible(const std::vector<FileEntry>& files, const std::vector<size_t>& rows,
+                                int first, int end, int offset, bool moving, bool video) {
     auto& p = *impl_;
-    if (!enabled) {
-        p.cancel = true;
-        return;
+    const auto now = GetTickCount64();
+    // Observe movement even while a file is being fetched. It can finish
+    // and be released normally, then the latest viewport supplies the next.
+    if (!p.viewport.settled(first, end, offset, moving, now) || !p.temporary.empty() ||
+        !p.downloading.empty() || now < p.nextAttempt) return;
+    const auto* file = p.viewport.next(files, rows, [&](const FileEntry& f) {
+        if (p.attempted.count(f.path)) return false;
+        const auto cached = p.cache.find(f.path);
+        return (video && f.duration < 0) || cached == p.cache.end() || !cached->second.image;
+    });
+    if (!file) return;
+    p.nextAttempt = now + 20;
+    p.attempted.insert(file->path);
+    {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        p.temporary = file->path;
+        p.temporaryDuration = video && file->duration < 0;
+        p.retrievalVersion = p.version;
+        p.cancel = false;
+        p.keep = false;
+        p.fetching = false;
     }
-    if (!p.temporary.empty() || !p.downloading.empty() || p.candidates.empty() ||
-        GetTickCount64() < p.nextAttempt) return;
-    p.nextAttempt = GetTickCount64() + 20;
-    while (!p.candidates.empty()) {
-        auto path = std::move(p.candidates.front());
-        p.candidates.pop_front();
-        auto it = p.cache.find(path);
-        bool needDuration = p.needDurations.count(path) != 0;
-        if (!p.attempted.insert(path).second || (!needDuration && it != p.cache.end() && it->second.image)) continue;
-        {
-            std::lock_guard<std::mutex> lock(p.mutex);
-            p.temporary = path;
-            p.temporaryDuration = needDuration;
-            p.retrievalVersion = p.version;
-            p.cancel = false;
-            p.keep = false;
-            p.fetching = false;
-        }
-        if (!p.retrieval.joinable())
-            p.retrieval = std::thread([&p] { p.retrieve(); });
-        p.wake.notify_all();
-        return;
-    }
+    if (!p.retrieval.joinable())
+        p.retrieval = std::thread([&p] { p.retrieve(); });
+    p.wake.notify_all();
 }
 void MediaJobs::clearImages() {
     auto& p = *impl_;
-    p.cancel = true;
+    cancelRetrieval();
     p.attempted.clear();
     p.skipped.clear();
-    p.listed.clear();
-    p.candidates.clear();
     p.cache.clear();
     std::lock_guard<std::mutex> lock(p.mutex);
     ++p.version;
@@ -477,7 +461,7 @@ bool MediaJobs::collect(std::vector<DownloadResult>& results, std::vector<Durati
                 if (p.result.retry || p.cancel) {
                     if (p.result.retry) p.nextAttempt = GetTickCount64() + 500;
                     p.attempted.erase(p.temporary);
-                    if (p.listed.count(p.temporary)) p.candidates.push_back(p.temporary);
+                    p.viewport.refresh();
                 }
             }
             p.warning = std::move(p.result.warning);

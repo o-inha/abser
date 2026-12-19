@@ -4,6 +4,7 @@
 #include <commctrl.h>
 #include <algorithm>
 #include <cmath>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <utility>
@@ -71,11 +72,12 @@ struct SlimScrollbars::Impl {
     int width = 0, height = 0, bodyTop = 0;
     bool refreshing = false, refreshPosted = false, scrolling = false;
     std::function<void()> changed;
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point lastTick{}, lastWheel{};
     bool animating = false;
-    ULONGLONG animationStarted = 0;
-    double animationFrom = 0, animationTo = 0, animationShift = 0;
-    double wheelRowsRemainder = 0;
-    Bitmap previousFrame, nextFrame, composedFrame;
+    double position = 0, targetRow = 0;
+    Bitmap composedFrame;
+    SlimScrollbars::PaintRows paintRows;
 
     int scale(int value) const { return std::max(1,MulDiv(value,static_cast<int>(dpi),96)); }
     int railSize() const { return scale(8); }
@@ -86,13 +88,6 @@ struct SlimScrollbars::Impl {
             return std::max(1,static_cast<int>(rect.bottom-rect.top));
         return scale(29);
     }
-    double progress() const {
-        if(!animating)return 1;
-        const double t=std::clamp(static_cast<double>(GetTickCount64()-animationStarted)/120.0,0.0,1.0);
-        return 1.0-(1.0-t)*(1.0-t)*(1.0-t);
-    }
-    double visualPosition() const { return animationFrom+(animationTo-animationFrom)*progress(); }
-
     static bool registerClasses() {
         const auto registerOne=[](const wchar_t* name,WNDPROC procedure) {
             WNDCLASSEXW wc{};wc.cbSize=sizeof(wc);wc.hInstance=GetModuleHandleW(nullptr);
@@ -113,7 +108,7 @@ struct SlimScrollbars::Impl {
         SetParent(list,clip);
         SetWindowLongPtrW(list,GWL_STYLE,GetWindowLongPtrW(list,GWL_STYLE)|WS_CLIPSIBLINGS);
         if(!SetWindowSubclass(list,ListProc,kSubclassId,reinterpret_cast<DWORD_PTR>(this))){detach();return false;}
-        overlay=CreateWindowExW(WS_EX_TRANSPARENT|WS_EX_NOACTIVATE,AnimationClass,L"Smooth scrolling",WS_CHILD|WS_CLIPSIBLINGS,
+        overlay=CreateWindowExW(WS_EX_NOACTIVATE,AnimationClass,L"Smooth scrolling",WS_CHILD|WS_CLIPSIBLINGS,
             0,0,0,0,clip,reinterpret_cast<HMENU>(static_cast<INT_PTR>(AnimationId)),GetModuleHandleW(nullptr),this);
         vertical.owner=this;vertical.vertical=true;
         horizontal.owner=this;horizontal.vertical=false;
@@ -143,7 +138,7 @@ struct SlimScrollbars::Impl {
     }
     void layout(const RECT& rect,unsigned newDpi) {
         if(!IsWindow(clip))return;
-        cancelAnimation();dpi=newDpi?newDpi:96;area=rect;
+        settleVisualPosition();dpi=newDpi?newDpi:96;area=rect;
         SetWindowPos(clip,nullptr,rect.left,rect.top,std::max(0,static_cast<int>(rect.right-rect.left)),
             std::max(0,static_cast<int>(rect.bottom-rect.top)),SWP_NOZORDER|SWP_NOACTIVATE);
         refresh();
@@ -173,7 +168,7 @@ struct SlimScrollbars::Impl {
         rail.extent=std::max(0,static_cast<int>(rail.vertical?rail.bounds.bottom-rail.bounds.top:rail.bounds.right-rail.bounds.left));
         const int64_t total=static_cast<int64_t>(rail.maximum)-rail.minimum+std::max(rail.page,1);
         rail.thumbLength=std::min(rail.extent,std::max(scale(22),static_cast<int>(std::lround(static_cast<double>(rail.extent)*std::max(rail.page,1)/std::max<int64_t>(1,total)))));
-        double pos=rail.vertical&&animating?visualPosition():rail.position;
+        double pos=rail.vertical&&animating?position:rail.position;
         const double fraction=rail.maximum>rail.minimum?std::clamp((pos-rail.minimum)/(rail.maximum-rail.minimum),0.0,1.0):0;
         rail.thumbStart=static_cast<int>(std::lround(fraction*std::max(0,rail.extent-rail.thumbLength)));
         if(!rail.visible||rail.extent<=0){ShowWindow(rail.window,SW_HIDE);return;}
@@ -219,85 +214,98 @@ struct SlimScrollbars::Impl {
         }else ListView_Scroll(list,target-rail.position,0);
         scrolling=false;refresh();
     }
-    bool nativeFrame(Bitmap& frame) {
-        if(bodyHeight()<=0||width<=0)return false;
-        HDC reference=GetDC(list);Bitmap complete;
-        const bool allocated=complete.create(reference,width,height)&&frame.create(reference,width,bodyHeight());
-        ReleaseDC(list,reference);if(!allocated)return false;
-        const RECT full{0,0,width,height};fill(complete.dc,full,kPanel);
-        const BOOL printed=PrintWindow(list,complete.dc,PW_CLIENTONLY);
-        if(!printed){HDC source=GetDC(list);BitBlt(complete.dc,0,0,width,height,source,0,0,SRCCOPY);ReleaseDC(list,source);}
-        BitBlt(frame.dc,0,0,width,bodyHeight(),complete.dc,0,bodyTop,SRCCOPY);return true;
-    }
-    void paintAnimation(HDC dc) const {
-        const RECT rect{0,0,width,bodyHeight()};fill(dc,rect,kPanel);
-        const int offset=static_cast<int>(std::lround(animationShift*progress()));
-        const int shift=static_cast<int>(std::lround(animationShift));
-        if(nextFrame.dc)BitBlt(dc,0,shift-offset,nextFrame.width,nextFrame.height,nextFrame.dc,0,0,SRCCOPY);
-        if(previousFrame.dc)BitBlt(dc,0,-offset,previousFrame.width,previousFrame.height,previousFrame.dc,0,0,SRCCOPY);
-    }
     void paintBufferedAnimation(HDC destination) {
-        if(!composedFrame.dc)return;
-        paintAnimation(composedFrame.dc);
-        BitBlt(destination,0,0,width,bodyHeight(),composedFrame.dc,0,0,SRCCOPY);
-    }
-    bool visualFrame(Bitmap& frame) {
-        if(!animating)return nativeFrame(frame);
-        HDC reference=GetDC(list);const bool allocated=frame.create(reference,width,bodyHeight());ReleaseDC(list,reference);
-        if(allocated)paintAnimation(frame.dc);return allocated;
+        if (!animating || !composedFrame.dc || !paintRows) return;
+        const int h = rowHeight();
+        const int first = int(position);
+        const int y = -int(std::lround((position - first) * h));
+        const RECT viewport{0, 0, composedFrame.width, composedFrame.height};
+        fill(composedFrame.dc, viewport, kPanel);
+        paintRows(composedFrame.dc, viewport, first, y, h);
+        BitBlt(destination, 0, 0, viewport.right, viewport.bottom, composedFrame.dc, 0, 0, SRCCOPY);
     }
     void cancelAnimation() {
-        if(IsWindow(clip))KillTimer(clip,kAnimationTimer);
-        animating=false;previousFrame.reset();nextFrame.reset();composedFrame.reset();
-        if(IsWindow(overlay))ShowWindow(overlay,SW_HIDE);
+        if (!animating) return;
+        KillTimer(clip, kAnimationTimer);
+        animating = false;
+        composedFrame.reset();
+        if (IsWindow(overlay)) ShowWindow(overlay, SW_HIDE);
     }
-    void settleVisualPosition() {
-        // Mouse hit testing must start at the content currently being shown,
-        // rather than at a wheel animation's already-committed destination.
-        // Report ListViews require complete rows, so stop at the nearest row.
-        const bool wasAnimating=animating;
-        const int position=wasAnimating?static_cast<int>(std::lround(visualPosition())):0;
+    void settleVisualPosition(int pointerY = -1) {
+        if (!animating) return;
+        // The report control only accepts whole rows. Commit once, behind
+        // the overlay, so it never flashes a future row between wheel events.
+        int row = int(std::lround(position));
+        if (pointerY >= bodyTop) {
+            const int h = rowHeight(), y = pointerY - bodyTop;
+            // Keep the same file under the pointer when the native list
+            // snaps to whole rows just before hit testing a click or drag.
+            row = int(position) + (y % h + int(std::lround((position - int(position)) * h))) / h;
+        }
+        scrollTo(vertical, row);
         cancelAnimation();
-        if(wasAnimating&&IsWindow(list))scrollTo(vertical,position);
+        refresh();
+        RedrawWindow(list, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
     }
-    void smoothTo(int target) {
-        refresh();if(!vertical.visible){cancelAnimation();return;}
-        target=std::clamp(target,vertical.minimum,vertical.maximum);
-        if(target==ListView_GetTopIndex(list))return;
-        const double start=animating?visualPosition():ListView_GetTopIndex(list);
-        Bitmap before;if(!visualFrame(before)){cancelAnimation();scrollTo(vertical,target);return;}
-        scrollTo(vertical,target);
-        const int actual=ListView_GetTopIndex(list);
-        Bitmap after;if(actual==start||!nativeFrame(after)){cancelAnimation();return;}
-        cancelAnimation();previousFrame=std::move(before);nextFrame=std::move(after);
-        HDC reference=GetDC(list);const bool buffered=composedFrame.create(reference,width,bodyHeight());ReleaseDC(list,reference);
-        if(!buffered){cancelAnimation();return;}
-        animationFrom=start;animationTo=actual;
-        // Normal wheel movements use their exact pixel distance. Very large
-        // retargets retain a single continuous viewport transition, without
-        // allocating a bitmap as tall as the complete folder contents.
-        animationShift=std::clamp((actual-start)*rowHeight(),-static_cast<double>(bodyHeight()),static_cast<double>(bodyHeight()));
-        animationStarted=GetTickCount64();animating=true;
-        SetWindowPos(overlay,HWND_TOP,0,bodyTop,width,bodyHeight(),SWP_NOACTIVATE|SWP_SHOWWINDOW);
-        if(vertical.visible)SetWindowPos(vertical.window,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-        if(horizontal.visible)SetWindowPos(horizontal.window,HWND_TOP,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
-        InvalidateRect(overlay,nullptr,FALSE);UpdateWindow(overlay);SetTimer(clip,kAnimationTimer,16,nullptr);refresh();
+    void smoothTo(double target) {
+        if (!animating) refresh();
+        if (!vertical.visible) return;
+        targetRow = std::clamp(target, double(vertical.minimum), double(vertical.maximum));
+        lastWheel = Clock::now();
+        // Keep the same buffer, timer and displayed position across a burst.
+        if (animating) return;
+        position = ListView_GetTopIndex(list);
+        if (position == targetRow) return;
+        HDC reference = GetDC(list);
+        const bool buffered = paintRows && composedFrame.create(reference, width, bodyHeight());
+        ReleaseDC(list, reference);
+        if (!buffered || !SetTimer(clip, kAnimationTimer, 15, nullptr)) {
+            composedFrame.reset();
+            scrollTo(vertical, int(std::lround(targetRow)));
+            return;
+        }
+        lastTick = lastWheel;
+        animating = true;
+        SetWindowPos(overlay, HWND_TOP, 0, bodyTop, width, bodyHeight(), SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        geometry(vertical);
+        geometry(horizontal);
+        InvalidateRect(overlay, nullptr, FALSE);
+        UpdateWindow(overlay);
     }
     void wheel(WPARAM value) {
-        UINT lines=3;if(!SystemParametersInfoW(SPI_GETWHEELSCROLLLINES,0,&lines,0))lines=3;
-        if(lines==0)return;
-        const int delta=GET_WHEEL_DELTA_WPARAM(value);
-        if(GET_KEYSTATE_WPARAM(value)&MK_SHIFT){cancelAnimation();ListView_Scroll(list,-MulDiv(delta,scale(48),WHEEL_DELTA),0);refresh();return;}
-        const int step=lines==WHEEL_PAGESCROLL?std::max(1,ListView_GetCountPerPage(list)):boundedInt(lines);
-        wheelRowsRemainder-=static_cast<double>(delta)*step/WHEEL_DELTA;
-        const int rows=boundedInt(static_cast<int64_t>(std::trunc(wheelRowsRemainder)));
-        if(rows==0)return;wheelRowsRemainder-=rows;
-        smoothTo(boundedInt(static_cast<int64_t>(ListView_GetTopIndex(list))+rows));
+        UINT lines = 3;
+        if (!SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0)) lines = 3;
+        if (!lines) return;
+        const int delta = GET_WHEEL_DELTA_WPARAM(value);
+        if (GET_KEYSTATE_WPARAM(value) & MK_SHIFT) {
+            settleVisualPosition();
+            ListView_Scroll(list, -MulDiv(delta, scale(48), WHEEL_DELTA), 0);
+            refresh();
+            return;
+        }
+        const int step = lines == WHEEL_PAGESCROLL ? std::max(1, ListView_GetCountPerPage(list)) : boundedInt(lines);
+        const double base = animating ? targetRow : ListView_GetTopIndex(list);
+        smoothTo(base - double(delta) * step / WHEEL_DELTA);
     }
     void animationTick() {
-        if(!animating)return;
-        if(GetTickCount64()-animationStarted>=120){cancelAnimation();refresh();return;}
-        InvalidateRect(overlay,nullptr,FALSE);geometry(vertical);if(changed)changed();
+        if (!animating) return;
+        const auto now = Clock::now();
+        const double dt = std::chrono::duration<double>(now - lastTick).count();
+        lastTick = now;
+        const auto idle = now - lastWheel;
+        // Follow high-resolution wheel deltas continuously. Only align to a
+        // native row after the wheel has gone quiet.
+        const double goal = idle < std::chrono::milliseconds(65) ? targetRow : std::round(targetRow);
+        position += (goal - position) * (1.0 - std::exp(-dt / .035));
+        if (idle >= std::chrono::milliseconds(180) ||
+            (idle >= std::chrono::milliseconds(65) && std::abs(goal - position) * rowHeight() < .5)) {
+            position = goal;
+            settleVisualPosition();
+            return;
+        }
+        InvalidateRect(overlay, nullptr, FALSE);
+        geometry(vertical);
+        if (changed) changed();
     }
     void railPaint(Rail& rail,HDC dc) {
         RECT full{};GetClientRect(rail.window,&full);
@@ -340,10 +348,11 @@ struct SlimScrollbars::Impl {
         if(message==WM_MOUSEWHEEL){self->wheel(wParam);return 0;}
         if(!self->scrolling){
             switch(message){
-            case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:case WM_RBUTTONDOWN:self->settleVisualPosition();break;
-            case WM_KEYDOWN:
-            case LVM_ENSUREVISIBLE:case LVM_SETITEMCOUNT:case LVM_SETITEMSTATE:case LVM_SETCOLUMNWIDTH:
-            case LVM_SETIMAGELIST:case WM_SETFONT:self->cancelAnimation();break;
+            case WM_LBUTTONDOWN:case WM_LBUTTONDBLCLK:case WM_RBUTTONDOWN:self->settleVisualPosition(GET_Y_LPARAM(lParam));break;
+            case WM_KEYDOWN:case WM_MOUSEHWHEEL:case WM_VSCROLL:case WM_HSCROLL:
+            case LVM_SCROLL:case LVM_ENSUREVISIBLE:case LVM_SETITEMSTATE:case LVM_SETCOLUMNWIDTH:
+            case LVM_SETIMAGELIST:case WM_SETFONT:self->settleVisualPosition();break;
+            case LVM_SETITEMCOUNT:self->cancelAnimation();break;
             default:break;
             }
         }
@@ -423,7 +432,9 @@ void SlimScrollbars::layout(const RECT& area,unsigned dpi){impl_->layout(area,dp
 void SlimScrollbars::refresh(){impl_->refresh();}
 void SlimScrollbars::detach(){impl_->detach();}
 void SlimScrollbars::onScroll(std::function<void()> callback){impl_->changed=std::move(callback);}
-double SlimScrollbars::topRow()const{return impl_->animating?impl_->visualPosition():ListView_GetTopIndex(impl_->list);}
+void SlimScrollbars::onPaintRows(PaintRows paint){impl_->paintRows=std::move(paint);}
+bool SlimScrollbars::scrolling()const{return impl_->animating || impl_->vertical.dragging;}
+double SlimScrollbars::topRow()const{return impl_->animating?impl_->position:ListView_GetTopIndex(impl_->list);}
 int SlimScrollbars::bodyOffset()const{return impl_->bodyTop;}
 int SlimScrollbars::itemHeight()const{return impl_->rowHeight();}
 HWND SlimScrollbars::host()const{return impl_->clip;}

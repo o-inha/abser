@@ -55,7 +55,8 @@ constexpr UINT WM_SCAN = WM_APP + 1, WM_DURATION = WM_APP + 2, WM_AUDIO = WM_APP
 constexpr UINT TIMER_UI = 1, TIMER_SAVE = 2, TIMER_CHECK = 3;
 constexpr int ID_PATH = 101, ID_CALENDAR = 102, ID_LIST = 103, ID_VOLUME = 104, ID_PLAY = 105, ID_FILTER = 200;
 constexpr int ID_MUTE = 106, ID_LOCATIONS = 107, ID_AUDIO = 108, ID_VIDEO = 109, ID_SEARCH = 110, ID_SETTINGS = 111,
-              ID_GRID = 112, ID_NAME_SORT = 114, ID_DATE_SORT = 115, ID_IMAGE = 120, ID_RENAME = 121;
+              ID_GRID = 112, ID_NAME_SORT = 114, ID_DATE_SORT = 115, ID_IMAGE = 120, ID_RENAME = 121,
+              ID_CLEAR_SEARCH = 122, ID_EXTRA_SORT = 123;
 constexpr const wchar_t* names[] = {L"Cat", L"Filename", L"Duration", L"Date modified", L"Preview", L"Status"};
 struct App;
 void layout(App& a);
@@ -271,7 +272,7 @@ struct App {
     std::unordered_map<std::wstring, size_t> fileIndex;
     uint64_t generation = 0;
     bool suppressSelection = false, ready = false, loading = false, closing = false;
-    bool durationSortDirty = false, durationCaptionDirty = false, sizeOrder = false;
+    bool durationSortDirty = false, durationCaptionDirty = false;
     HWND imagePopup{};
     std::wstring enlargedImage, activityTitle;
     std::wstring folder, notice;
@@ -301,7 +302,7 @@ struct App {
         if (!closing)
             SetTimer(window, TIMER_SAVE, 500, nullptr);
     }
-    HWND search{}, mute{}, nameSort{}, dateSort{}, locations{}, music{}, movies{}, photos{}, gear{};
+    HWND search{}, clearSearch{}, extraSort{}, mute{}, nameSort{}, dateSort{}, locations{}, music{}, movies{}, photos{}, gear{};
     PlayerView videoView{store.settings.videoSize};
     Grid grid;
     Popup popup;
@@ -332,13 +333,12 @@ struct App {
     }
     void sortBy(SortColumn col) {
         auto& s = store.settings;
-        if (!sizeOrder && col == s.sortColumn)
+        if (col == s.sortColumn)
             s.ascending = !s.ascending;
         else {
             s.sortColumn = col;
             s.ascending = true;
         }
-        sizeOrder = false;
         worker->setView(s);
         rebuild();
         dirty();
@@ -402,7 +402,53 @@ struct App {
         }
         store.settings.categoryMask = active;
     }
+    bool showExtraSort = false, hasSearch = false;
+    void layoutHeadings(bool force = false) {
+        if (!extraSort || !list) return;
+        const auto col = store.settings.sortColumn;
+        const bool tiles = thumbnails();
+        RECT client{};
+        GetClientRect(window, &client);
+        const int w = client.right;
+        if (w <= 0) return;
+        bool extra = col != SortColumn::Name && col != SortColumn::Modified;
+        if (!tiles) {
+            // Keep the chosen sort visible even if the user hides its column
+            // or scrolls it out of the narrow Details viewport.
+            auto it = std::find(columns.begin(), columns.end(), col);
+            RECT cell{};
+            const int index = int(it - columns.begin());
+            extra = it == columns.end() || !Header_GetItemRect(ListView_GetHeader(list), index, &cell);
+            if (!extra) {
+                const int left = cell.left - GetScrollPos(list, SB_HORZ);
+                extra = left < 0 || left + std::min(int(cell.right - cell.left), scale(100)) > w ||
+                        cell.right - cell.left < scale(16);
+            }
+        }
+        const bool text = GetWindowTextLengthW(search) > 0;
+        if (!force && extra == showExtraSort && text == hasSearch) return;
+        showExtraSort = extra;
+        hasSearch = text;
+        const int right = w - scale(40);
+        const int searchEnd = right - (!tiles && extra ? scale(104) : 0);
+        const int x = scale(34), button = scale(24);
+        MoveWindow(search, x, scale(42), std::max(1, searchEnd - x - (text ? button : scale(6))), scale(16), TRUE);
+        MoveWindow(clearSearch, searchEnd - button, scale(38), button, button, TRUE);
+        ShowWindow(clearSearch, text ? SW_SHOWNA : SW_HIDE);
+        const int split = extra ? w / 3 : w * 58 / 100;
+        const int dateX = extra ? split * 2 : split;
+        MoveWindow(nameSort, 0, listTop(), split, scale(21), TRUE);
+        MoveWindow(dateSort, dateX, listTop(), w - dateX, scale(21), TRUE);
+        for (HWND b : {nameSort, dateSort}) ShowWindow(b, tiles ? SW_SHOWNA : SW_HIDE);
+        if (extra) {
+            if (tiles) MoveWindow(extraSort, split, listTop(), split, scale(21), TRUE);
+            else MoveWindow(extraSort, searchEnd, scale(38), right - searchEnd, button, TRUE);
+        }
+        ShowWindow(extraSort, extra ? SW_SHOWNA : SW_HIDE);
+    }
     void headerSort() {
+        layoutHeadings();
+        InvalidateRect(extraSort, nullptr, FALSE);
         InvalidateRect(ListView_GetHeader(list), nullptr, FALSE);
         InvalidateRect(nameSort, nullptr, FALSE);
         InvalidateRect(dateSort, nullptr, FALSE);
@@ -438,16 +484,7 @@ struct App {
         const auto& s = store.settings;
         if (s.audio())
             return;
-        const int count = static_cast<int>(visible.size());
-        int first = 0, end = 0;
-        if (thumbnails()) {
-            auto range = grid.range();
-            first = range.first;
-            end = range.second;
-        } else if (s.shows(SortColumn::Preview)) {
-            first = std::max(0, ListView_GetTopIndex(list));
-            end = std::min(count, first + ListView_GetCountPerPage(list) + 1);
-        }
+        auto [first, end] = thumbnails() || s.shows(SortColumn::Preview) ? viewportRows() : std::make_pair(0, 0);
         const int row = selected();
         if (!force && lastRange == std::make_pair(first, end) && lastPriority == row)
             return;
@@ -573,14 +610,27 @@ struct App {
         return cloud && store.settings.retrieveThumbnails && !store.settings.audio() &&
                (thumbnails() || store.settings.shows(SortColumn::Preview));
     }
-    void startThumbnailOrder() {
-        sizeOrder = retrievesThumbnails() && std::any_of(files.begin(), files.end(), [](const auto& f) {
-            return !f.directory && f.availability == Availability::OnlineOnly;
-        });
+    std::pair<int, int> viewportRows() const {
+        const int count = static_cast<int>(visible.size());
+        const int body = int(view.bottom - view.top) - (thumbnails() ? 0 : scrollbars.bodyOffset());
+        if (!count || body <= pinnedHeight) return {0, 0};
+        if (thumbnails()) {
+            auto [first, end] = grid.range();
+            if (pinnedHeight) first = grid.indexAt(pinnedHeight);
+            return {first, std::min(end, count)};
+        }
+        // Include partial rows, excluding rows fully behind sticky headers.
+        const int h = scrollbars.itemHeight();
+        const double top = scrollbars.topRow();
+        return {std::clamp(int(std::floor(top + double(pinnedHeight) / h)), 0, count),
+                std::clamp(int(std::ceil(top + double(body) / h)), 0, count)};
     }
-    void planThumbnails() {
-        if (retrievesThumbnails()) jobs.planRetrieval(files, visible, store.settings.video());
-        else jobs.planRetrieval(files, {});
+    bool scrolling() const { return thumbnails() ? grid.scrolling() : scrollbars.scrolling(); }
+    void retrieveThumbnails() {
+        if (!retrievesThumbnails() || loading || closing || IsIconic(window)) return;
+        auto [first, end] = viewportRows();
+        const int offset = thumbnails() ? grid.scrollOffset() : ListView_GetTopIndex(list);
+        jobs.retrieveVisible(files, visible, first, end, offset, scrolling(), store.settings.video());
     }
     void rebuild(bool sort = true, bool reset = false, bool preserve = false) {
         if (reset || (!sort && !preserve))
@@ -596,8 +646,7 @@ struct App {
         suppressSelection = true;
         ListView_SetItemState(list, -1, 0, LVIS_SELECTED | LVIS_FOCUSED);
         if (sort) {
-            sortFiles(files, sizeOrder ? SortColumn::Size : store.settings.sortColumn,
-                      sizeOrder || store.settings.ascending);
+            sortFiles(files, store.settings.sortColumn, store.settings.ascending);
             fileIndex.clear();
             fileIndex.reserve(files.size());
             for (size_t i = 0; i < files.size(); ++i)
@@ -607,7 +656,7 @@ struct App {
         sections.flatten(files, visible, [&](const auto& f) {
             return (!revealed.empty() && f.path == revealed) || (matches(f, store.settings, query) && dates.matches(f));
         });
-        planThumbnails();
+        jobs.refreshRetrieval();
         const auto found = fileIndex.find(selectedPath);
         int restore = found == fileIndex.end() ? -1 : sections.positions[found->second];
         ListView_SetItemCountEx(list, static_cast<int>(visible.size()), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
@@ -886,7 +935,7 @@ struct App {
                 if (f.directory && sections.nodes[f.section].expanded) reopen.insert(f.path);
         }
         notice.clear();
-        jobs.retrieveNext(false);
+        jobs.cancelRetrieval();
         loading = true;
         addressAtScanStart = contents(path);
         savedSelection.clear();
@@ -945,7 +994,6 @@ struct App {
         sections = {};
         fileIndex.clear();
         jobs.clearImages();
-        sizeOrder = false;
         if ((store.settings.audio() && store.settings.sortColumn == SortColumn::Preview) ||
             (store.settings.image() && store.settings.sortColumn == SortColumn::Duration))
             store.settings.sortColumn = SortColumn::Name;
@@ -1153,9 +1201,9 @@ struct App {
     void setBrowsing(bool gridView) {
         clearFilePress();
         store.settings.grid = gridView;
+        if (!retrievesThumbnails()) jobs.cancelRetrieval();
         setColumns();
         layout(*this);
-        startThumbnailOrder();
         rebuild(true, false, true);
         popup.restoreTo(browser());
         if (selected() >= 0) ensureRow(selected());
@@ -1275,9 +1323,7 @@ struct App {
                     return true;
                 case 14:
                     s.retrieveThumbnails = value != 0;
-                    jobs.retrieveNext(false);
                     jobs.clearImages();
-                    startThumbnailOrder();
                     rebuild(true, false, true);
                     dirty();
                     return true;
@@ -1333,7 +1379,7 @@ struct App {
                 setColumns();
                 layout(*this);
                 if (item.id == int(SortColumn::Preview)) {
-                    startThumbnailOrder();
+                    if (!retrievesThumbnails()) jobs.cancelRetrieval();
                     rebuild(true, false, true);
                 }
                 dirty();
@@ -1926,13 +1972,11 @@ struct App {
         auto warning = jobs.retrievalWarning();
         if (!warning.empty() && !closing) {
             store.settings.retrieveThumbnails = false;
-            sizeOrder = false;
             rebuild(true, false, true);
             save();
             popup.close(false);
             MessageBoxW(window, warning.c_str(), L"Auto-retrieve thumbnails turned off", MB_OK | MB_ICONWARNING);
         }
-        jobs.retrieveNext(retrievesThumbnails() && !loading && !closing && !IsIconic(window));
         const auto activity = jobs.activity();
         if (activityTitle != activity) {
             activityTitle = activity;
@@ -1943,12 +1987,7 @@ struct App {
         if (cloud && !loading) {
             if (!IsIconic(window) && GetTickCount64() - lastInspect >= 2000) {
                 lastInspect = GetTickCount64();
-                int first = ListView_GetTopIndex(list), end = first + ListView_GetCountPerPage(list) + 1;
-                if (thumbnails()) {
-                    auto range = grid.range();
-                    first = range.first;
-                    end = range.second;
-                }
+                auto [first, end] = viewportRows();
                 std::vector<MediaRequest> viewport;
                 for (int i = first; i < end; ++i)
                     if (auto file = entry(i); file && !file->directory && file->availability != Availability::Local &&
@@ -1973,7 +2012,7 @@ struct App {
                 repaint = changed = true;
             }
             if (changed) {
-                planThumbnails();
+                jobs.refreshRetrieval();
                 priority(true);
             }
         }
@@ -2020,6 +2059,7 @@ struct App {
                 InvalidateRect(window, &preview, FALSE);
         }
         priority();
+        retrieveThumbnails();
     }
 };
 App* app = nullptr;
@@ -2189,6 +2229,21 @@ LRESULT CALLBACK VolumeProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         InvalidateRect(hwnd, nullptr, FALSE);
     return DefSubclassProc(hwnd, message, wParam, lParam);
 }
+void drawHeading(App& a, HDC dc, RECT r, SortColumn col) {
+    const bool active = a.store.settings.sortColumn == col;
+    const auto* label = names[int(col)];
+    SelectObject(dc, a.smallFont);
+    // Lay out the indicator independently so an ellipsis never consumes it.
+    if (active) {
+        RECT arrow = r;
+        const int width = a.scale(11);
+        arrow.left = std::max(r.left, std::min<LONG>(r.left + measure(dc, label) + a.scale(3), r.right - width));
+        arrow.right = arrow.left + width;
+        textDraw(dc, a.store.settings.ascending ? L"↑" : L"↓", arrow, ACCENT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        r.right = arrow.left;
+    }
+    if (r.right > r.left) textDraw(dc, label, r, active ? ACCENT : MUTED);
+}
 void paintHeader(HWND hwnd, HDC dc) {
     RECT client{};
     GetClientRect(hwnd, &client);
@@ -2200,12 +2255,9 @@ void paintHeader(HWND hwnd, HDC dc) {
             continue;
         auto col = app->columns[i];
         RECT text = cell;
-        text.left += app->scale(6);
-        text.right -= app->scale(4);
-        std::wstring value = names[static_cast<int>(col)];
-        if (!app->sizeOrder && col == app->store.settings.sortColumn)
-            value += app->store.settings.ascending ? L" ↑" : L" ↓";
-        textDraw(dc, value, text, MUTED);
+        text.left += app->scale(cell.right - cell.left < app->scale(40) ? 2 : 6);
+        text.right -= app->scale(2);
+        drawHeading(*app, dc, text, col);
         line(dc, cell.right - 1, cell.top + app->scale(5), cell.right - 1, cell.bottom - app->scale(5), LINE);
     }
     line(dc, 0, client.bottom - 1, client.right, client.bottom - 1, LINE);
@@ -2514,17 +2566,11 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
         textDraw(dc, cap.duration, duration, MUTED, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
     }
 }
-void drawCell(App& a, NMLVCUSTOMDRAW* cd) {
-    int row = static_cast<int>(cd->nmcd.dwItemSpec), sub = cd->iSubItem;
+void drawCell(App& a, HDC dc, int row, int sub, RECT r) {
     const auto* e = a.entry(row);
     if (!e || sub < 0 || sub >= int(a.columns.size()))
         return;
     auto col = a.columns[sub];
-    HDC dc = cd->nmcd.hdc;
-    RECT r{};
-    ListView_GetSubItemRect(a.list, row, sub, LVIR_BOUNDS, &r);
-    if (sub == 0)
-        r.right = r.left + ListView_GetColumnWidth(a.list, 0);
     bool selected = (ListView_GetItemState(a.list, row, LVIS_SELECTED) & LVIS_SELECTED) != 0;
     fill(dc, r, selected ? SELECTED : e->path == a.previous ? PREVIOUS : PANEL);
     const int saved = SaveDC(dc);
@@ -2560,6 +2606,25 @@ void drawCell(App& a, NMLVCUSTOMDRAW* cd) {
     if (e->parent && a.sections.nodes[e->parent].end == row + 1)
         line(dc, cell.left, cell.bottom - 1, cell.right, cell.bottom - 1, SURFACE);
     RestoreDC(dc, saved);
+}
+void drawScrollingRows(App& a, HDC dc, RECT viewport, int first, int y, int h) {
+    const int left = -GetScrollPos(a.list, SB_HORZ);
+    std::array<int, 6> widths{};
+    for (int i = 0; i < int(a.columns.size()); ++i)
+        widths[i] = ListView_GetColumnWidth(a.list, i);
+    for (int row = first; y < viewport.bottom && row < int(a.visible.size()); ++row, y += h) {
+        const auto* file = a.entry(row);
+        if (!file) continue;
+        if (file->directory) {
+            drawFolder(a, dc, {0, y, viewport.right, y + h}, row);
+            continue;
+        }
+        int x = left;
+        for (int i = 0; i < int(a.columns.size()) && x < viewport.right; ++i) {
+            if (x + widths[i] > 0) drawCell(a, dc, row, i, {x, y, x + widths[i], y + h});
+            x += widths[i];
+        }
+    }
 }
 void setFonts(App& a) {
     if (a.font)
@@ -2617,7 +2682,7 @@ void layout(App& a) {
         ShowWindow(control, s.image() ? SW_HIDE : SW_SHOWNA);
     MoveWindow(a.locations, w - p - a.scale(50), a.scale(8), bh, bh, TRUE);
     MoveWindow(a.gear, w - p - bh, a.scale(8), bh, bh, TRUE);
-    MoveWindow(a.search, p + a.scale(24), a.scale(42), std::max(1, w - 2 * p - a.scale(60)), a.scale(16), TRUE);
+    a.layoutHeadings(true);
     MoveWindow(a.calendarButton, w - p - bh, a.scale(38), bh, bh, TRUE);
     MoveWindow(a.mute, p, h - a.scale(36), a.scale(24), a.scale(24), TRUE);
     const int cell = std::min(a.scale(27), (w - 2 * p) / 11);
@@ -2625,11 +2690,6 @@ void layout(App& a) {
         MoveWindow(a.filters[i], p + i * cell, a.scale(67), cell - 1, a.scale(26), TRUE);
         ShowWindow(a.filters[i], s.categories() ? SW_SHOWNA : SW_HIDE);
     }
-    const int split = w * 58 / 100;
-    MoveWindow(a.nameSort, 0, a.listTop(), split, a.scale(21), TRUE);
-    MoveWindow(a.dateSort, split, a.listTop(), w - split, a.scale(21), TRUE);
-    for (HWND b : {a.nameSort, a.dateSort})
-        ShowWindow(b, a.thumbnails() ? SW_SHOWNA : SW_HIDE);
     a.browserBounds(a.docked);
     ShowWindow(a.scrollbars.host(), a.thumbnails() ? SW_HIDE : SW_SHOWNA);
     ShowWindow(a.grid.window, a.thumbnails() ? SW_SHOWNA : SW_HIDE);
@@ -2665,16 +2725,18 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
             line(dc, x + a.scale(3), y + a.scale(7), x + a.scale(6), y + a.scale(10), c, a.scale(1));
             line(dc, x + a.scale(6), y + a.scale(10), x + a.scale(12), y + a.scale(4), c, a.scale(1));
         }
-    } else if (d.CtlID == ID_NAME_SORT || d.CtlID == ID_DATE_SORT) {
-        auto col = d.CtlID == ID_NAME_SORT ? SortColumn::Name : SortColumn::Modified;
-        std::wstring value = names[int(col)];
-        bool active = !a.sizeOrder && a.store.settings.sortColumn == col;
-        if (active)
-            value += a.store.settings.ascending ? L" ↑" : L" ↓";
-        SelectObject(dc, a.smallFont);
-        r.left += a.scale(10);
-        textDraw(dc, value, r, active ? ACCENT : MUTED);
-        line(dc, 0, r.bottom - 1, r.right, r.bottom - 1, LINE);
+    } else if (d.CtlID == ID_CLEAR_SEARCH) {
+        fill(dc, r, pressed ? SELECTED : PANEL);
+        const int x = r.right / 2, y = r.bottom / 2, h = a.scale(4);
+        const auto color = pressed || focused ? TEXT : MUTED;
+        line(dc, x-h, y-h, x+h+1, y+h+1, color, a.scale(1));
+        line(dc, x+h, y-h, x-h-1, y+h+1, color, a.scale(1));
+    } else if (d.CtlID == ID_NAME_SORT || d.CtlID == ID_DATE_SORT || d.CtlID == ID_EXTRA_SORT) {
+        auto col = d.CtlID == ID_NAME_SORT ? SortColumn::Name :
+                   d.CtlID == ID_DATE_SORT ? SortColumn::Modified : a.store.settings.sortColumn;
+        r.left += a.scale(8);
+        drawHeading(a, dc, r, col);
+        if (a.thumbnails()) line(dc, 0, r.bottom - 1, r.right, r.bottom - 1, LINE);
     } else if (d.CtlID == ID_MUTE) {
         icon(dc,
              r,
@@ -2942,6 +3004,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                                  nullptr,
                                  nullptr);
         };
+        a->clearSearch = button(ID_CLEAR_SEARCH, L"Clear search");
+        a->extraSort = button(ID_EXTRA_SORT, L"Reverse current sort");
         a->calendarButton = button(ID_CALENDAR, L"Filter by date and time");
         a->mute = button(ID_MUTE, L"Mute");
         a->nameSort = button(ID_NAME_SORT, L"Sort by filename");
@@ -3064,6 +3128,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         SetWindowTheme(a->volume, L"", L"");
         SetWindowSubclass(a->volume, VolumeProc, 1, 0);
         for (HWND child : {a->calendarButton,
+                           a->clearSearch,
+                           a->extraSort,
                            a->play,
                            a->mute,
                            a->nameSort,
@@ -3100,9 +3166,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         tooltip(hwnd, a->search, L"Filter filenames (Ctrl+F)");
         setFonts(*a);
         a->scrollbars.attach(a->list, hwnd);
+        a->scrollbars.onPaintRows([a](HDC dc, RECT view, int first, int y, int h) {
+            drawScrollingRows(*a, dc, view, first, y, h);
+        });
         a->scrollbars.onScroll([a] {
-            if (!a->thumbnails())
+            if (!a->thumbnails()) {
                 a->updatePins();
+                if (!a->scrollbars.scrolling()) a->layoutHeadings();
+            }
         });
         a->setColumns();
         layout(*a);
@@ -3184,6 +3255,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return 0;
         }
         if (id == ID_SEARCH && HIWORD(wParam) == EN_CHANGE && a->ready) {
+            a->layoutHeadings();
             auto query = foldName(contents(a->search));
             if (query.size() < 2)
                 query.clear();
@@ -3202,6 +3274,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         case ID_MUTE:
             a->store.settings.muted = !a->store.settings.muted;
             a->updateVolume();
+            SetFocus(a->browser());
+            return 0;
+        case ID_CLEAR_SEARCH:
+            SetWindowTextW(a->search, L"");
+            SetFocus(a->search);
+            return 0;
+        case ID_EXTRA_SORT:
+            a->sortBy(a->store.settings.sortColumn);
             SetFocus(a->browser());
             return 0;
         case ID_NAME_SORT:
@@ -3324,9 +3404,14 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                 }
                 return CDRF_NOTIFYSUBITEMDRAW;
             }
-            case CDDS_ITEMPREPAINT | CDDS_SUBITEM:
-                drawCell(*a, cd);
+            case CDDS_ITEMPREPAINT | CDDS_SUBITEM: {
+                const int row = int(cd->nmcd.dwItemSpec), sub = cd->iSubItem;
+                RECT cell{};
+                ListView_GetSubItemRect(a->list, row, sub, LVIR_BOUNDS, &cell);
+                if (sub == 0) cell.right = cell.left + ListView_GetColumnWidth(a->list, 0);
+                drawCell(*a, cd->nmcd.hdc, row, sub, cell);
                 return CDRF_SKIPDEFAULT;
+            }
             }
             return CDRF_DODEFAULT;
         }
@@ -3394,7 +3479,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                     for (const auto& path : result->result.onlineFiles) a->jobs.download(path);
                 if (!a->cloud && result->result.cloud) {
                     a->cloud = true;
-                    a->startThumbnailOrder();
                     a->setColumns();
                 }
             }
@@ -3438,7 +3522,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->jobs.clearImages();
         if (a->store.settings.autoSyncFolder)
             for (const auto& path : result->result.onlineFiles) a->jobs.download(path);
-        a->startThumbnailOrder();
         a->setColumns();
         a->rebuild(true, true, a->refreshAnchor.index >= 0);
         a->restoreAnchor(a->refreshAnchor);
@@ -3490,6 +3573,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (wParam == 19)
             return lParam >= 0 && lParam < int(a->columns.size()) ? int(a->columns[lParam]) : -1;
         if (wParam == 23) return IsWindowVisible(a->imagePopup);
+        if (wParam == 41) return a->viewportRows().first;
+        if (wParam == 42) return a->viewportRows().second;
+        if (wParam == 43) return LRESULT(std::lround(1000 * a->scrollbars.topRow()));
         if (wParam == 24) {
             const auto* file = a->entry(int(lParam));
             return file && a->jobs.skippedReason(file->path);
@@ -3585,7 +3671,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             a->updateAudio();
             a->jobsTick();
             a->animationTick();
-            if (!a->filePress.owner && !a->externalDrag && (a->durationSortDirty || a->durationCaptionDirty)) {
+            if ((a->durationSortDirty || a->durationCaptionDirty) && !a->filePress.owner && !a->externalDrag && !a->scrolling()) {
                 const bool sort = a->durationSortDirty;
                 a->durationSortDirty = a->durationCaptionDirty = false;
                 const auto anchor = a->captureAnchor();

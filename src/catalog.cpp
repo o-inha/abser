@@ -804,9 +804,6 @@ void sortFiles(std::vector<FileEntry>& files, SortColumn column, bool ascending)
         case SortColumn::Modified:
             compare = (a.modified > b.modified) - (a.modified < b.modified);
             break;
-        case SortColumn::Size:
-            compare = (a.sizeBytes > b.sizeBytes) - (a.sizeBytes < b.sizeBytes);
-            break;
         case SortColumn::Status:
             compare = static_cast<int>(a.availability) - static_cast<int>(b.availability);
             break;

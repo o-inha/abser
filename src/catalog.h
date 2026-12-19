@@ -20,7 +20,7 @@ constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
 constexpr int kMaxThumbnailDelay = 9999;
 using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
-enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5, Size = 6 };
+enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5 };
 
 enum class MediaMode { Audio, Video, Image };
 

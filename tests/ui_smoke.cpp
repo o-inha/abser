@@ -759,17 +759,24 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4; },
             "C did not restore categories");
     HWND filter = childControl(process.window, 110);
-    require(filter != nullptr, "Search box missing");
+    HWND clearSearch = childControl(process.window, 122);
+    require(filter && clearSearch && !IsWindowVisible(clearSearch), "Empty search box should hide its clear button");
     focusControl(process.window, filter);
     key(filter, 'C');
     waitFor([&] { return SendMessageW(filter, WM_GETTEXTLENGTH, 0, 0) == 1 && IsWindowVisible(unassigned); },
             "Category shortcut intercepted text in the search box");
     SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"x"));
-    require(count() == kFixtureCount, "One character should not filter");
+    require(count() == kFixtureCount && IsWindowVisible(clearSearch), "One character should show X without filtering");
     SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"KE63"));
     require(count() == 1, "Immediate case-insensitive search failed");
-    SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L""));
-    require(count() == kFixtureCount, "Clearing search did not reset list");
+    RECT clearRect{};
+    GetWindowRect(clearSearch, &clearRect);
+    GetWindowRect(filter, &searchRect);
+    require(clearRect.left >= searchRect.right && clearRect.right <= calendarRect.left, "Clear overlaps search or dates");
+    captureWindow(process.window, L"ui-smoke-search.bmp");
+    clickScreen({(clearRect.left + clearRect.right) / 2, (clearRect.top + clearRect.bottom) / 2});
+    waitFor([&] { return count() == kFixtureCount && !IsWindowVisible(clearSearch) &&
+                          !SendMessageW(filter, WM_GETTEXTLENGTH, 0, 0); }, "Clicking X did not clear the search");
     HWND red = childControl(process.window, kFilter + 1);
     auto redCaption = [&] {
         wchar_t name[256]{};
@@ -968,9 +975,24 @@ int run(const std::filesystem::path& executable) {
         "Custom vertical scrollbar is missing");
     HWND smooth = childControl(process.window, 0x6A13);
     require(smooth != nullptr, "Smooth-scroll compositor is missing");
-    SendMessageW(list, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)), 0);
+    const auto startRow = SendMessageW(list, LVM_GETTOPINDEX, 0, 0);
+    auto detailsWheel = [&](int delta) { SendMessageW(list, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(delta)), 0); };
+    detailsWheel(-WHEEL_DELTA);
     require(IsWindowVisible(smooth), "Wheel scrolling did not start the smooth compositor");
+    waitFor([&] { return query(43) > startRow * 1000; }, "Smooth scrolling never advanced");
+    auto previousPosition = query(43);
+    for (int step = 0; step < 3; ++step) {
+        detailsWheel(-WHEEL_DELTA / 2);
+        pumpFor(20);
+        const auto position = query(43);
+        require(position >= previousPosition && IsWindowVisible(smooth) &&
+                SendMessageW(list, LVM_GETTOPINDEX, 0, 0) == startRow,
+                "Repeated wheel input flashed or reversed the native list");
+        previousPosition = position;
+    }
     captureWindow(process.window, L"ui-smoke-smooth-scroll.bmp");
+    detailsWheel(2 * WHEEL_DELTA);
+    waitFor([&] { return query(43) < previousPosition; }, "Reversing the wheel kept moving toward the old target");
     waitFor([&] { return !IsWindowVisible(smooth); }, "Smooth-scroll compositor did not settle", 2000);
     require(SendMessageW(list, LVM_GETTOPINDEX, 0, 0) > 0, "Wheel scroll did not change the file list position");
     RECT verticalRect{};
@@ -1045,6 +1067,8 @@ int run(const std::filesystem::path& executable) {
                  (horizontalRect.top + horizontalRect.bottom) / 2});
     waitFor([&] { return GetScrollPos(list, SB_HORZ) > 0; }, "Custom horizontal scrollbar did not move the columns");
     captureWindow(process.window, L"ui-smoke-horizontal-scroll.bmp");
+    HWND extraSort = childControl(process.window, 123);
+    waitFor([&] { return extraSort && IsWindowVisible(extraSort); }, "Offscreen heading lost its sort indicator");
 
     // The same virtual selection must drive thumbnails and Details, including
     // after the number of columns changes or a search temporarily hides it.
@@ -1724,10 +1748,25 @@ int run(const std::filesystem::path& executable) {
     settings = getPopup();
     menuClick(settings, 22);
     dismiss(settings);
-    require(query(25, 0) == 1 && query(25, 39) == 40, "Retrieval did not order the browser by file size");
-    // Ordinary offline test attributes are ineligible for hydration. Visiting
-    // the last item in the scheduler still requires processing beyond the viewport.
-    waitFor([&] { return query(24, 39); }, "Retrieval stopped at the viewport", 20000);
+    require(query(20) == -2, "Enabling retrieval changed the saved sort");
+    button(114);
+    require(query(20) == 2 && query(25, 0) == 40 && query(25, 39) == 1,
+            "Cloud folder should display natural filename order");
+    captureWindow(process.window, L"ui-smoke-cloud-sort.bmp");
+    // Ordinary offline test files are marked skipped when the worker visits them.
+    const int firstEnd = int(query(42));
+    require(query(41) == 0 && firstEnd > 0 && firstEnd < 20, "Unexpected grid viewport");
+    waitFor([&] { return query(24, 0); }, "Visible cloud files were not checked", 5000);
+    require(query(24, firstEnd - 1) && !query(24, firstEnd) && !query(24, 39),
+            "Worker missed a visible file or fetched outside the viewport");
+    wheel(-12);
+    const int intermediate = int(query(41));
+    wheel(-80);
+    require(intermediate >= firstEnd && intermediate < query(41), "Cloud scroll fixture did not move twice");
+    require(!query(24, 39) && !query(24, intermediate), "Retrieval did not wait for scrolling to stop");
+    waitFor([&] { return query(24, 39); }, "Retrieval never resumed at the bottom", 5000);
+    require(!query(24, intermediate) && query(20) == 2, "Worker revisited a stale viewport or changed the sort");
+    button(114);
     button(111);
     settings = getPopup();
     menuClick(settings, 22);

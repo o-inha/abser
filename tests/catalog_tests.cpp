@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "browser.h"
+#include "thumbnail_queue.h"
 #include "video_loop.h"
 #include "sections.h"
 #include "dates.h"
@@ -208,6 +209,34 @@ void testDamagedMetadata(const fs::path& root) {
     writeText(blocked, "blocked");
     MetadataStore unwritable(blocked / "metadata.txt");
     require(!unwritable.save(&error) && !error.empty(), "Failed save should report an error");
+}
+
+void testThumbnailQueue() {
+    ThumbnailQueue queue;
+    std::vector<FileEntry> files(8);
+    for (size_t i = 0; i < files.size(); ++i) {
+        files[i].sizeBytes = 10 - i;
+        files[i].availability = Availability::OnlineOnly;
+    }
+    files[5].directory = true;
+    files[6].availability = Availability::Synced;
+    const std::vector<size_t> rows{0, 3, 5, 6, 2, 1, 4, 7};
+    auto eligible = [](const FileEntry&) { return true; };
+    require(!queue.settled(0, 5, 0, false, 100) && queue.settled(0, 5, 0, false, 600), "Initial viewport timing");
+    const auto* active = queue.next(files, rows, eligible);
+    require(active == &files[3], "Smallest eligible visible file must go first");
+    // Active work remains owned by the worker while the pending view changes.
+    require(!queue.settled(2, 7, 85, true, 620) && !queue.settled(5, 8, 151, true, 920) &&
+            !queue.settled(5, 8, 157, false, 940) && !queue.settled(5, 8, 157, false, 1439),
+            "Motion within the same row must restart the 500 ms delay");
+    require(queue.settled(5, 8, 157, false, 1440) && queue.next(files, rows, eligible) == &files[7],
+            "Old viewport still influenced the next retrieval");
+    require(queue.next(files, rows, [&](const auto& f) { return &f != &files[7]; }) == &files[4],
+            "Next file in size order was missed");
+    require(!queue.next(files, rows, [](const auto&) { return false; }) &&
+            !queue.settled(5, 8, 157, false, 2000), "Empty viewport kept polling");
+    queue.refresh();
+    require(queue.settled(5, 8, 157, false, 2100), "Changed filters did not refresh the viewport");
 }
 
 void testSortingAndFiltering() {
@@ -517,6 +546,7 @@ int main() {
         testMetadataRoundtrip(fixture.root);
         testMultipleWindows(fixture.root);
         testDamagedMetadata(fixture.root);
+        testThumbnailQueue();
         testSortingAndFiltering();
         testBrowser(fixture.root);
         testImages(fixture.root);

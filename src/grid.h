@@ -40,6 +40,8 @@ class Grid {
     }
     void setViewportHeight(int pixels);
     Tile tile(int index) const;
+    bool scrolling() const { return offset != goal || drag >= 0; }
+    int scrollOffset() const { return offset; }
     int columns() const { return across; }
     void startResize();
     void endResize();
