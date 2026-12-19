@@ -6,6 +6,7 @@
 #include <iostream>
 #include <stdexcept>
 #ifdef _MSC_VER
+#include "media_jobs.h"
 #include <winternl.h>
 #include <cfapi.h>
 #endif
@@ -77,9 +78,11 @@ static void basics(const Path& root) {
 // Tiny isolated sync provider. No accounts, network traffic or user files.
 static std::atomic<int> requests{0};
 static std::atomic<bool> withholdData{false};
+static std::atomic<int> allowedRequests{-1};
 static void CALLBACK supply(const CF_CALLBACK_INFO* info, const CF_CALLBACK_PARAMETERS* parameters) {
     static BYTE bytes[4096]{};
-    ++requests;
+    const int number = ++requests;
+    while (allowedRequests >= 0 && number > allowedRequests) Sleep(5);
     if (withholdData) return; // Leave the request pending for the cancellation test.
     CF_OPERATION_INFO op{};
     op.StructSize = sizeof(op);
@@ -93,6 +96,48 @@ static void CALLBACK supply(const CF_CALLBACK_INFO* info, const CF_CALLBACK_PARA
     params.TransferData.Offset = parameters->FetchData.RequiredFileOffset;
     params.TransferData.Length = parameters->FetchData.RequiredLength;
     CfExecute(&op, &params);
+}
+// Hold each transfer at the provider so status checks don't depend on disk speed.
+static void downloadQueue(const Path& dir) {
+    abser::MediaJobs jobs;
+    struct Release {
+        ~Release() { allowedRequests = -1; abser::tr::japanese = false; }
+    } release;
+    const auto first = (dir / L"first.bin").wstring();
+    const auto second = (dir / L"second.bin").wstring();
+    const int before = requests;
+    allowedRequests = before;
+    std::vector<abser::DownloadResult> results;
+    std::vector<abser::DurationResult> durations;
+    auto waitFor = [&](auto ready, const char* message) {
+        const auto deadline = GetTickCount64() + 5000;
+        do {
+            jobs.collect(results, durations);
+            if (ready()) return;
+            Sleep(5);
+        } while (GetTickCount64() < deadline);
+        check(false, message);
+    };
+    auto label = [&](const std::wstring& path) {
+        const auto* text = jobs.activityLabel(path);
+        return std::wstring(text ? text : L"");
+    };
+    jobs.download(first);
+    check(label(first) == L"Downloading", "idle download should not flash Waiting");
+    waitFor([&] { return requests > before && label(first) == L"Downloading"; }, "first transfer never started");
+    jobs.download(second);
+    jobs.download(second);
+    check(label(second) == L"Waiting" && jobs.activity().find(L"first.bin") != std::wstring::npos,
+          "queued file must be visible immediately without replacing the active transfer");
+    abser::tr::japanese = true;
+    check(label(second) == L"待機中" && label(first) == L"ダウンロード中", "Japanese download labels");
+    abser::tr::japanese = false;
+    allowedRequests = before + 1;
+    waitFor([&] { return label(first).empty() && label(second) == L"Downloading"; }, "queue did not advance");
+    allowedRequests = -1;
+    waitFor([&] { return !jobs.busy(); }, "downloads did not finish");
+    check(label(second).empty() && results.size() == 2 && results[0].success && results[1].success &&
+          results[0].path == first && results[1].path == second, "download order, duplicate handling or cleanup");
 }
 static void closeDuringSync(const Path& executable, const Path& dir) {
     const auto metadata = dir.parent_path() / L"settings.txt";
@@ -231,6 +276,14 @@ static int provider(const Path& root, const Path& executable) {
     });
     check(result.image && requests > afterCancel && !abser::recallRequired(GetFileAttributesW(path.c_str())),
           "manual download must stay local");
+    for (const auto* name : {L"first.bin", L"second.bin"}) {
+        file.RelativeFileName = name;
+        file.FileIdentity = name;
+        file.FileIdentityLength = DWORD(wcslen(name) * sizeof(wchar_t));
+        check(SUCCEEDED(CfCreatePlaceholders(dir.c_str(), &file, 1, CF_CREATE_FLAG_NONE, nullptr)) &&
+              SUCCEEDED(file.Result), "create download queue placeholder");
+    }
+    downloadQueue(dir);
     if (!executable.empty()) {
         file.RelativeFileName = L"pending.bin";
         file.FileIdentity = "pending";

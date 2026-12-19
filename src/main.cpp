@@ -2508,17 +2508,31 @@ LRESULT CALLBACK PinnedProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
     }
     return DefSubclassProc(hwnd, msg, w, l);
 }
-void drawStatus(App& a, HDC dc, RECT box, const FileEntry& f) {
+void drawStatus(App& a, HDC dc, RECT box, const FileEntry& f, const wchar_t* action, bool details = false) {
     if (f.availability == Availability::Local)
         return;
-    bool online = f.availability == Availability::OnlineOnly;
-    icon(dc,
-         box,
-         a.jobs.activityLabel(f.path) ? Icon::Spinner
-         : online                   ? Icon::Cloud
-                                    : Icon::Synced,
-         online ? ONLINE : SUCCESS,
-         a.scale(16));
+    int size = a.scale(16);
+    if (details && action) {
+        SelectObject(dc, a.smallFont);
+        const int width = measure(dc, action);
+        // Keep the user's column width. The default Status cell fits
+        // “Waiting” under the spinner. Wider cells can show both inline.
+        if (width + a.scale(27) <= box.right - box.left) {
+            RECT label = box;
+            label.right -= a.scale(23);
+            textDraw(dc, action, label, TEXT, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+            box.left = label.right;
+        } else if (width + a.scale(2) <= box.right - box.left) {
+            RECT label = box;
+            label.top = box.top + a.scale(14);
+            textDraw(dc, action, label, TEXT, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+            box.bottom = label.top;
+            size = a.scale(13);
+        }
+    }
+    const bool online = f.availability == Availability::OnlineOnly;
+    icon(dc, box, action ? Icon::Spinner : online ? Icon::Cloud : Icon::Synced,
+         online ? ONLINE : SUCCESS, size);
 }
 void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
     auto e = a.entry(index);
@@ -2561,7 +2575,7 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
             }
         }
         badge(dc, t.status);
-        drawStatus(a, dc, t.status, *e);
+        drawStatus(a, dc, t.status, *e, action);
     }
     auto label = t.label;
     const auto cap = thumbnailCaption(dc, *e, s, label.right - label.left, a.dpi, a.font, a.smallFont);
@@ -2609,7 +2623,7 @@ void drawCell(App& a, HDC dc, int row, int sub, RECT r) {
         s.bottom = s.top + size;
         swatch(dc, s, e->category);
     } else if (col == SortColumn::Status)
-        drawStatus(a, dc, r, *e);
+        drawStatus(a, dc, r, *e, a.jobs.activityLabel(e->path), true);
     else if (col == SortColumn::Preview) {
         InflateRect(&r, -a.scale(3), -a.scale(2));
         bitmapFit(dc, r, a.jobs.image(e->path));
@@ -2937,7 +2951,8 @@ void paint(App& a, HDC dc) {
         detail = L"";
     } else if (!a.awaiting.empty()) {
         name = std::filesystem::path(a.awaiting).filename().wstring();
-        detail = a.jobs.downloading(a.awaiting) ? tr::downloading() : tr::onlineOnly();
+        detail = a.jobs.downloading(a.awaiting) ? std::wstring(a.jobs.activityLabel(a.awaiting)) + L"…"
+                                               : tr::onlineOnly();
     } else if (a.playback.state == AudioState::Error) {
         name = tr::cannotPlay();
         detail = a.playback.error;
@@ -3418,7 +3433,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                     text = modifiedText(e->modified);
                     break;
                 case SortColumn::Status:
-                    text = e->availability == Availability::OnlineOnly ? tr::download() : tr::local();
+                    if (const auto* action = a->jobs.activityLabel(e->path))
+                        text = action;
+                    else
+                        text = e->availability == Availability::OnlineOnly ? tr::download() : tr::local();
                     break;
                 default:
                     break;

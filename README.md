@@ -112,7 +112,7 @@ For two main purposes:
 
   ## Cloud folders
 
-  In Windows sync folders, a cloud means online only and a filled green check means locally available. In Thumbnails these badges appear at the upper right of each thumbnail. Click the status icon to download a file without selecting or playing it. This requests a local copy from the sync provider without permanently pinning it.
+  In Windows sync folders, a cloud means online only and a filled green check means locally available. In Thumbnails these badges appear at the upper right of each thumbnail. Click the status icon to download a file without selecting or playing it. You can click more cloud icons while a download is in progress. In Thumbnails, each queued file shows **Waiting** with a spinner, then **Downloading** when its transfer starts. A green check appears when the file is available locally. This requests a local copy from the sync provider without permanently pinning it.
 
   **Auto-sync all files when opening a folder** is off by default. When enabled, opening or refreshing a cloud folder queues all online-only files directly in that folder, including those outside the current media view or filters. Expanded subfolders are scanned when opened, not recursively in advance. Downloads are kept locally, not permanently pinned, and continue if you browse to another folder. This can consume significant disk space and bandwidth. Leave it off to browse without downloading. Click a cloud icon to download a single file, or press **Space** to download and play selected audio or video.
 

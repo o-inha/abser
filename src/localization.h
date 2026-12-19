@@ -151,7 +151,7 @@ inline constexpr Text dateOrder{L"End date is before start date", L"終了日が
 inline constexpr Text invalidTime{L"Use a valid time (00:00 – 23:59)", L"正しい時刻を入力してください (00:00～23:59)"};
 
 // Transport
-inline constexpr Text downloading{L"Downloading…", L"ダウンロード中…"};
+inline constexpr Text waitingStatus{L"Waiting", L"待機中"};
 inline constexpr Text onlineOnly{L"Online only · Space to download and play", L"オンラインのみ・Space でダウンロードして再生"};
 inline constexpr Text cannotPlay{L"Cannot play this file", L"このファイルを再生できません"};
 inline constexpr Text stopped{L"Stopped", L"停止中"};

@@ -338,16 +338,21 @@ std::wstring MediaJobs::retrievalWarning() {
 }
 const wchar_t* MediaJobs::activityLabel(const std::wstring& path) const {
     const auto& p = *impl_;
-    for (const auto& transfer : p.shownTransfers)
-        if (!transfer.empty() && transfer == path) return tr::downloadStatus();
-    if (retrieving(path) && p.fetching)
-        return downloading(path) ? tr::downloadStatus() : tr::retrieveStatus();
-    return nullptr;
+    // The UI owns the request from enqueue to completion. The workers
+    // report only the transfers that have actually started.
+    const bool fetching = retrieving(path) && p.fetching;
+    if (downloading(path)) {
+        for (const auto& transfer : p.shownTransfers)
+            if (transfer == path) return tr::downloadStatus();
+        // An explicit download can take over a temporary thumbnail fetch.
+        return fetching ? tr::downloadStatus() : tr::waitingStatus();
+    }
+    return fetching ? tr::retrieveStatus() : nullptr;
 }
 std::wstring MediaJobs::activity() const {
     auto& p = *impl_;
     for (const auto& path : p.shownTransfers)
-        if (!path.empty()) return std::wstring(tr::downloadStatus()) + L" · " + std::filesystem::path(path).filename().wstring();
+        if (!path.empty() && downloading(path)) return std::wstring(tr::downloadStatus()) + L" · " + std::filesystem::path(path).filename().wstring();
     if (p.fetching && !p.temporary.empty())
         return std::wstring(activityLabel(p.temporary)) + L" · " + std::filesystem::path(p.temporary).filename().wstring();
     return {};
@@ -556,6 +561,10 @@ void MediaJobs::download(const std::wstring& path, bool forPlayback) {
     p.downloading.emplace(path, cancel);
     {
         std::lock_guard<std::mutex> lock(p.mutex);
+        // An idle lane starts this request immediately. Avoid flashing
+        // “Waiting” before the first worker update reaches the UI.
+        if (p.activeTransfers[lane].empty() && p.transfers[lane].empty() && path != p.temporary)
+            p.shownTransfers[lane] = path;
         p.transfers[lane].push_back({path, cancel});
     }
     if (!p.sync[lane].joinable())

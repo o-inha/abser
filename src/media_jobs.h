@@ -45,6 +45,7 @@ class MediaJobs {
     std::vector<MediaRequest> changedAvailability();
     bool busy() const;
     bool foregroundIdle() const;
+    // True for both queued and active requests. Use activityLabel for display.
     bool downloading(const std::wstring& path) const;
     void retryImage(const std::wstring& path);
 
