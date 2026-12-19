@@ -1561,6 +1561,11 @@ struct App {
             anchor = grid.tile(row).image;
         } else {
             if (!ListView_GetItemRect(list, row, &anchor, LVIR_BOUNDS)) { closeImage(); return; }
+            // Follow the displayed rows until the native list catches up.
+            const int shift = int(std::lround((ListView_GetTopIndex(list) - scrollbars.topRow()) *
+                                               scrollbars.itemHeight()));
+            OffsetRect(&anchor, 0, shift);
+            if (anchor.bottom <= scrollbars.bodyOffset() + pinnedHeight) { closeImage(); return; }
         }
         MapWindowPoints(browser(), window, reinterpret_cast<POINT*>(&anchor), 2);
         RECT clip{};

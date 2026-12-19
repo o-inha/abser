@@ -995,6 +995,18 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(43) < previousPosition; }, "Reversing the wheel kept moving toward the old target");
     waitFor([&] { return !IsWindowVisible(smooth); }, "Smooth-scroll compositor did not settle", 2000);
     require(SendMessageW(list, LVM_GETTOPINDEX, 0, 0) > 0, "Wheel scroll did not change the file list position");
+    // Interrupt a partial-row movement. A point near the bottom of the
+    // native row now belongs to the next visible file.
+    const auto topBeforeClick = SendMessageW(list, LVM_GETTOPINDEX, 0, 0);
+    const auto hit = remoteRect(process, list, LVM_GETITEMRECT, int(topBeforeClick + 2));
+    const auto hitPoint = MAKELPARAM(MulDiv(72, dpi, 96), hit.bottom - 3);
+    detailsWheel(-WHEEL_DELTA / 4);
+    waitFor([&] { return query(43) > topBeforeClick * 1000 + 200; }, "Partial wheel movement was lost");
+    SendMessageW(list, WM_LBUTTONDOWN, MK_LBUTTON, hitPoint);
+    SendMessageW(list, WM_LBUTTONUP, 0, hitPoint);
+    require(!IsWindowVisible(smooth) &&
+            SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == topBeforeClick + 3,
+            "Interrupting a scroll selected a different row from the one under the pointer");
     RECT verticalRect{};
     GetWindowRect(vertical, &verticalRect);
     require(verticalRect.right - verticalRect.left <= MulDiv(10, dpi, 96), "Vertical scrollbar is not slim");
@@ -1759,10 +1771,18 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(24, 0); }, "Visible cloud files were not checked", 5000);
     require(query(24, firstEnd - 1) && !query(24, firstEnd) && !query(24, 39),
             "Worker missed a visible file or fetched outside the viewport");
-    wheel(-12);
-    const int intermediate = int(query(41));
+    // Page down once using the track so a large Windows wheel setting
+    // cannot jump all the way to the end of the three-column grid.
+    RECT batchView{};
+    GetClientRect(grid, &batchView);
+    const auto trackPoint = MAKELPARAM(batchView.right - 2, batchView.bottom - 3);
+    SendMessageW(grid, WM_LBUTTONDOWN, MK_LBUTTON, trackPoint);
+    SendMessageW(grid, WM_LBUTTONUP, 0, trackPoint);
+    pumpFor(185);
+    const int intermediate = std::max(firstEnd, int(query(41)));
+    require(intermediate < query(42), "Page down did not reveal new cloud files");
     wheel(-80);
-    require(intermediate >= firstEnd && intermediate < query(41), "Cloud scroll fixture did not move twice");
+    require(intermediate < query(41), "Cloud scroll fixture did not move twice");
     require(!query(24, 39) && !query(24, intermediate), "Retrieval did not wait for scrolling to stop");
     waitFor([&] { return query(24, 39); }, "Retrieval never resumed at the bottom", 5000);
     require(!query(24, intermediate) && query(20) == 2, "Worker revisited a stale viewport or changed the sort");
