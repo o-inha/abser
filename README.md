@@ -10,7 +10,7 @@ For two main purposes:
 
 [![Btn Download]][Link Download] [![Btn Support]][Link Support]
 
-<img width="660" alt="image" src="https://github.com/user-attachments/assets/4ca78d22-caf2-4424-8ff4-830ea413167e" />
+<img width="1907" height="1797" alt="image" src="https://github.com/user-attachments/assets/77c05f96-87ff-4278-b4a2-2de06d1d4e09" />
 
 ### Basic features:
 - Separate Audio, Video and Image browsers ("tabs")
