@@ -25,9 +25,9 @@ class Popup {
     using Action = std::function<bool(const Option&, int)>;
     void show(HWND owner, HWND restore, UINT dpi, HFONT font, HFONT captionFont, POINT origin, int width,
               std::function<Items()> options, Action act, int bottomPadding = 0);
-    void setFonts(HFONT body, HFONT small) {
+    void setFonts(HFONT body, HFONT caption) {
         font = body;
-        captionFont = small;
+        captionFont = caption;
         for (auto editor : editors)
             if (editor) SendMessageW(editor, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
     }

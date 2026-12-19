@@ -81,7 +81,9 @@ void Popup::refresh() {
     const RECT work = info.rcWork;
     width = std::min(width, static_cast<int>(work.right - work.left));
     const int content = contentHeight();
-    height = std::min({content, scale(items.size() > 16 ? 730 : 600), int(work.bottom - work.top) - scale(12)});
+    // Keep the cloud explanation with its toggle when the screen allows.
+    const int limit = items.size() > 16 ? rowHeight() * 29 : scale(600);
+    height = std::min({content, limit, int(work.bottom - work.top) - scale(12)});
     int x = std::clamp<int>(anchor.x, work.left, work.right - width);
     int y = anchor.y;
     if (y + height > work.bottom && y - height - scale(28) >= work.top)

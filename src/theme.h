@@ -37,8 +37,8 @@ inline constexpr COLORREF COLORS[11] = {
     MUTED, hex(0xEB6B6F), hex(0xEB9F5B), hex(0xE0CA64), hex(0x9BCA71), hex(0x5CC29F),
     hex(0x5CBED0), hex(0x6E96E0), hex(0xA484DC), hex(0xD581C0), hex(0xCFBCA3)
 };
-inline COLORREF dimmed(COLORREF c) {
-    return RGB((GetRValue(c) + 2 * GetRValue(BG)) / 3, (GetGValue(c) + 2 * GetGValue(BG)) / 3,
-               (GetBValue(c) + 2 * GetBValue(BG)) / 3);
+inline COLORREF dimmed(COLORREF c, COLORREF background = BG) {
+    return RGB((GetRValue(c) + 2 * GetRValue(background)) / 3, (GetGValue(c) + 2 * GetGValue(background)) / 3,
+               (GetBValue(c) + 2 * GetBValue(background)) / 3);
 }
 } // namespace abser::ui

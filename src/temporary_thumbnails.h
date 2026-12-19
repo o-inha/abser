@@ -1,4 +1,5 @@
 #pragma once
+#include "localization.h"
 #include <atomic>
 #include <filesystem>
 #include <functional>
@@ -44,7 +45,7 @@ struct Result {
     std::optional<double> duration;
     std::wstring warning;
     bool retry = false;
-    const wchar_t* skipped = nullptr;
+    const tr::Text* skipped = nullptr;
 };
 Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
                 const std::atomic<bool>& keep, const std::function<Bitmap()>& extract,

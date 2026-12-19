@@ -172,7 +172,7 @@ struct MediaJobs::Impl {
 
     std::filesystem::path folder;
     ThumbnailQueue viewport;
-    std::unordered_map<std::wstring, const wchar_t*> skipped;
+    std::unordered_map<std::wstring, const tr::Text*> skipped;
     std::unordered_set<std::wstring> attempted;
     std::wstring temporary, warning;
     ULONGLONG nextAttempt = 0;
@@ -354,7 +354,7 @@ std::wstring MediaJobs::activity() const {
 }
 const wchar_t* MediaJobs::skippedReason(const std::wstring& path) const {
     const auto it = impl_->skipped.find(path);
-    return it == impl_->skipped.end() ? nullptr : it->second;
+    return it == impl_->skipped.end() ? nullptr : (*it->second)();
 }
 void MediaJobs::cancelRetrieval() {
     impl_->cancel = true;

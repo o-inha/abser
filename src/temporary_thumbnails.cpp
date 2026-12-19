@@ -238,17 +238,17 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
     if (result.image && (!probeDuration || result.duration.has_value())) return result;
     State initial;
     if (!hydrate || !setPin || !snapshot(path, initial)) {
-        result.skipped = tr::placeholder();
+        result.skipped = &tr::placeholder;
         return result;
     }
     if (!initial.eligible()) {
-        result.skipped = initial.bytes && initial.remote ? tr::partial() : tr::noTemporary();
+        result.skipped = initial.bytes && initial.remote ? &tr::partial : &tr::noTemporary;
         return result;
     }
     ULARGE_INTEGER available{};
     if (!GetDiskFreeSpaceExW(Path(path).parent_path().c_str(), &available, nullptr, nullptr) ||
         !fits(available.QuadPart, initial.size)) {
-        result.skipped = tr::noSpace();
+        result.skipped = &tr::noSpace;
         return result;
     }
     if (cancel || keep) return result;
@@ -256,7 +256,7 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
     bool started = false;
     const bool success = fetch(path, initial, cancel, started);
     if (!started) {
-        result.skipped = tr::cloudOpen();
+        result.skipped = &tr::cloudOpen;
         return result;
     }
     try {
@@ -278,7 +278,7 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
         result.warning = tr::createThumbnail();
     }
     if (!result.image && !cancel && !keep)
-        result.skipped = success ? tr::noThumbnail() : tr::noDownload();
+        result.skipped = success ? &tr::noThumbnail : &tr::noDownload;
     if (!release(path, initial, keep)) {
         result.warning = tr::releaseWarning() + path;
     }
