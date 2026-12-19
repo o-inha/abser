@@ -74,6 +74,9 @@ void Popup::close(bool focus, bool commit) {
     if (focus && IsWindow(previous))
         SetFocus(previous);
 }
+bool Popup::hasCacheRow() const {
+    return window && std::any_of(items.begin(), items.end(), [](const auto& i) { return i.kind == Option::Cache; });
+}
 void Popup::refresh() {
     items = source();
     MONITORINFO info{sizeof(info)};
@@ -227,6 +230,7 @@ void Popup::choose(int x, bool keyboard, int direction) {
         return;
     int value = !item.value;
     const auto editor = editors[hot];
+    if (item.kind == Option::Cache && !keyboard && (x < width - scale(84) || x >= width - scale(10))) return;
     if (item.kind == Option::Rename) {
         if (keyboard || x >= width - scale(32))
             close();
@@ -335,6 +339,14 @@ void Popup::paint(HDC dc) {
             else
                 textDraw(dc, item.label, label, MUTED);
             break;
+        case Option::Cache: {
+            RECT clearButton{width - scale(84), top + scale(2), width - scale(10), top + h - scale(2)};
+            label.right = clearButton.left - scale(6);
+            textDraw(dc, item.label, label, TEXT);
+            fill(dc, clearButton, hover && !item.disabled ? SELECTED : BG);
+            textDraw(dc, tr::clear(), clearButton, item.disabled ? MUTED : ACCENT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            break;
+        }
         case Option::Dropdown: {
             RECT field{width - scale(125), top + scale(3), width - p, top + h - scale(3)};
             fill(dc, field, BG);

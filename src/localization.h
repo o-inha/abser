@@ -59,6 +59,11 @@ inline constexpr Text temporaryFiles{
     L"Some files may stay downloaded due to restrictions set by Windows or your cloud provider.",
     L"Abser はファイルを一時的にダウンロードし、サムネイルなどの取得後は可能な限りオンラインのみに戻します。"
     L"Windows やクラウドサービスの制限により、端末にファイルが残る場合があります。"};
+inline constexpr Text cacheHeading{L"CACHE", L"キャッシュ"};
+inline constexpr Text cacheSize{L"Abser cache", L"Abser のキャッシュ"};
+inline constexpr Text clearing{L"Clearing…", L"削除中…"};
+inline constexpr Text clearRefresh{L"Clear cache & refresh", L"キャッシュを削除して更新"};
+inline constexpr Text cacheError{L"Could not access some cache files.", L"一部のキャッシュファイルにアクセスできませんでした。"};
 inline constexpr Text shortcuts{L"KEYBOARD SHORTCUTS", L"キーボードショートカット"};
 inline constexpr Text keyGuide{
         L"1: Audio  ·  2: Video  ·  3: Image  ·  Ctrl+O: Open folder  ·  "

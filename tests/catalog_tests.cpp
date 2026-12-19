@@ -237,6 +237,27 @@ void testThumbnailQueue() {
             !queue.settled(5, 8, 157, false, 2000), "Empty viewport kept polling");
     queue.refresh();
     require(queue.settled(5, 8, 157, false, 2100), "Changed filters did not refresh the viewport");
+
+    // Only the flattened, filtered list participates. The smallest file
+    // overall is outside it. One visible file is already on disk.
+    files.push_back({});
+    files.back().availability = Availability::OnlineOnly;
+    std::vector<bool> done(files.size());
+    done[2] = true;
+    auto take = [&]() {
+        auto* next = queue.next(files, rows, [&](const auto& f) { return !done[&f - files.data()]; }, true);
+        if (!next) return -1;
+        const int index = int(next - files.data());
+        done[index] = true;
+        return index;
+    };
+    queue.refresh();
+    require(!queue.settled(0, 5, 0, true, 2200) && queue.settled(0, 5, 0, false, 2700), "Reset viewport");
+    require(take() == 6 && take() == 3 && take() == 0, "Visible videos must precede smaller background files");
+    require(take() == 7, "Did not continue with the smallest remaining video");
+    require(!queue.settled(5, 6, 300, true, 2750) && !queue.settled(5, 6, 300, false, 3249) &&
+            queue.settled(5, 6, 300, false, 3250) && take() == 1, "New viewport did not interrupt background order");
+    require(take() == 4 && take() == -1 && !done[5] && !done[8], "Repeated, hidden or directory work");
 }
 
 void testSortingAndFiltering() {

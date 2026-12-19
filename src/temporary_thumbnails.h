@@ -34,12 +34,21 @@ constexpr ULONGLONG reserve = 512ull << 20;
 inline bool fits(ULONGLONG free, ULONGLONG size) { return free >= reserve && size <= free - reserve; }
 Path cacheFile(const Path& folder, const std::wstring& path);
 Bitmap read(const Path& file);
+// Call on a worker. A hit never needs the Shell or the contents of the source file.
+Bitmap loadPreview(const Path& file, const std::wstring& path, const std::function<Bitmap()>& fallback);
 // Sidecar uses the same path/size/mtime key as the JPEG. -1 records an
 // attempted but unavailable duration; absence means not yet attempted.
 std::optional<double> readDuration(const Path& file);
 bool saveDuration(const Path& file, double seconds);
 bool save(const Path& file, HBITMAP image);
 void trim(const Path& folder, uintmax_t limit = 256ull << 20);
+struct CacheInfo {
+    uintmax_t bytes = 0;
+    bool ok = true;
+};
+CacheInfo cacheSize(const Path& folder);
+// Empty scope clears the entire Abser preview cache. A folder scope is nonrecursive.
+CacheInfo clearCache(const Path& folder, const Path& scope = {});
 struct Result {
     Bitmap image;
     std::optional<double> duration;
@@ -50,5 +59,5 @@ struct Result {
 Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
                 const std::atomic<bool>& keep, const std::function<Bitmap()>& extract,
                 const std::function<Bitmap()>& cached = {}, const std::function<void()>& onFetch = {},
-                const std::function<double()>& probeDuration = {});
+                const std::function<double()>& probeDuration = {}, bool canExtract = true);
 } // namespace abser::thumb

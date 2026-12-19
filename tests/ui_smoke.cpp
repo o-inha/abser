@@ -851,6 +851,18 @@ int run(const std::filesystem::path& executable) {
     menuClick(locations, 6, 97);
     require(IsWindow(locations), "Removing a recent location dismissed the popup");
     dismiss(locations);
+    const auto cacheDir = metadata.parent_path() / L"Thumbnails";
+    std::filesystem::create_directories(cacheDir);
+    const auto marker = cacheDir / L"0123456789abcdef0123456789abcdef.duration";
+    std::ofstream(marker, std::ios::binary) << "12345678";
+    const auto beforeClear = query(45);
+    SendMessageW(childControl(process.window, 108), WM_RBUTTONUP, 0, MAKELPARAM(8, 9));
+    HWND refreshMenu = getPopup();
+    captureWindow(refreshMenu, L"ui-smoke-clear-folder.bmp");
+    menuClick(refreshMenu, 0);
+    waitFor([&] { return query(45) > beforeClear && !query(14) && count() == kFixtureCount; },
+            "Folder cache refresh failed");
+    require(std::filesystem::exists(marker), "Folder clear deleted an unrelated preview");
     button(111);
     HWND settings = getPopup();
     captureWindow(settings, L"ui-smoke-settings.bmp");
@@ -891,6 +903,12 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(settings, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(-WHEEL_DELTA * 5)), 0);
     pumpFor(80);
     captureWindow(settings, L"ui-smoke-cloud-en.bmp");
+    // Up from no selection focuses the last actionable row, Clear.
+    SendMessageW(settings, WM_MOUSELEAVE, 0, 0);
+    SendMessageW(settings, WM_KEYDOWN, VK_UP, 0);
+    SendMessageW(settings, WM_KEYDOWN, VK_RETURN, 0);
+    waitFor([&] { return !std::filesystem::exists(marker); }, "Global cache clear failed");
+    pumpFor(80);
     SendMessageW(settings, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA * 5), 0);
     require(!query(22) && !query(27) && query(26) == 0 && query(31), "Cloud or preview defaults changed");
     require(query(37) && !query(36) && !query(38) && !query(39), "Playback defaults changed");
@@ -1817,9 +1835,8 @@ int run(const std::filesystem::path& executable) {
     // Ordinary offline test files are marked skipped when the worker visits them.
     const int firstEnd = int(query(42));
     require(query(41) == 0 && firstEnd > 0 && firstEnd < 20, "Unexpected grid viewport");
-    waitFor([&] { return query(24, 0); }, "Visible cloud files were not checked", 5000);
-    require(query(24, firstEnd - 1) && !query(24, firstEnd) && !query(24, 39),
-            "Worker missed a visible file or fetched outside the viewport");
+    waitFor([&] { return query(24, firstEnd - 1); }, "Smallest visible file was not checked", 5000);
+    require(!query(24, 39), "Background retrieval ran ahead of visible videos");
     // Page down once using the track so a large Windows wheel setting
     // cannot jump all the way to the end of the three-column grid.
     RECT batchView{};
@@ -1835,6 +1852,11 @@ int run(const std::filesystem::path& executable) {
     require(!query(24, 39) && !query(24, intermediate), "Retrieval did not wait for scrolling to stop");
     waitFor([&] { return query(24, 39); }, "Retrieval never resumed at the bottom", 5000);
     require(!query(24, intermediate) && query(20) == 2, "Worker revisited a stale viewport or changed the sort");
+    waitFor([&] {
+        for (int i = 0; i < 40; ++i)
+            if (!query(24, i)) return false;
+        return true;
+    }, "Background retrieval did not finish the list", 8000);
     button(114);
     button(111);
     settings = getPopup();

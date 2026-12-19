@@ -37,7 +37,7 @@ For two main purposes:
 
 ### When your folder is in Dropbox/Google Drive/OneDrive/etc:
 - Option to download entire folder to computer upon opening it.
-- Retrieve thumbnails and metadata for visible cloud files, smallest first. Abser asks Windows to return temporary downloads to online-only. Windows or your cloud provider may keep a local copy.
+- Retrieve cloud thumbnails and metadata for visible files first, then for the rest of the video list. Abser asks Windows to return temporary downloads to online-only. Windows or your cloud provider may keep a local copy.
 - Auto-download file on play.
 - Download without playing by clicking the status icon (sync).
 
@@ -120,10 +120,17 @@ For two main purposes:
 
   By default, browsing online-only files uses cached thumbnails and leaves missing previews blank. Enable **Settings → Cloud files → Auto-retrieve thumbnails and metadata** to fill missing previews in Video and Image views, including the Preview column in Details. No cloud account connection in Abser is required.
 
-  - Retrieval leaves the displayed order unchanged. Abser checks only the files on screen, smallest first. If you scroll, the current retrieval finishes. After scrolling stops for 500 ms, Abser chooses the smallest remaining file in the new view. It checks the Windows thumbnail cache and its own JPEG and duration cache before temporarily downloading a file. For videos, it reads missing duration metadata while the file is temporarily local. A cached thumbnail alone may still require one download if duration has not been probed. Unsupported durations are left blank in Thumbnails. Search, date filters, categories and expanded folders determine which files are included. The thumbnail badge and window title show **Retrieving thumbnail** or **Downloading** during an operation. **This can transfer the entire file**, even for a tiny thumbnail. Leave this off on a metered connection. Turn it off to cancel the current temporary transfer.
+  - Abser checks visible videos first, smallest file first, then works through the rest of the video list from smallest to largest. The display order stays the same. Search, date filters, categories and expanded subfolders determine which videos are listed. Scrolling lets the current file finish. Once scrolling has stopped for 500 ms, the new visible files take priority. Image mode checks only visible pictures.
+  - Abser checks its own cache and the Windows thumbnail cache before downloading. A preview with no duration information may still require one download to check the duration. Unsupported durations are left blank. The badge and window title show **Retrieving thumbnail** or **Downloading** during a transfer. **This can download every video in the list in full.** Leave it off on a metered connection. Switching it off cancels the current temporary transfer.
   - Abser checks that the file is fully online-only, in sync and unpinned, and that downloading it would leave at least 512 MiB free. It skips partial downloads, unsupported providers and files that don't fit. Local files and explicit downloads are kept.
   - After reading a thumbnail or duration, Abser asks Windows to return the same, unchanged file to online-only, even if extraction failed. Windows or your cloud provider may delay or prevent this, so files can stay downloaded. Abser never deletes the source file. If it cannot confirm the space was released, it stops automatic retrieval and warns you. Check the file in Explorer and use the sync app’s **Make online-only** or **Free up space** command if needed. Forced shutdown can also leave a local copy.
-  - Abser stores the retrieved previews as JPEGs and associated duration metadata under `%LOCALAPPDATA%\Abser\Thumbnails`. They remain available with retrieval switched off. The cache is periodically trimmed to 256 MiB. Close Abser and remove that cache folder to clear it.
+  ### Cache
+
+  Abser saves static cloud thumbnails and video duration information under `%LOCALAPPDATA%\Abser\Thumbnails`, including previews obtained while the files were already synced. Making a file online-only leaves this cache available across restarts, even with auto-retrieval off. The path, size and modification time must still match. Older versions may have displayed previews without saving them, so some files may need to be retrieved once. Abser periodically trims the cache to 256 MiB.
+
+  - **Settings → Cache** shows the size of the saved previews and duration data. **Clear** removes them for all folders. Previews already on screen can remain in memory. Browsing or automatic retrieval can refill the cache.
+  - Right-click the active **Refresh** button and choose **Clear cache & refresh** to clear just the current folder and reload its list. Subfolders keep their caches.
+  - Both commands leave your media files, settings, saved locations and category labels alone.
   - This setting depends on Windows Cloud Files support in the installed sync app. A file can still lack a preview if its format or codec is unsupported.
 
   ## Data and performance

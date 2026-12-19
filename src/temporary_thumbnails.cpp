@@ -7,6 +7,9 @@
 #include <shlwapi.h>
 #include <vector>
 #include <fstream>
+#include <unordered_set>
+#include <unordered_map>
+#include <mutex>
 #include <cmath>
 
 namespace abser::thumb {
@@ -114,13 +117,18 @@ bool release(const std::wstring& path, const State& initial, const std::atomic<b
     }
     return keep.load();
 }
-} // namespace
-
-Path cacheFile(const Path& folder, const std::wstring& path) {
-    WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (folder.empty() || !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return {};
-    auto key = path + L"|" + std::to_wstring(joined(data.nFileSizeHigh, data.nFileSizeLow)) + L"|" +
-               std::to_wstring(joined(data.ftLastWriteTime.dwHighDateTime, data.ftLastWriteTime.dwLowDateTime));
+// Both the ordinary preview workers and the temporary download worker can
+// contribute to the cache, including in separate Abser windows.
+Path stagingFile(const Path& file) {
+    return file.wstring() + L"." + std::to_wstring(GetCurrentProcessId()) + L"." +
+           std::to_wstring(GetCurrentThreadId()) + L".tmp";
+}
+void cacheWritten(const Path& file) {
+    static std::atomic<unsigned> writes{0};
+    if (writes.fetch_add(1, std::memory_order_relaxed) % 128 == 0) trim(file.parent_path());
+}
+std::mutex publish;
+std::wstring digest(std::wstring key) {
     BYTE hash[16]{};
     if (FAILED(HashData(reinterpret_cast<BYTE*>(key.data()), DWORD(key.size() * sizeof(wchar_t)), hash, sizeof(hash))))
         return {};
@@ -130,7 +138,37 @@ Path cacheFile(const Path& folder, const std::wstring& path) {
         name += hex[b >> 4];
         name += hex[b & 15];
     }
-    return folder / (name + L".jpg");
+    return name;
+}
+std::wstring folderPrefix(Path scope) {
+    scope = scope.lexically_normal();
+    if (!scope.has_filename() && scope.has_relative_path()) scope = scope.parent_path();
+    auto name = scope.wstring();
+    CharLowerBuffW(name.data(), DWORD(name.size()));
+    return digest(name) + L"-";
+}
+std::wstring fileKey(const std::wstring& path, const WIN32_FILE_ATTRIBUTE_DATA& data) {
+    return digest(path + L"|" + std::to_wstring(joined(data.nFileSizeHigh, data.nFileSizeLow)) + L"|" +
+                  std::to_wstring(joined(data.ftLastWriteTime.dwHighDateTime, data.ftLastWriteTime.dwLowDateTime)));
+}
+} // namespace
+
+Path cacheFile(const Path& folder, const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (folder.empty() || !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return {};
+    const auto key = fileKey(path, data);
+    if (key.empty()) return {};
+    const auto prefix = folderPrefix(Path(path).parent_path());
+    const auto file = folder / (prefix + key + L".jpg");
+    // Adopt existing v0.14.1 entries without copying or downloading media.
+    for (const auto* ext : {L".jpg", L".duration"}) {
+        const auto old = folder / (key + ext);
+        if (GetFileAttributesW(old.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            std::lock_guard<std::mutex> lock(publish);
+            MoveFileW(old.c_str(), (folder / (prefix + key + ext)).c_str());
+        }
+    }
+    return file;
 }
 Bitmap read(const Path& file) {
     if (file.empty() || GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) return {};
@@ -141,17 +179,28 @@ Bitmap read(const Path& file) {
         return {};
     return Bitmap(image);
 }
+Bitmap loadPreview(const Path& file, const std::wstring& path, const std::function<Bitmap()>& fallback) {
+    if (auto hit = read(file)) return hit;
+    auto image = fallback ? fallback() : Bitmap{};
+    if (image && !file.empty() && cacheFile(file.parent_path(), path) == file)
+        save(file, image.get());
+    return image;
+}
 bool save(const Path& file, HBITMAP image) {
     if (file.empty() || !image) return false;
     std::error_code ec;
     std::filesystem::create_directories(file.parent_path(), ec);
     if (ec) return false;
     static constexpr CLSID jpeg = {0x557cf401, 0x1a04, 0x11d3, {0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e}};
-    const auto temp = file.wstring() + L".tmp";
+    const auto temp = stagingFile(file);
     Gdiplus::Bitmap bitmap(image, nullptr);
-    if (bitmap.Save(temp.c_str(), &jpeg, nullptr) == Gdiplus::Ok &&
-        MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING))
-        return true;
+    if (bitmap.Save(temp.c_str(), &jpeg, nullptr) == Gdiplus::Ok) {
+        std::lock_guard<std::mutex> lock(publish);
+        if (MoveFileExW(temp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+            cacheWritten(file);
+            return true;
+        }
+    }
     DeleteFileW(temp.c_str());
     return false;
 }
@@ -171,49 +220,114 @@ bool saveDuration(const Path& file, double seconds) {
     sidecar.replace_extension(L".duration");
     std::error_code ec;
     std::filesystem::create_directories(sidecar.parent_path(), ec);
-    const auto temp = sidecar.wstring() + L".tmp";
+    const auto temp = stagingFile(sidecar);
     {
         std::ofstream out(std::filesystem::path(temp), std::ios::binary | std::ios::trunc);
         if (!out.write(reinterpret_cast<const char*>(&seconds), sizeof(seconds))) return false;
     }
-    if (MoveFileExW(temp.c_str(), sidecar.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    std::lock_guard<std::mutex> lock(publish);
+    if (MoveFileExW(temp.c_str(), sidecar.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        cacheWritten(file);
+        return true;
+    }
     DeleteFileW(temp.c_str());
     return false;
 }
-void trim(const Path& folder, uintmax_t limit) {
-    namespace fs = std::filesystem;
-    struct Entry {
-        fs::file_time_type time;
-        Path path;
-        uintmax_t size;
-    };
-    std::vector<Entry> entries;
-    uintmax_t total = 0;
-    std::error_code ec;
-    for (fs::directory_iterator i(folder, ec), end; !ec && i != end; i.increment(ec)) {
-        const auto& file = i->path();
-        const auto name = file.stem().wstring();
-        if ((file.extension() != L".jpg" && file.extension() != L".duration") || name.size() != 32 ||
-            name.find_first_not_of(L"0123456789abcdef") != name.npos || !i->is_regular_file(ec))
-            continue;
-        auto size = i->file_size(ec);
-        if (ec) continue;
-        auto time = i->last_write_time(ec);
-        if (ec) continue;
-        total += size;
-        entries.push_back({time, file, size});
+namespace {
+bool owned(const Path& file) {
+    if (file.extension() != L".jpg" && file.extension() != L".duration") return false;
+    auto stem = file.stem().wstring();
+    if (stem.size() == 65 && stem[32] == L'-') stem.erase(32, 1);
+    else if (stem.size() != 32) return false;
+    return stem.find_first_not_of(L"0123456789abcdef") == stem.npos;
+}
+// Enumerate cache files only. Do not follow links or remove the cache
+// directory itself, even when the user requests a complete clear.
+template<class Visit>
+CacheInfo scanCache(const Path& folder, Visit visit) {
+    CacheInfo info;
+    if (folder.empty()) return info;
+    WIN32_FIND_DATAW data{};
+    auto h = FindFirstFileW((folder / L"*").c_str(), &data);
+    if (h == INVALID_HANDLE_VALUE) {
+        const auto error = GetLastError();
+        info.ok = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND;
+        return info;
     }
-    if (total <= limit) return;
-    std::sort(entries.begin(), entries.end(), [](const Entry& a, const Entry& b) { return a.time < b.time; });
-    for (const auto& e : entries) {
-        if (total <= limit) break;
-        if (fs::remove(e.path, ec)) total -= e.size;
+    do {
+        if (data.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+        Path file = folder / data.cFileName;
+        if (!owned(file)) continue;
+        const auto bytes = joined(data.nFileSizeHigh, data.nFileSizeLow);
+        info.bytes += bytes;
+        visit(file, bytes, joined(data.ftLastWriteTime.dwHighDateTime, data.ftLastWriteTime.dwLowDateTime), info);
+    } while (FindNextFileW(h, &data));
+    if (GetLastError() != ERROR_NO_MORE_FILES) info.ok = false;
+    FindClose(h);
+    return info;
+}
+} // namespace
+CacheInfo cacheSize(const Path& folder) {
+    return scanCache(folder, [](const Path&, uintmax_t, ULONGLONG, CacheInfo&) {});
+}
+CacheInfo clearCache(const Path& folder, const Path& scope) {
+    const auto prefix = scope.empty() ? std::wstring{} : folderPrefix(scope);
+    std::unordered_set<std::wstring> legacy;
+    bool checkedLegacy = false;
+    std::lock_guard<std::mutex> lock(publish);
+    return scanCache(folder, [&](const Path& file, uintmax_t bytes, ULONGLONG, CacheInfo& info) {
+        const auto stem = file.stem().wstring();
+        if (!scope.empty() && stem.size() == 32) {
+            // Legacy names have no folder identifier. Match only existing
+            // direct children by metadata, never open their contents.
+            if (!checkedLegacy) {
+                checkedLegacy = true;
+                std::error_code ec;
+                for (std::filesystem::directory_iterator i(scope, ec), end; !ec && i != end; i.increment(ec)) {
+                    WIN32_FILE_ATTRIBUTE_DATA data{};
+                    const auto path = i->path().wstring();
+                    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) &&
+                        !(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) legacy.insert(fileKey(path, data));
+                }
+                if (ec) info.ok = false;
+            }
+            if (!legacy.count(stem)) return;
+        } else if (stem.compare(0, prefix.size(), prefix) != 0) return;
+        if (DeleteFileW(file.c_str()) || GetLastError() == ERROR_FILE_NOT_FOUND)
+            info.bytes -= bytes;
+        else
+            info.ok = false;
+    });
+}
+void trim(const Path& folder, uintmax_t limit) {
+    // Evict each preview and its duration together, so trimming never
+    // causes a fresh cloud transfer just to replace a lost sidecar.
+    struct Entry {
+        ULONGLONG time = 0;
+        uintmax_t bytes = 0;
+        std::vector<Path> files;
+    };
+    std::unordered_map<std::wstring, Entry> groups;
+    auto info = scanCache(folder, [&](const Path& path, uintmax_t bytes, ULONGLONG time, CacheInfo&) {
+        auto& item = groups[path.stem().wstring()];
+        item.time = std::max(item.time, time);
+        item.bytes += bytes;
+        item.files.push_back(path);
+    });
+    if (info.bytes <= limit) return;
+    std::vector<Entry*> order;
+    for (auto& pair : groups) order.push_back(&pair.second);
+    std::sort(order.begin(), order.end(), [](auto a, auto b) { return a->time < b->time; });
+    for (const auto* item : order) {
+        if (info.bytes <= limit) break;
+        for (const auto& file : item->files) DeleteFileW(file.c_str());
+        info.bytes -= item->bytes;
     }
 }
 Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
                 const std::atomic<bool>& keep, const std::function<Bitmap()>& extract,
                 const std::function<Bitmap()>& cached, const std::function<void()>& onFetch,
-                const std::function<double()>& probeDuration) {
+                const std::function<double()>& probeDuration, bool canExtract) {
     Result result;
     if (cancel || keep || folder.empty()) return result;
     // Serialize across Abser windows too. Never queue a backlog behind a busy instance.
@@ -230,12 +344,35 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
     } unlock{mutex};
     const auto file = cacheFile(folder, path);
     if (file.empty()) return result;
-    // Recheck the shell inside the cross-instance lock. Explorer may have
-    // populated its cache since the row was first painted.
-    if (cached) result.image = cached();
-    if (!result.image) result.image = read(file);
+    // Save Shell cache hits too. Windows may discard them on "Make online-only".
+    result.image = loadPreview(file, path, cached);
     if (probeDuration) result.duration = readDuration(file);
     if (result.image && (!probeDuration || result.duration.has_value())) return result;
+    if (cancel || keep || (!canExtract && !result.image)) return result;
+    auto extractMissing = [&] {
+        if (probeDuration && !result.duration.has_value()) {
+            const double seconds = probeDuration();
+            result.duration = std::isfinite(seconds) && seconds >= 0 ? seconds : -1;
+            if (cacheFile(folder, path) == file)
+                saveDuration(file, *result.duration);
+        }
+        if (!result.image && !cancel) {
+            result.image = extract();
+            if (result.image && cacheFile(folder, path) == file && !save(file, result.image.get()))
+                result.warning = tr::saveThumbnail();
+        }
+    };
+    // A synced video can be outside the viewport or have finished a manual
+    // download since scheduling. Cache it without changing its cloud status.
+    const auto flags = GetFileAttributesW(path.c_str());
+    if (flags != INVALID_FILE_ATTRIBUTES && !recallRequired(flags)) {
+        try {
+            extractMissing();
+        } catch (...) {
+            result.warning = tr::createThumbnail();
+        }
+        return result;
+    }
     State initial;
     if (!hydrate || !setPin || !snapshot(path, initial)) {
         result.skipped = &tr::placeholder;
@@ -261,19 +398,8 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
     }
     try {
         State local;
-        if (success && !cancel && snapshot(path, local) && local.unchanged(initial) && !local.remote) {
-            if (probeDuration && !result.duration.has_value()) {
-                const double seconds = probeDuration();
-                result.duration = std::isfinite(seconds) && seconds >= 0 ? seconds : -1;
-                if (cacheFile(folder, path) == file)
-                    saveDuration(file, *result.duration);
-            }
-            if (!result.image) {
-                result.image = extract();
-                if (result.image && cacheFile(folder, path) == file && !save(file, result.image.get()))
-                    result.warning = tr::saveThumbnail();
-            }
-        }
+        if (success && !cancel && snapshot(path, local) && local.unchanged(initial) && !local.remote)
+            extractMissing();
     } catch (...) {
         result.warning = tr::createThumbnail();
     }
@@ -282,8 +408,6 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
     if (!release(path, initial, keep)) {
         result.warning = tr::releaseWarning() + path;
     }
-    static unsigned saved = 0;
-    if ((result.image || result.duration) && saved++ % 32 == 0) trim(folder);
     return result;
 }
 } // namespace abser::thumb

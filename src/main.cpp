@@ -21,6 +21,8 @@
 #include <cmath>
 #include <condition_variable>
 #include <ctime>
+#include <future>
+#include "temporary_thumbnails.h"
 #include <memory>
 #include <mutex>
 #include <string>
@@ -114,9 +116,9 @@ class FolderWorker {
         requests_.push_back({section, path});
         cv_.notify_one();
     }
-    void probe(const std::wstring& path) {
+    void probe(const std::wstring& path, double known = -1) {
         std::lock_guard<std::mutex> lock(mutex_);
-        extraProbes_.push_back(path);
+        extraProbes_.emplace_back(path, known);
         cv_.notify_one();
     }
     void setView(const Settings& s) {
@@ -145,6 +147,7 @@ class FolderWorker {
         struct Probe {
             std::wstring path;
             Availability availability;
+            double known = -1;
         };
         std::deque<Probe> probes;
         uint64_t generation = 0;
@@ -167,7 +170,8 @@ class FolderWorker {
                         probes.clear();
                     }
                 } else {
-                    for (auto& path : extraProbes_) probes.push_back({std::move(path), Availability::Synced});
+                    for (auto& [path, known] : extraProbes_)
+                        probes.push_front({std::move(path), Availability::Synced, known});
                     extraProbes_.clear();
                 }
             }
@@ -225,8 +229,10 @@ class FolderWorker {
                 const bool remote = file.availability == Availability::OnlineOnly ||
                     (file.availability == Availability::Synced && recallRequired(GetFileAttributesW(file.path.c_str())));
                 const double duration = store.settings.video()
-                    ? (remote ? cachedVideoDuration(store.dataFile().parent_path() / L"Thumbnails", file.path)
-                              : videoDuration(file.path))
+                    ? (file.availability == Availability::Local
+                           ? videoDuration(file.path)
+                           : cloudVideoDuration(store.dataFile().parent_path() / L"Thumbnails", file.path,
+                                                remote, file.known))
                     : (remote ? -1 : probeDuration(file.path));
                 batch->values.emplace_back(std::move(file.path), duration);
                 if (batch->values.size() >= 16 ||
@@ -245,7 +251,7 @@ class FolderWorker {
     std::atomic<uint64_t> generation_{0};
     std::atomic<bool> durations_{true};
     std::deque<std::pair<size_t, std::wstring>> requests_;
-    std::vector<std::wstring> extraProbes_;
+    std::vector<std::pair<std::wstring, double>> extraProbes_;
     MetadataStore store_;
     std::unordered_set<std::wstring> reopen_;
     std::thread thread_;
@@ -350,6 +356,12 @@ struct App {
     VideoPlayer player;
     MediaJobs jobs;
     AnimatedThumbnails animations;
+    std::future<thumb::CacheInfo> cacheTask;
+    thumb::CacheInfo cacheInfo{};
+    bool clearingCache = false, measuringCache = false, measuredCache = false;
+    std::wstring cacheScope;
+    ULONGLONG nextCacheCheck = 0;
+    uint64_t cacheGeneration = 0;
     ULONGLONG lastAnimationTick = 0;
     bool appActive = false;
     ULONGLONG inactiveSince = GetTickCount64();
@@ -496,7 +508,8 @@ struct App {
         auto add = [&](int i) {
             if (auto file = entry(i); file && !file->directory)
                 requests.push_back({file->path, file->availability == Availability::OnlineOnly,
-                                    enlargedImage == file->path ? 1536u : 448u});
+                                    enlargedImage == file->path ? 1536u : 448u,
+                                    file->availability == Availability::Synced});
         };
         if (row >= 0)
             add(row);
@@ -610,7 +623,7 @@ struct App {
     }
     bool retrievesThumbnails() const {
         return cloud && store.settings.retrieveThumbnails && !store.settings.audio() &&
-               (thumbnails() || store.settings.shows(SortColumn::Preview));
+               (store.settings.video() || thumbnails() || store.settings.shows(SortColumn::Preview));
     }
     std::pair<int, int> viewportRows() const {
         const int count = static_cast<int>(visible.size());
@@ -629,12 +642,12 @@ struct App {
     }
     bool scrolling() const { return thumbnails() ? grid.scrolling() : scrollbars.scrolling(); }
     void retrieveThumbnails() {
-        if (!retrievesThumbnails() || loading || closing || IsIconic(window)) return;
+        if (!retrievesThumbnails() || clearingCache || loading || closing || IsIconic(window)) return;
         auto [first, end] = viewportRows();
         const int offset = thumbnails() ? grid.scrollOffset() : ListView_GetTopIndex(list);
-        jobs.retrieveVisible(files, visible, first, end, offset, scrolling(), store.settings.video());
+        jobs.retrieveThumbnails(files, visible, first, end, offset, scrolling(), store.settings.video());
     }
-    void rebuild(bool sort = true, bool reset = false, bool preserve = false) {
+    void rebuild(bool sort = true, bool reset = false, bool preserve = false, bool captionsOnly = false) {
         if (reset || (!sort && !preserve))
             revealed.clear();
         std::wstring selectedPath;
@@ -658,7 +671,7 @@ struct App {
         sections.flatten(files, visible, [&](const auto& f) {
             return (!revealed.empty() && f.path == revealed) || (matches(f, store.settings, query) && dates.matches(f));
         });
-        jobs.refreshRetrieval();
+        if (!captionsOnly) jobs.refreshRetrieval();
         const auto found = fileIndex.find(selectedPath);
         int restore = found == fileIndex.end() ? -1 : sections.positions[found->second];
         ListView_SetItemCountEx(list, static_cast<int>(visible.size()), LVSICF_NOSCROLL | LVSICF_NOINVALIDATEALL);
@@ -745,7 +758,7 @@ struct App {
         if (!cloud)
             return false;
         auto& file = files[visible[row]];
-        if (jobs.retrieving(file.path))
+        if (file.availability == Availability::OnlineOnly && jobs.retrieving(file.path))
             return true;
         if (file.availability == Availability::Local)
             return false;
@@ -756,7 +769,7 @@ struct App {
             auto availability = recallRequired(flags) ? Availability::OnlineOnly : Availability::Synced;
             if (availability != file.availability) {
                 file.availability = availability;
-                jobs.retryImage(file.path);
+                jobs.retryImage(file.path, true);
                 priority(true);
                 InvalidateRect(browser(), nullptr, FALSE);
             }
@@ -1223,7 +1236,68 @@ struct App {
         }
         dirty();
     }
+    std::filesystem::path cacheDirectory() const { return store.dataFile().parent_path() / L"Thumbnails"; }
+    std::wstring cacheLabel() const {
+        auto label = std::wstring(tr::cacheSize()) + (tr::isJapanese() ? L"：" : L": ");
+        if (clearingCache) return label + tr::clearing();
+        if (!measuredCache) return label + L"…";
+        if (!cacheInfo.ok) return label + L"—";
+        wchar_t value[48]{};
+        if (cacheInfo.bytes < 1024)
+            swprintf(value, 48, L"%llu B", static_cast<unsigned long long>(cacheInfo.bytes));
+        else if (cacheInfo.bytes < 1024 * 1024)
+            swprintf(value, 48, L"%.1f KiB", double(cacheInfo.bytes) / 1024);
+        else
+            swprintf(value, 48, L"%.1f MiB", double(cacheInfo.bytes) / (1024 * 1024));
+        return label + value;
+    }
+    void clearCache(const std::wstring& scope) {
+        if (clearingCache) return;
+        clearingCache = true;
+        cacheScope = scope;
+        cacheGeneration = generation;
+    }
+    void cacheTick() {
+        if (cacheTask.valid()) {
+            if (cacheTask.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) return;
+            cacheInfo = cacheTask.get();
+            measuredCache = true;
+            if (!measuringCache) {
+                clearingCache = false;
+                if (!cacheScope.empty() && cacheScope == folder && cacheGeneration == generation && !loading)
+                    refreshFolder();
+                if (!cacheInfo.ok) {
+                    popup.close(false);
+                    MessageBoxW(window, tr::cacheError(), L"Abser", MB_OK | MB_ICONWARNING);
+                }
+            }
+            nextCacheCheck = GetTickCount64() + 3000;
+            popup.refreshCache();
+        }
+        if (clearingCache) {
+            // Let the active file finish its online-only cleanup first.
+            if (jobs.retrieving()) return;
+            measuringCache = false;
+            cacheTask = std::async(std::launch::async, thumb::clearCache, cacheDirectory(),
+                                   std::filesystem::path(cacheScope));
+        } else if (popup.hasCacheRow() && GetTickCount64() >= nextCacheCheck) {
+            measuringCache = true;
+            cacheTask = std::async(std::launch::async, thumb::cacheSize, cacheDirectory());
+        }
+    }
+    void showRefreshMenu(HWND source) {
+        if (loading || folder.empty() || clearingCache) return;
+        const auto target = folder;
+        SendMessageW(tooltip, TTM_POP, 0, 0);
+        popup.show(window, browser(), dpi, font, smallFont, below(source, true), scale(216),
+                   [] { return Popup::Items{{Option::Command, tr::clearRefresh()}}; },
+                   [this, target](const Option&, int) {
+                       if (target == folder && !loading) clearCache(target);
+                       return false;
+                   });
+    }
     void showSettings() {
+        nextCacheCheck = 0;
         const int width = scale(320);
         POINT pos = below(gear);
         pos.x += scale(24) - width;
@@ -1262,6 +1336,9 @@ struct App {
                     {Option::Toggle, tr::syncAll(), 3, s.autoSyncFolder},
                     {Option::Toggle, tr::retrieve(), 14, s.retrieveThumbnails},
                     {Option::Hint, tr::temporaryFiles()},
+                    {Option::Title, tr::cacheHeading()},
+                    {Option::Cache, cacheLabel(), 21, 0, {}, clearingCache || !measuredCache ||
+                        (cacheInfo.ok && cacheInfo.bytes == 0)},
                     {Option::Title, tr::shortcuts()},
                     {Option::Hint, tr::keyGuide()}
                 };
@@ -1269,6 +1346,9 @@ struct App {
             [this](const Option& item, int value) {
                 auto& s = store.settings;
                 switch (item.id) {
+                case 21:
+                    clearCache({});
+                    return true;
                 case 20:
                     changeLanguage(*this, value != 0);
                     return true;
@@ -1805,6 +1885,9 @@ struct App {
             if (playback.durationSeconds > 0 && playback.durationSeconds != before.durationSeconds) {
                 auto it = fileIndex.find(playback.path);
                 if (it != fileIndex.end()) {
+                    const auto& file = files[it->second];
+                    if (file.availability == Availability::Synced && file.duration < 0)
+                        worker->probe(file.path, playback.durationSeconds);
                     setDuration(it->second, playback.durationSeconds);
                 }
             }
@@ -1976,6 +2059,7 @@ struct App {
         std::vector<DownloadResult> results;
         std::vector<DurationResult> durations;
         bool repaint = jobs.collect(results, durations);
+        cacheTick();
         for (const auto& result : durations) {
             auto it = fileIndex.find(result.path);
             if (it != fileIndex.end()) setDuration(it->second, result.seconds);
@@ -2019,7 +2103,7 @@ struct App {
                     playback = {};
                     invalidateTransport();
                 }
-                jobs.retryImage(item.path);
+                jobs.retryImage(item.path, true);
                 repaint = changed = true;
             }
             if (changed) {
@@ -2036,7 +2120,7 @@ struct App {
             if (result.success) {
                 file.availability = Availability::Synced;
                 if (store.settings.video() && file.duration < 0 && !loading) worker->probe(file.path);
-                jobs.retryImage(result.path);
+                jobs.retryImage(result.path, true);
                 priority(true);
             } else {
                 notice = tr::downloadFailed();
@@ -2166,6 +2250,14 @@ LRESULT CALLBACK ButtonProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
     if (message == WM_ERASEBKGND)
         return 1;
     const int id = GetDlgCtrlID(hwnd);
+    const auto& mode = app->store.settings;
+    if ((id == ID_AUDIO && mode.audio()) || (id == ID_VIDEO && mode.video()) || (id == ID_IMAGE && mode.image())) {
+        if (message == WM_RBUTTONDOWN) return 0;
+        if (message == WM_RBUTTONUP || message == WM_CONTEXTMENU) {
+            app->showRefreshMenu(hwnd);
+            return 0;
+        }
+    }
     if (id >= ID_FILTER && id < ID_FILTER + int(kCategoryCount)) {
         if (message == WM_RBUTTONDOWN)
             return 0;
@@ -3656,6 +3748,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (wParam == 41) return a->viewportRows().first;
         if (wParam == 42) return a->viewportRows().second;
         if (wParam == 44) return a->store.settings.japanese;
+        if (wParam == 45) return static_cast<LRESULT>(a->generation);
         if (wParam == 43) return LRESULT(std::lround(1000 * a->scrollbars.topRow()));
         if (wParam == 24) {
             const auto* file = a->entry(int(lParam));
@@ -3756,7 +3849,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                 const bool sort = a->durationSortDirty;
                 a->durationSortDirty = a->durationCaptionDirty = false;
                 const auto anchor = a->captureAnchor();
-                a->rebuild(sort, false, true);
+                a->rebuild(sort, false, true, !sort);
                 a->restoreAnchor(anchor);
             }
         }
@@ -3861,7 +3954,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     std::wstring error;
     application.store.load(&error);
     tr::japanese = application.store.settings.japanese;
-    application.jobs.setCacheFolder(application.store.dataFile().parent_path() / L"Thumbnails");
+    application.jobs.setCacheFolder(application.cacheDirectory());
     if (!error.empty())
         application.notice = error;
     WNDCLASSEXW wc{sizeof(wc)};

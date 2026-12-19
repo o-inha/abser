@@ -6,7 +6,7 @@
 
 namespace abser {
 struct Option {
-    enum Kind { Toggle, Title, Choice, Color, Location, Hint, Height, Rename, Command, RenameFile, Dropdown, Pair, Delay };
+    enum Kind { Toggle, Title, Choice, Color, Location, Hint, Height, Rename, Command, RenameFile, Dropdown, Pair, Delay, Cache };
     Kind kind;
     std::wstring label;
     int id = 0;
@@ -34,6 +34,8 @@ class Popup {
     void close(bool focus = true, bool commit = true);
     void restoreTo(HWND control) { previous = control; }
     HWND handle() const { return window; }
+    bool hasCacheRow() const;
+    void refreshCache() { if (hasCacheRow()) refresh(); }
 
   private:
     static LRESULT CALLBACK proc(HWND, UINT, WPARAM, LPARAM);
