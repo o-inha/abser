@@ -9,6 +9,7 @@ struct MediaRequest {
     std::wstring path;
     bool onlineOnly;
     unsigned pixels = 448;
+    bool synced = false;
 };
 
 struct DurationResult { std::wstring path; double seconds; };
@@ -27,8 +28,10 @@ class MediaJobs {
     void setCacheFolder(std::filesystem::path folder);
     void requestStop();
     void clearImages();
-    void planRetrieval(const std::vector<FileEntry>& files, const std::vector<size_t>& filtered, bool video = false);
-    void retrieveNext(bool enabled);
+    void cancelRetrieval();
+    void refreshRetrieval();
+    void retrieveThumbnails(const std::vector<FileEntry>& files, const std::vector<size_t>& rows,
+                         int first, int end, int offset, bool moving, bool video);
     const wchar_t* activityLabel(const std::wstring& path) const;
     std::wstring activity() const;
     const wchar_t* skippedReason(const std::wstring& path) const;
@@ -42,14 +45,17 @@ class MediaJobs {
     void inspectVisible(std::vector<MediaRequest> viewport);
     std::vector<MediaRequest> changedAvailability();
     bool busy() const;
+    bool retrieving() const;
     bool foregroundIdle() const;
+    // True for both queued and active requests. Use activityLabel for display.
     bool downloading(const std::wstring& path) const;
-    void retryImage(const std::wstring& path);
+    void retryImage(const std::wstring& path, bool keepPreview = false);
 
   private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
 double videoDuration(const std::wstring& path);
-double cachedVideoDuration(const std::filesystem::path& folder, const std::wstring& path);
+double cloudVideoDuration(const std::filesystem::path& folder, const std::wstring& path, bool onlineOnly,
+                          double known = -1);
 } // namespace abser

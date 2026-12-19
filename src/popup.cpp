@@ -1,3 +1,4 @@
+#include "localization.h"
 #include "popup.h"
 #include "browser.h"
 #include "ui.h"
@@ -73,14 +74,37 @@ void Popup::close(bool focus, bool commit) {
     if (focus && IsWindow(previous))
         SetFocus(previous);
 }
+bool Popup::hasCacheRow() const {
+    return window && std::any_of(items.begin(), items.end(), [](const auto& i) { return i.kind == Option::Cache; });
+}
 void Popup::refresh() {
     items = source();
     MONITORINFO info{sizeof(info)};
     GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &info);
     const RECT work = info.rcWork;
     width = std::min(width, static_cast<int>(work.right - work.left));
+    // Measure wrapped help in the active font. Painting, navigation and hit
+    // testing all use the same offsets, including at fractional DPI scales.
+    rowOffsets.assign(1, 0);
+    HDC dc = GetDC(window);
+    auto previousFont = SelectObject(dc, captionFont);
+    bool paragraphs = false;
+    for (const auto& item : items) {
+        int h = rowHeight() * item.lines;
+        if (item.kind == Option::Hint) {
+            RECT bounds{0, 0, width - 2 * scale(11), 0};
+            int needed = DrawTextW(dc, item.label.c_str(), -1, &bounds,
+                                   DT_CALCRECT | DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+            h = std::max(h, needed + scale(6));
+            if (h > rowHeight()) paragraphs = true;
+        }
+        rowOffsets.push_back(rowOffsets.back() + h);
+    }
+    SelectObject(dc, previousFont);
+    ReleaseDC(window, dc);
     const int content = contentHeight();
-    height = std::min({content, scale(items.size() > 16 ? 730 : 600), int(work.bottom - work.top) - scale(12)});
+    const int limit = paragraphs ? content : scale(items.size() > 16 ? 730 : 600);
+    height = std::min({content, limit, int(work.bottom - work.top) - scale(12)});
     int x = std::clamp<int>(anchor.x, work.left, work.right - width);
     int y = anchor.y;
     if (y + height > work.bottom && y - height - scale(28) >= work.top)
@@ -194,6 +218,8 @@ int Popup::indexAt(int y) const {
     if (i < 0 || i >= static_cast<int>(items.size()) || items[i].disabled || items[i].kind == Option::Hint ||
         items[i].kind == Option::Title)
         return -1;
+    if (items[i].kind == Option::Choice && y + offset < rowTop(i + 1) - rowHeight())
+        return -1;
     return i;
 }
 void Popup::choose(int x, bool keyboard, int direction) {
@@ -204,6 +230,7 @@ void Popup::choose(int x, bool keyboard, int direction) {
         return;
     int value = !item.value;
     const auto editor = editors[hot];
+    if (item.kind == Option::Cache && !keyboard && (x < width - scale(84) || x >= width - scale(10))) return;
     if (item.kind == Option::Rename) {
         if (keyboard || x >= width - scale(32))
             close();
@@ -244,7 +271,7 @@ void Popup::choose(int x, bool keyboard, int direction) {
         value = item.value ^ bit;
     } else if (item.kind == Option::Choice) {
         int count = static_cast<int>(item.choices.size());
-        const int start = item.label.empty() ? scale(9) : width - scale(211);
+        const int start = item.label.empty() || item.lines > 1 ? scale(9) : width - scale(211);
         if (!keyboard && x < start) return;
         const int w = std::max(1, width - scale(9) - start);
         value = keyboard ? (item.value + (direction ? direction : 1) + count) % count
@@ -277,7 +304,7 @@ void Popup::paint(HDC dc) {
     auto p = scale(11);
     for (int i = 0; i < static_cast<int>(items.size()) && rowTop(i) - offset < height; ++i) {
         auto& item = items[i];
-        int h = rowHeight() * item.lines;
+        int h = rowTop(i + 1) - rowTop(i);
         int top = rowTop(i) - offset;
         if (top + h <= 0) continue;
         RECT row{0, top, width, top + h}, label{p, top, width - p, top + h};
@@ -288,7 +315,7 @@ void Popup::paint(HDC dc) {
         auto ink = item.disabled ? MUTED : TEXT;
         switch (item.kind) {
         case Option::RenameFile:
-            if (i) line(dc, p, top, width - p, top, RGB(63, 70, 76));
+            if (i) line(dc, p, top, width - p, top, LINE);
             textDraw(dc, item.label, label, ink);
             break;
         case Option::Command:
@@ -306,12 +333,20 @@ void Popup::paint(HDC dc) {
         case Option::Hint:
             SelectObject(dc, captionFont);
             if (i && item.kind == Option::Title)
-                line(dc, p, top, width - p, top, RGB(57, 63, 68));
-            if (item.kind == Option::Hint && (item.lines > 1 || measure(dc, item.label) > label.right - label.left))
+                line(dc, p, top, width - p, top, LINE);
+            if (item.kind == Option::Hint && (h > rowHeight() || measure(dc, item.label) > label.right - label.left))
                 textDraw(dc, item.label, label, MUTED, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
             else
                 textDraw(dc, item.label, label, MUTED);
             break;
+        case Option::Cache: {
+            RECT clearButton{width - scale(84), top + scale(2), width - scale(10), top + h - scale(2)};
+            label.right = clearButton.left - scale(6);
+            textDraw(dc, item.label, label, TEXT);
+            fill(dc, clearButton, hover && !item.disabled ? SELECTED : BG);
+            textDraw(dc, tr::clear(), clearButton, item.disabled ? MUTED : ACCENT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            break;
+        }
         case Option::Dropdown: {
             RECT field{width - scale(125), top + scale(3), width - p, top + h - scale(3)};
             fill(dc, field, BG);
@@ -331,7 +366,7 @@ void Popup::paint(HDC dc) {
                 int left = p + j * width / 2;
                 RECT box{left, top + scale(7), left + scale(14), top + scale(21)};
                 bool checked = (item.value & (1 << j)) != 0;
-                fill(dc, box, checked ? ACCENT : RGB(77, 85, 94));
+                fill(dc, box, checked ? ACCENT : OUTLINE);
                 if (checked) icon(dc, box, Icon::Done, BG, scale(12));
                 else { InflateRect(&box, -scale(1), -scale(1)); fill(dc, box, back); }
                 RECT caption{left + scale(21), top, (j + 1) * width / 2 - scale(3), top + h};
@@ -341,17 +376,21 @@ void Popup::paint(HDC dc) {
         }
         case Option::Choice: {
             const int count = static_cast<int>(item.choices.size());
-            const int start = item.label.empty() ? scale(9) : width - scale(211);
+            const int start = item.label.empty() || item.lines > 1 ? scale(9) : width - scale(211);
             if (!item.label.empty()) {
-                label.right = start - scale(4);
+                if (item.lines > 1)
+                    label.bottom = top + rowHeight();
+                else
+                    label.right = start - scale(4);
                 textDraw(dc, item.label, label, TEXT);
             }
             const int avail = width - start - scale(9);
             for (int j = 0; j < count; ++j) {
                 RECT part{
-                    start + avail * j / count, top + scale(2), start + avail * (j + 1) / count - 1, top + h - scale(2)};
+                    start + avail * j / count, top + h - rowHeight() + scale(2),
+                    start + avail * (j + 1) / count - 1, top + h - scale(2)};
                 bool active = item.value == j;
-                fill(dc, part, active ? RGB(59, 76, 67) : BG);
+                fill(dc, part, active ? SELECTED : BG);
                 textDraw(dc, item.choices[j], part, active ? ACCENT : TEXT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
             }
             break;
@@ -362,10 +401,10 @@ void Popup::paint(HDC dc) {
             if (item.kind == Option::Delay) {
                 label.right = width - scale(84);
                 fill(dc, {width - scale(79), top + scale(3), width - scale(29), top + scale(25)}, BG);
-                textDraw(dc, L"s", {width - scale(25), top, width - p, top + h}, MUTED);
+                textDraw(dc, tr::seconds(), {width - scale(25), top, width - p, top + h}, MUTED);
             }
             RECT box{p, top + scale(7), p + scale(14), top + scale(21)};
-            fill(dc, box, checked ? (item.disabled ? MUTED : ACCENT) : RGB(77, 85, 94));
+            fill(dc, box, checked ? (item.disabled ? MUTED : ACCENT) : OUTLINE);
             if (checked)
                 icon(dc, box, Icon::Done, BG, scale(12));
             else {
@@ -379,7 +418,7 @@ void Popup::paint(HDC dc) {
         case Option::Height: {
             int y = top + scale(14), start = scale(15), end = width - scale(94);
             int x = start + MulDiv(item.value - kMinVideoHeight, end - start, kMaxVideoHeight - kMinVideoHeight);
-            line(dc, start, y, end, y, RGB(74, 81, 88), scale(3));
+            line(dc, start, y, end, y, TRACK, scale(3));
             line(dc, start, y, x, y, ACCENT, scale(2));
             fill(dc, {x - scale(3), top + scale(7), x + scale(4), top + scale(21)}, ACCENT);
             fill(dc, {width - scale(79), top + scale(3), width - scale(29), top + scale(25)}, BG);
@@ -390,7 +429,7 @@ void Popup::paint(HDC dc) {
         case Option::Rename:
             swatch(dc, {p, top + scale(7), p + scale(14), top + scale(21)}, item.id);
             fill(dc, {scale(33), top + scale(3), width - scale(33), top + scale(25)}, BG);
-            icon(dc, {width - scale(33), top, width - scale(3), top + h}, Icon::Done, GREEN, scale(18));
+            icon(dc, {width - scale(33), top, width - scale(3), top + h}, Icon::Done, ACCENT, scale(18));
             break;
         case Option::Color:
             label.right -= scale(21);

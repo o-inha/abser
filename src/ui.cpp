@@ -3,11 +3,14 @@
 #include <gdiplus.h>
 #include <initializer_list>
 namespace abser::ui {
+static Gdiplus::Color tintColor(COLORREF color, BYTE opacity = 255) {
+    return Gdiplus::Color(opacity, GetRValue(color), GetGValue(color), GetBValue(color));
+}
 void badge(HDC dc, RECT box) {
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-    Gdiplus::SolidBrush brush(Gdiplus::Color(235, 19, 22, 25));
+    Gdiplus::SolidBrush brush(tintColor(BADGE, badgeOpacity));
     g.FillEllipse(&brush, int(box.left), int(box.top), int(box.right - box.left), int(box.bottom - box.top));
 }
 void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
@@ -17,7 +20,7 @@ void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
     g.SetPixelOffsetMode(PixelOffsetModeHalf);
     g.TranslateTransform((target.left + target.right - size) / 2.f, (target.top + target.bottom - size) / 2.f);
     g.ScaleTransform(size / 24.f, size / 24.f);
-    Color tint(255, GetRValue(color), GetGValue(color), GetBValue(color));
+    const auto tint = tintColor(color);
     Pen pen(tint, 1.85f);
     pen.SetLineJoin(LineJoinRound);
     pen.SetLineCap(LineCapRound, LineCapRound, DashCapRound);
@@ -95,7 +98,7 @@ void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
     case Icon::Synced: {
         SolidBrush brush(tint);
         g.FillEllipse(&brush, 1, 1, 22, 22);
-        pen.SetColor(Color(255, 18, 40, 26));
+        pen.SetColor(tintColor(ON_SUCCESS));
         pen.SetWidth(2.6f);
         stroke({{6, 12}, {10, 16}, {18, 8}});
         break;

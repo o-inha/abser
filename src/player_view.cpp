@@ -326,13 +326,13 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
         if (window == a.bar) {
             int pos = int(std::lround(r.right * a.fraction));
             fill(dc, {0, 0, pos, r.bottom}, ACCENT);
-            fill(dc, {pos, 0, r.right, r.bottom}, RGB(70, 78, 85));
+            fill(dc, {pos, 0, r.right, r.bottom}, TRACK);
         } else {
-            fill(dc, r, RGB(17, 19, 21));
+            fill(dc, r, VIDEO_MATTE);
             if (window == a.zoom)
                 icon(dc, r, a.expanded ? Icon::Shrink : Icon::Expand, TEXT, a.scale(16));
             if (window == a.status)
-                icon(dc, r, Icon::Synced, GREEN, a.scale(16));
+                icon(dc, r, Icon::Synced, SUCCESS, a.scale(16));
         }
         if (msg == WM_PAINT)
             EndPaint(window, &ps);

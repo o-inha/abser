@@ -1,5 +1,6 @@
 #include "catalog.h"
 #include "browser.h"
+#include "thumbnail_queue.h"
 #include "video_loop.h"
 #include "sections.h"
 #include "dates.h"
@@ -210,6 +211,55 @@ void testDamagedMetadata(const fs::path& root) {
     require(!unwritable.save(&error) && !error.empty(), "Failed save should report an error");
 }
 
+void testThumbnailQueue() {
+    ThumbnailQueue queue;
+    std::vector<FileEntry> files(8);
+    for (size_t i = 0; i < files.size(); ++i) {
+        files[i].sizeBytes = 10 - i;
+        files[i].availability = Availability::OnlineOnly;
+    }
+    files[5].directory = true;
+    files[6].availability = Availability::Synced;
+    const std::vector<size_t> rows{0, 3, 5, 6, 2, 1, 4, 7};
+    auto eligible = [](const FileEntry&) { return true; };
+    require(!queue.settled(0, 5, 0, false, 100) && queue.settled(0, 5, 0, false, 600), "Initial viewport timing");
+    const auto* active = queue.next(files, rows, eligible);
+    require(active == &files[3], "Smallest eligible visible file must go first");
+    // Active work remains owned by the worker while the pending view changes.
+    require(!queue.settled(2, 7, 85, true, 620) && !queue.settled(5, 8, 151, true, 920) &&
+            !queue.settled(5, 8, 157, false, 940) && !queue.settled(5, 8, 157, false, 1439),
+            "Motion within the same row must restart the 500 ms delay");
+    require(queue.settled(5, 8, 157, false, 1440) && queue.next(files, rows, eligible) == &files[7],
+            "Old viewport still influenced the next retrieval");
+    require(queue.next(files, rows, [&](const auto& f) { return &f != &files[7]; }) == &files[4],
+            "Next file in size order was missed");
+    require(!queue.next(files, rows, [](const auto&) { return false; }) &&
+            !queue.settled(5, 8, 157, false, 2000), "Empty viewport kept polling");
+    queue.refresh();
+    require(queue.settled(5, 8, 157, false, 2100), "Changed filters did not refresh the viewport");
+
+    // Only the flattened, filtered list participates. The smallest file
+    // overall is outside it. One visible file is already on disk.
+    files.push_back({});
+    files.back().availability = Availability::OnlineOnly;
+    std::vector<bool> done(files.size());
+    done[2] = true;
+    auto take = [&]() {
+        auto* next = queue.next(files, rows, [&](const auto& f) { return !done[&f - files.data()]; }, true);
+        if (!next) return -1;
+        const int index = int(next - files.data());
+        done[index] = true;
+        return index;
+    };
+    queue.refresh();
+    require(!queue.settled(0, 5, 0, true, 2200) && queue.settled(0, 5, 0, false, 2700), "Reset viewport");
+    require(take() == 6 && take() == 3 && take() == 0, "Visible videos must precede smaller background files");
+    require(take() == 7, "Did not continue with the smallest remaining video");
+    require(!queue.settled(5, 6, 300, true, 2750) && !queue.settled(5, 6, 300, false, 3249) &&
+            queue.settled(5, 6, 300, false, 3250) && take() == 1, "New viewport did not interrupt background order");
+    require(take() == 4 && take() == -1 && !done[5] && !done[8], "Repeated, hidden or directory work");
+}
+
 void testSortingAndFiltering() {
     std::vector<FileEntry> files{{L"a/take10.wav", L"take10.wav", 2, 1.5, 500},
                                  {L"a/take2.wav", L"take2.wav", 0, 5.0, 100},
@@ -400,7 +450,7 @@ void testBrowser(const fs::path& root) {
             "Video enumeration failed");
     require(s.pauseOnBlur && !s.autoSyncFolder && !s.retrieveThumbnails && s.animatedThumbnails && s.previewLimit == PreviewLimit::LongestSide && s.grid && s.truncate && !s.showDate &&
                 !s.perRow && s.previewMaxSize == 320 && s.pauseThumbnails && !s.thumbnailDelay &&
-                !s.videoAtBottom && !s.clickToPause && !s.loopMedia,
+                !s.videoAtBottom && !s.clickToPause && !s.loopMedia && !s.japanese,
             "View defaults changed");
     require(previewHeightLimit(320, 16. / 9, PreviewLimit::LongestSide) == 180 &&
             previewHeightLimit(320, 3. / 4, PreviewLimit::LongestSide) == 320 &&
@@ -441,7 +491,7 @@ void testBrowser(const fs::path& root) {
     s.animatedThumbnails = false;
     s.pauseThumbnails = false;
     s.thumbnailDelay = 76;
-    s.videoAtBottom = s.clickToPause = s.loopMedia = true;
+    s.videoAtBottom = s.clickToPause = s.loopMedia = s.japanese = true;
     s.truncate = false;
     s.showDate = true;
     s.perRow = 3;
@@ -488,7 +538,7 @@ void testBrowser(const fs::path& root) {
     require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid &&
                 r.previewLimit == PreviewLimit::Width && r.autoSyncFolder && r.retrieveThumbnails && !r.animatedThumbnails && !r.truncate && r.showDate && r.perRow == 3 &&
                 r.lastColor == 8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur &&
-                !r.pauseThumbnails && r.thumbnailDelay == 76 && r.videoAtBottom && r.clickToPause && r.loopMedia,
+                !r.pauseThumbnails && r.thumbnailDelay == 76 && r.videoAtBottom && r.clickToPause && r.loopMedia && r.japanese,
             "View preferences not restored");
     require(gridColumns(264, 264, 520, 0) == 1 && gridColumns(527, 264, 520, 0) == 1 &&
                 gridColumns(528, 264, 520, 0) == 2 && gridColumns(2800, 264, 520, 0) == 10 &&
@@ -517,6 +567,7 @@ int main() {
         testMetadataRoundtrip(fixture.root);
         testMultipleWindows(fixture.root);
         testDamagedMetadata(fixture.root);
+        testThumbnailQueue();
         testSortingAndFiltering();
         testBrowser(fixture.root);
         testImages(fixture.root);

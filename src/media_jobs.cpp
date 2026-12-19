@@ -1,4 +1,6 @@
+#include "localization.h"
 #include "media_jobs.h"
+#include "thumbnail_queue.h"
 #include "cloud.h"
 #include "temporary_thumbnails.h"
 #include <unordered_set>
@@ -126,8 +128,20 @@ double videoDuration(const std::wstring& path) {
     return SUCCEEDED(item->GetUInt64(duration, &ticks)) && ticks ? ticks / 1.0e7 : -1;
 }
 
-double cachedVideoDuration(const std::filesystem::path& folder, const std::wstring& path) {
-    return thumb::readDuration(thumb::cacheFile(folder, path)).value_or(-1);
+double cloudVideoDuration(const std::filesystem::path& folder, const std::wstring& path, bool onlineOnly,
+                          double known) {
+    const auto file = thumb::cacheFile(folder, path);
+    const auto cached = thumb::readDuration(file);
+    if (known < 0 && (onlineOnly || (cached && *cached >= 0))) return cached.value_or(-1);
+    // Only read properties while the file is available. Playback can also
+    // supply a duration for formats the Windows property handler missed.
+    const auto attributes = GetFileAttributesW(path.c_str());
+    if (known < 0 && (attributes == INVALID_FILE_ATTRIBUTES || recallRequired(attributes))) return -1;
+    const auto seconds = known >= 0 ? known : videoDuration(path);
+    if (!file.empty() && (!cached || *cached != seconds) && thumb::cacheFile(folder, path) == file &&
+        (seconds >= 0 || !recallRequired(GetFileAttributesW(path.c_str()))))
+        thumb::saveDuration(file, seconds);
+    return seconds;
 }
 
 struct MediaJobs::Impl {
@@ -169,17 +183,16 @@ struct MediaJobs::Impl {
     uint64_t version = 0, use = 0;
 
     std::filesystem::path folder;
-    std::deque<std::wstring> candidates;
-    std::unordered_set<std::wstring> listed, needDurations;
-    std::unordered_map<std::wstring, const wchar_t*> skipped;
-    std::unordered_set<std::wstring> attempted;
+    ThumbnailQueue viewport;
+    std::unordered_map<std::wstring, const tr::Text*> skipped;
+    std::unordered_set<std::wstring> attempted, displayed;
     std::wstring temporary, warning;
     ULONGLONG nextAttempt = 0;
     std::atomic<bool> cancel{false}, keep{false};
     std::thread retrieval;
     bool complete = false, temporaryDuration = false;
     thumb::Result result;
-    uint64_t retrievalVersion = 0;
+    uint64_t retrievalVersion = 0, availabilityEpoch = 0;
 
     void requestStop() {
         cancel = true;
@@ -220,9 +233,12 @@ struct MediaJobs::Impl {
                 active[lane] = job.path;
                 token = version;
             }
-            auto bitmap = fetchImage(provider.Get(), job);
-            if (!bitmap && job.onlineOnly)
-                bitmap = thumb::read(thumb::cacheFile(folder, job.path));
+            auto fetch = [&] { return fetchImage(provider.Get(), job); };
+            // Store ordinary synced previews and Windows cache hits too.
+            // A large local image still needs its higher-resolution preview.
+            auto bitmap = job.onlineOnly || (job.synced && job.pixels <= 448)
+                ? thumb::loadPreview(thumb::cacheFile(folder, job.path), job.path, fetch)
+                : fetch();
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (token == version && active[lane] == job.path)
@@ -249,16 +265,13 @@ struct MediaJobs::Impl {
                 path = temporary;
                 needDuration = temporaryDuration;
             }
-            thumb::Result output;
-            if (provider) {
-                output = thumb::retrieve(folder, path, cancel, keep, [&] {
-                    return fetchImage(provider.Get(), {path, false});
-                }, [&] {
-                    return fetchImage(provider.Get(), {path, true});
-                }, [&] { fetching = true; }, needDuration
-                        ? std::function<double()>([&] { return videoDuration(path); })
-                        : std::function<double()>{});
-            }
+            auto output = thumb::retrieve(folder, path, cancel, keep, [&] {
+                return fetchImage(provider.Get(), {path, false});
+            }, [&] {
+                return fetchImage(provider.Get(), {path, true});
+            }, [&] { fetching = true; }, needDuration
+                    ? std::function<double()>([&] { return videoDuration(path); })
+                    : std::function<double()>{}, provider.Get() != nullptr);
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 result = std::move(output);
@@ -294,12 +307,20 @@ struct MediaJobs::Impl {
                 for (auto& item : check) {
                     if (quit)
                         break;
+                    // A scan queued before retrieval can observe the brief local
+                    // copy. Never publish that as a permanent download after release.
+                    uint64_t epoch;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        if (temporary == item.path) continue;
+                        epoch = availabilityEpoch;
+                    }
                     auto flags = GetFileAttributesW(item.path.c_str());
                     if (flags == INVALID_FILE_ATTRIBUTES || recallRequired(flags) == item.onlineOnly)
                         continue;
                     item.onlineOnly = recallRequired(flags);
                     std::lock_guard<std::mutex> lock(mutex);
-                    changed.push_back(std::move(item));
+                    if (epoch == availabilityEpoch) changed.push_back(std::move(item));
                 }
                 continue;
             }
@@ -319,6 +340,9 @@ void MediaJobs::setCacheFolder(std::filesystem::path folder) {
 void MediaJobs::requestStop() {
     impl_->requestStop();
 }
+bool MediaJobs::retrieving() const {
+    return !impl_->temporary.empty();
+}
 bool MediaJobs::retrieving(const std::wstring& path) const {
     return !impl_->temporary.empty() && impl_->temporary == path;
 }
@@ -329,81 +353,72 @@ std::wstring MediaJobs::retrievalWarning() {
 }
 const wchar_t* MediaJobs::activityLabel(const std::wstring& path) const {
     const auto& p = *impl_;
-    for (const auto& transfer : p.shownTransfers)
-        if (!transfer.empty() && transfer == path) return L"Downloading";
-    if (retrieving(path) && p.fetching)
-        return downloading(path) ? L"Downloading" : L"Retrieving thumbnail";
-    return nullptr;
+    // The UI owns the request from enqueue to completion. The workers
+    // report only the transfers that have actually started.
+    const bool fetching = retrieving(path) && p.fetching;
+    if (downloading(path)) {
+        for (const auto& transfer : p.shownTransfers)
+            if (transfer == path) return tr::downloadStatus();
+        // An explicit download can take over a temporary thumbnail fetch.
+        return fetching ? tr::downloadStatus() : tr::waitingStatus();
+    }
+    return fetching ? tr::retrieveStatus() : nullptr;
 }
 std::wstring MediaJobs::activity() const {
     auto& p = *impl_;
     for (const auto& path : p.shownTransfers)
-        if (!path.empty()) return L"Downloading · " + std::filesystem::path(path).filename().wstring();
+        if (!path.empty() && downloading(path)) return std::wstring(tr::downloadStatus()) + L" · " + std::filesystem::path(path).filename().wstring();
     if (p.fetching && !p.temporary.empty())
         return std::wstring(activityLabel(p.temporary)) + L" · " + std::filesystem::path(p.temporary).filename().wstring();
     return {};
 }
 const wchar_t* MediaJobs::skippedReason(const std::wstring& path) const {
     const auto it = impl_->skipped.find(path);
-    return it == impl_->skipped.end() ? nullptr : it->second;
+    return it == impl_->skipped.end() ? nullptr : (*it->second)();
 }
-void MediaJobs::planRetrieval(const std::vector<FileEntry>& files, const std::vector<size_t>& filtered, bool video) {
-    auto& p = *impl_;
-    std::vector<const FileEntry*> candidates;
-    p.listed.clear();
-    p.needDurations.clear();
-    p.candidates.clear();
-    for (size_t i : filtered) {
-        const auto& file = files[i];
-        if (!file.directory && file.availability == Availability::OnlineOnly) {
-            p.listed.insert(file.path);
-            if (video && file.duration < 0) p.needDurations.insert(file.path);
-            if (!p.attempted.count(file.path)) candidates.push_back(&file);
-        }
-    }
-    std::stable_sort(candidates.begin(), candidates.end(), [](const auto* a, const auto* b) {
-        return a->sizeBytes < b->sizeBytes;
-    });
-    for (const auto* f : candidates) p.candidates.push_back(f->path);
-    if (!p.listed.count(p.temporary)) p.cancel = true;
+void MediaJobs::cancelRetrieval() {
+    impl_->cancel = true;
+    impl_->viewport = {};
 }
-void MediaJobs::retrieveNext(bool enabled) {
+void MediaJobs::refreshRetrieval() {
+    impl_->viewport.refresh();
+}
+void MediaJobs::retrieveThumbnails(const std::vector<FileEntry>& files, const std::vector<size_t>& rows,
+                                int first, int end, int offset, bool moving, bool video) {
     auto& p = *impl_;
-    if (!enabled) {
-        p.cancel = true;
-        return;
+    const auto now = GetTickCount64();
+    // Observe movement even while a file is being fetched. It can finish
+    // and be released normally, then the latest viewport supplies the next.
+    if (!p.viewport.settled(first, end, offset, moving, now) || !p.temporary.empty() ||
+        !p.downloading.empty() || now < p.nextAttempt) return;
+    const auto* file = p.viewport.next(files, rows, [&](const FileEntry& f) {
+        if (p.attempted.count(f.path)) return false;
+        const auto cached = p.cache.find(f.path);
+        return (video && f.duration < 0) || cached == p.cache.end() || !cached->second.image;
+    }, video);
+    if (!file) return;
+    p.nextAttempt = now + 20;
+    p.attempted.insert(file->path);
+    {
+        std::lock_guard<std::mutex> lock(p.mutex);
+        ++p.availabilityEpoch;
+        p.temporary = file->path;
+        p.temporaryDuration = video && file->duration < 0;
+        p.retrievalVersion = p.version;
+        p.cancel = false;
+        p.keep = false;
+        p.fetching = false;
     }
-    if (!p.temporary.empty() || !p.downloading.empty() || p.candidates.empty() ||
-        GetTickCount64() < p.nextAttempt) return;
-    p.nextAttempt = GetTickCount64() + 20;
-    while (!p.candidates.empty()) {
-        auto path = std::move(p.candidates.front());
-        p.candidates.pop_front();
-        auto it = p.cache.find(path);
-        bool needDuration = p.needDurations.count(path) != 0;
-        if (!p.attempted.insert(path).second || (!needDuration && it != p.cache.end() && it->second.image)) continue;
-        {
-            std::lock_guard<std::mutex> lock(p.mutex);
-            p.temporary = path;
-            p.temporaryDuration = needDuration;
-            p.retrievalVersion = p.version;
-            p.cancel = false;
-            p.keep = false;
-            p.fetching = false;
-        }
-        if (!p.retrieval.joinable())
-            p.retrieval = std::thread([&p] { p.retrieve(); });
-        p.wake.notify_all();
-        return;
-    }
+    if (!p.retrieval.joinable())
+        p.retrieval = std::thread([&p] { p.retrieve(); });
+    p.wake.notify_all();
 }
 void MediaJobs::clearImages() {
     auto& p = *impl_;
-    p.cancel = true;
+    cancelRetrieval();
     p.attempted.clear();
+    p.displayed.clear();
     p.skipped.clear();
-    p.listed.clear();
-    p.candidates.clear();
     p.cache.clear();
     std::lock_guard<std::mutex> lock(p.mutex);
     ++p.version;
@@ -417,6 +432,8 @@ void MediaJobs::clearImages() {
 }
 void MediaJobs::prioritize(const std::vector<MediaRequest>& viewport, const std::wstring& selected) {
     auto& p = *impl_;
+    p.displayed.clear();
+    for (const auto& job : viewport) p.displayed.insert(job.path);
     // Replace the queue instead of appending. Fast scrolling only pays for
     // the single request already inside the shell. Selection has its own lane.
     std::lock_guard<std::mutex> lock(p.mutex);
@@ -443,11 +460,17 @@ HBITMAP MediaJobs::image(const std::wstring& path) {
     it->second.lastUse = ++p.use;
     return it->second.image.get();
 }
-void MediaJobs::retryImage(const std::wstring& path) {
-    // Discard old cache-only misses, including one still inside the shell
-    // when the provider finished making this file locally available.
+void MediaJobs::retryImage(const std::wstring& path, bool keepPreview) {
+    // A provider availability change is not a content change. Keep the
+    // displayed bitmap until a replacement succeeds, even on a cache miss.
     auto& p = *impl_;
-    p.cache.erase(path);
+    auto cached = p.cache.find(path);
+    if (keepPreview && cached != p.cache.end() && cached->second.image)
+        cached->second.pixels = 0;
+    else
+        p.cache.erase(path);
+    p.skipped.erase(path);
+    p.attempted.erase(path);
     std::lock_guard<std::mutex> lock(p.mutex);
     for (auto& active : p.active)
         if (active == path)
@@ -470,21 +493,34 @@ bool MediaJobs::collect(std::vector<DownloadResult>& results, std::vector<Durati
             if (p.retrievalVersion == p.version) {
                 if (p.result.duration && *p.result.duration >= 0)
                     durations.push_back({p.temporary, *p.result.duration});
-                if (p.result.image)
-                    ready.push_back({p.version, {p.temporary, true}, std::move(p.result.image)});
+                // Off-screen results belong on disk. They must not evict
+                // the visible thumbnails from the bounded bitmap cache.
+                if (p.result.image) {
+                    if (p.displayed.count(p.temporary))
+                        ready.push_back({p.version, {p.temporary, true}, std::move(p.result.image)});
+                    else {
+                        // A previous visit may have cached an empty Shell result.
+                        // Let the next visit load the JPEG that just completed.
+                        auto old = p.cache.find(p.temporary);
+                        if (old != p.cache.end() && !old->second.image) p.cache.erase(old);
+                        ready.erase(std::remove_if(ready.begin(), ready.end(), [&](const auto& done) {
+                            return !done.bitmap && done.job.path == p.temporary;
+                        }), ready.end());
+                    }
+                }
                 if (p.result.skipped)
                     p.skipped[p.temporary] = p.result.skipped;
                 if (p.result.retry || p.cancel) {
                     if (p.result.retry) p.nextAttempt = GetTickCount64() + 500;
                     p.attempted.erase(p.temporary);
-                    if (p.listed.count(p.temporary)) p.candidates.push_back(p.temporary);
+                    p.viewport.refresh();
                 }
             }
             p.warning = std::move(p.result.warning);
             p.result = {};
+            retrieved = p.displayed.count(p.temporary) != 0;
             p.temporary.clear();
             p.complete = false;
-            retrieved = true;
         }
     }
     for (auto& done : ready) {
@@ -562,6 +598,10 @@ void MediaJobs::download(const std::wstring& path, bool forPlayback) {
     p.downloading.emplace(path, cancel);
     {
         std::lock_guard<std::mutex> lock(p.mutex);
+        // An idle lane starts this request immediately. Avoid flashing
+        // “Waiting” before the first worker update reaches the UI.
+        if (p.activeTransfers[lane].empty() && p.transfers[lane].empty() && path != p.temporary)
+            p.shownTransfers[lane] = path;
         p.transfers[lane].push_back({path, cancel});
     }
     if (!p.sync[lane].joinable())
@@ -572,7 +612,7 @@ bool MediaJobs::foregroundIdle() const {
     auto& p = *impl_;
     std::lock_guard<std::mutex> lock(p.mutex);
     return p.queue[0].empty() && p.queue[1].empty() && p.active[0].empty() &&
-           p.active[1].empty() && p.ready.empty() && p.temporary.empty() && p.downloading.empty();
+           p.active[1].empty() && p.ready.empty() && !p.displayed.count(p.temporary) && p.downloading.empty();
 }
 bool MediaJobs::busy() const {
     return !impl_->downloading.empty() || !impl_->temporary.empty();

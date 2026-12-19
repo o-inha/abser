@@ -1,3 +1,4 @@
+#include "localization.h"
 #include "video.h"
 #include "video_loop.h"
 #include <mfapi.h>
@@ -142,7 +143,7 @@ void VideoPlayer::play(HWND surface, const std::wstring& path, float volume) {
     p.frame = false;
     HRESULT hr = p.initialize(surface);
     if (FAILED(hr)) {
-        p.error(hr, L"Windows media support unavailable");
+        p.error(hr, tr::mediaSupport());
         return;
     }
     // Escapes literal '#', '%', spaces and UNC paths for SetSource.
@@ -158,7 +159,7 @@ void VideoPlayer::play(HWND surface, const std::wstring& path, float volume) {
     if (SUCCEEDED(hr))
         hr = p.engine->Play();
     if (FAILED(hr))
-        p.error(hr, L"Could not open video");
+        p.error(hr, tr::openVideo());
 }
 void VideoPlayer::stop() {
     impl_->close();
@@ -182,7 +183,7 @@ void VideoPlayer::togglePause() {
     p.paused = false;
     const HRESULT hr = p.engine->Play();
     if (FAILED(hr))
-        p.error(hr, L"Cannot resume video");
+        p.error(hr, tr::resumeVideo());
     else
         p.status.state = AudioState::Loading;
 }
@@ -227,7 +228,7 @@ AudioSnapshot VideoPlayer::snapshot() {
     auto engine = p.engine.Get();
     ComPtr<IMFMediaError> error;
     if (SUCCEEDED(engine->GetError(&error)) && error && error->GetErrorCode() != 0) {
-        p.error(error->GetExtendedErrorCode(), L"Windows cannot decode this video");
+        p.error(error->GetExtendedErrorCode(), tr::decodeVideo());
         return p.status;
     }
     const auto ready = engine->GetReadyState();
@@ -253,7 +254,7 @@ AudioSnapshot VideoPlayer::snapshot() {
             p.background.allowReplay(p.status.durationSeconds, GetTickCount64())) {
             HRESULT hr = engine->SetCurrentTime(0);
             if (SUCCEEDED(hr)) hr = engine->Play();
-            if (FAILED(hr)) p.error(hr, L"Could not repeat this video");
+            if (FAILED(hr)) p.error(hr, tr::repeatVideo());
             else {
                 p.replayPending = true;
                 p.status.positionSeconds = 0;
@@ -269,7 +270,7 @@ AudioSnapshot VideoPlayer::snapshot() {
     } else if (p.frame && !engine->IsPaused())
         p.status.state = AudioState::Playing;
     else if (ready >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA && !engine->HasVideo())
-        p.error(MF_E_INVALIDMEDIATYPE, L"No playable video track");
+        p.error(MF_E_INVALIDMEDIATYPE, tr::noVideo());
     return p.status;
 }
 double VideoPlayer::aspect() const {

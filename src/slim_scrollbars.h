@@ -36,6 +36,11 @@ public:
     void detach();
     HWND host() const;
     void onScroll(std::function<void()> callback);
+    bool scrolling() const;
+    // Paint the same Details rows at a pixel offset while the native
+    // control stays in place. Arguments are viewport, first row, y, height.
+    using PaintRows = std::function<void(HDC, RECT, int, int, int)>;
+    void onPaintRows(PaintRows paint);
     double topRow() const;
     int bodyOffset() const;
     int itemHeight() const;

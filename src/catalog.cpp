@@ -1,3 +1,4 @@
+#include "localization.h"
 #include "catalog.h"
 
 #include <algorithm>
@@ -176,6 +177,7 @@ template<class T> bool readNumber(std::istringstream& line, T& value) {
 }
 
 constexpr std::pair<const char*, bool Settings::*> toggles[] = {
+                                                                {"japanese", &Settings::japanese},
                                                                 {"showFolders", &Settings::showFolders},
                                                                 {"separatePaths", &Settings::separatePaths},
                                                                 {"muted", &Settings::muted},
@@ -279,17 +281,17 @@ bool MetadataStore::load(std::wstring* error) {
     std::error_code ec;
     if (!std::filesystem::exists(file_, ec)) {
         if (!ec) return true;
-        setError(error, L"Could not read saved categories.");
+        setError(error, tr::readCategories());
         return false;
     }
     if (std::filesystem::file_size(file_, ec) > 64 * 1024 * 1024 || ec) {
-        setError(error, L"The saved category file could not be read.");
+        setError(error, tr::readCategoryFile());
         return false;
     }
     std::ifstream input(file_, std::ios::binary);
     std::string header;
     if (!input || !std::getline(input, header) || (header != "ABSER 1" && header != "ABSER 1\r")) {
-        setError(error, L"The saved category file has an unrecognized format.");
+        setError(error, tr::categoryFormat());
         return false;
     }
     Settings loadedSettings;
@@ -328,7 +330,7 @@ bool MetadataStore::load(std::wstring* error) {
         }
     }
     if (input.bad()) {
-        setError(error, L"Could not finish reading saved categories.");
+        setError(error, tr::finishRead());
         return false;
     }
     // Pre-0.5 metadata did not have mode-specific locations.
@@ -361,7 +363,7 @@ bool MetadataStore::save(std::wstring* error) {
         }
     } lock;
     if (!lock.acquired()) {
-        setError(error, L"Could not save settings while another window was writing them.");
+        setError(error, tr::busySettings());
         return false;
     }
 #endif
@@ -507,7 +509,7 @@ bool MetadataStore::writeFile(std::wstring* error) const {
     } catch (const std::exception&) {
         std::error_code ec;
         if (!temporary.empty()) std::filesystem::remove(temporary, ec);
-        setError(error, L"Could not save categories in AppData. Check that it is writable.");
+        setError(error, tr::saveCategories());
         return false;
     }
 }
@@ -624,7 +626,7 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
     ScanResult result;
     result.folder = normalizeDirectoryInput(input);
     if (result.folder.empty()) {
-        result.error = L"Enter a folder path.";
+        result.error = tr::enterPath();
         return result;
     }
     try {
@@ -639,7 +641,7 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
                                                                : L"\\\\?\\" + nativeFolder;
         const DWORD attributes = GetFileAttributesW(nativeFolder.c_str());
         if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-            result.error = L"Folder not found or unavailable.";
+            result.error = tr::missingFolder();
             return result;
         }
         bool synced = cloudAttributes(attributes, 0) || isSyncRootPath(dir.wstring());
@@ -654,7 +656,7 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
                                          FIND_FIRST_EX_LARGE_FETCH);
         if (search == INVALID_HANDLE_VALUE) {
             if (GetLastError() != ERROR_FILE_NOT_FOUND)
-                result.error = L"Could not read this folder.";
+                result.error = tr::readFolder();
             return result;
         }
         struct CloseSearch {
@@ -695,7 +697,7 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
             result.files.push_back(std::move(entry));
         } while (FindNextFileW(search, &found));
         if (GetLastError() != ERROR_NO_MORE_FILES)
-            result.error = L"Some files could not be read from this folder.";
+            result.error = tr::readFiles();
         if (synced) {
             result.cloud = true;
             for (size_t i = start; i < result.files.size(); ++i) {
@@ -708,7 +710,7 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
         std::error_code ec;
         std::filesystem::directory_iterator it(dir, ec), end;
         if (ec) {
-            result.error = L"Could not read this folder.";
+            result.error = tr::readFolder();
             return result;
         }
         for (; it != end; it.increment(ec)) {
@@ -740,7 +742,7 @@ ScanResult scanDirectory(const std::wstring& input, const MetadataStore& metadat
         }
 #endif
         sortFiles(result.files, metadata.settings.sortColumn, metadata.settings.ascending);
-    } catch (const std::exception&) { result.error = L"Could not read this folder."; }
+    } catch (const std::exception&) { result.error = tr::readFolder(); }
     return result;
 }
 
@@ -803,9 +805,6 @@ void sortFiles(std::vector<FileEntry>& files, SortColumn column, bool ascending)
             break;
         case SortColumn::Modified:
             compare = (a.modified > b.modified) - (a.modified < b.modified);
-            break;
-        case SortColumn::Size:
-            compare = (a.sizeBytes > b.sizeBytes) - (a.sizeBytes < b.sizeBytes);
             break;
         case SortColumn::Status:
             compare = static_cast<int>(a.availability) - static_cast<int>(b.availability);

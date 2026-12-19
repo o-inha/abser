@@ -20,7 +20,7 @@ constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
 constexpr int kMaxThumbnailDelay = 9999;
 using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
-enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5, Size = 6 };
+enum class SortColumn { Category = 0, Name = 1, Duration = 2, Modified = 3, Preview = 4, Status = 5 };
 
 enum class MediaMode { Audio, Video, Image };
 
@@ -66,6 +66,7 @@ struct Settings {
     std::array<SortColumn, 6> columnOrder{{SortColumn::Category, SortColumn::Preview, SortColumn::Name,
                                           SortColumn::Status, SortColumn::Duration, SortColumn::Modified}};
     unsigned columns = 63; // Stable SortColumn IDs, independent of visible order.
+    bool japanese = false;
     bool showFolders = false, separatePaths = true, muted = false;
     MediaMode mode = MediaMode::Audio;
     bool audio() const { return mode == MediaMode::Audio; }
