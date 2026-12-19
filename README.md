@@ -37,7 +37,7 @@ For two main purposes:
 
 ### When your folder is in Dropbox/Google Drive/OneDrive/etc:
 - Option to download entire folder to computer upon opening it.
-- Option to retrieve thumbnails and metadata for visible cloud files, smallest first. App should "unsync" files after retrieving the data, but does not always do that.
+- Retrieve thumbnails and metadata for visible cloud files, smallest first. Abser asks Windows to return temporary downloads to online-only. Windows or your cloud provider may keep a local copy.
 - Auto-download file on play.
 - Download without playing by clicking the status icon (sync).
 
@@ -58,6 +58,12 @@ For two main purposes:
   - **Audio** supports WAV/WAVE, AIFF/AIFC (PCM and floating point), MP3, FLAC and Ogg Vorbis.
   - **Video** uses Windows Media Foundation. MP4 with H.264 is the recommended format. Abser also lists MOV, M4V, MKV, AVI, WMV, WebM and other common video containers. Playback and thumbnail support depend on the codecs available in Windows. No video codecs are bundled.
   - **Image** uses the full window for browsing. Click or use the arrow keys to select a picture, tag it or drag it to another app. Video and Image share the Thumbnails and Details layout settings. Image mode hides playback controls and the Duration column. Abser lists JPEG, PNG, GIF, BMP, TIFF, WebP, HEIC, AVIF and several camera RAW formats, among others. Thumbnails depend on the handlers installed in Windows.
+
+  ## Language and appearance
+
+  Open **Settings → General → Language** and choose **English** (default) or **日本語**. The interface updates immediately and Abser remembers the choice. File and folder names, saved locations and custom category labels stay as you entered them. Windows supplies its own language for system dialogs.
+
+  The interface uses charcoal backgrounds and a cyan accent. To customize the colors in the source, edit the named hex values in `src/theme.h` and rebuild. English and Japanese interface strings are paired in `src/localization.h`.
 
   ## Folders and search
 
@@ -116,7 +122,7 @@ For two main purposes:
 
   - Retrieval leaves the displayed order unchanged. Abser checks only the files on screen, smallest first. If you scroll, the current retrieval finishes. After scrolling stops for 500 ms, Abser chooses the smallest remaining file in the new view. It checks the Windows thumbnail cache and its own JPEG and duration cache before temporarily downloading a file. For videos, it reads missing duration metadata while the file is temporarily local. A cached thumbnail alone may still require one download if duration has not been probed. Unsupported durations are left blank in Thumbnails. Search, date filters, categories and expanded folders determine which files are included. The thumbnail badge and window title show **Retrieving thumbnail** or **Downloading** during an operation. **This can transfer the entire file**, even for a tiny thumbnail. Leave this off on a metered connection. Turn it off to cancel the current temporary transfer.
   - Abser checks that the file is fully online-only, in sync and unpinned, and that downloading it would leave at least 512 MiB free. It skips partial downloads, unsupported providers and files that don't fit. Local files and explicit downloads are kept.
-  - After requesting a thumbnail, Abser asks Windows to return the same, unchanged file to online-only, even if thumbnail creation failed. It never deletes the source file. If it cannot confirm the space was released, it stops automatic retrieval and warns you. Check the file in Explorer and use the sync app’s **Make online-only** or **Free up space** command if needed. Forced shutdown can also leave a local copy.
+  - After reading a thumbnail or duration, Abser asks Windows to return the same, unchanged file to online-only, even if extraction failed. Windows or your cloud provider may delay or prevent this, so files can stay downloaded. Abser never deletes the source file. If it cannot confirm the space was released, it stops automatic retrieval and warns you. Check the file in Explorer and use the sync app’s **Make online-only** or **Free up space** command if needed. Forced shutdown can also leave a local copy.
   - Abser stores the retrieved previews as JPEGs and associated duration metadata under `%LOCALAPPDATA%\Abser\Thumbnails`. They remain available with retrieval switched off. The cache is periodically trimmed to 256 MiB. Close Abser and remove that cache folder to clear it.
   - This setting depends on Windows Cloud Files support in the installed sync app. A file can still lack a preview if its format or codec is unsupported.
 

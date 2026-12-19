@@ -10,6 +10,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include "theme.h"
 #include "clip.h"
 #include <commctrl.h>
 #include <ole2.h>
@@ -453,7 +454,7 @@ bool renderedWaveform(HWND window) {
         const auto* row = static_cast<const uint32_t*>(pixels) + static_cast<size_t>(y) * width;
         for (int x = x1; x < x2; ++x) {
             const uint32_t rgb = row[x] & 0xffffffu;
-            if (rgb == 0x69777eu || rgb == 0xc3dba4u) ++columns;
+            if (abser::ui::hex(rgb) == abser::ui::WAVEFORM || abser::ui::hex(rgb) == abser::ui::ACCENT) ++columns;
         }
     }
     SelectObject(memory, old); DeleteObject(bitmap); DeleteDC(memory);
@@ -720,8 +721,18 @@ int run(const std::filesystem::path& executable) {
     auto menuClick = [&](HWND menu, int row, int pct = 50) {
         RECT r{};
         GetWindowRect(menu, &r);
-        clickScreen({r.left + (r.right - r.left) * pct / 100, r.top + MulDiv(row * 28 + 14, dpi, 96)});
+        const int rowHeight = MulDiv(28, dpi, 96);
+        int y = row * rowHeight + rowHeight / 2;
+        int wheels = 0;
+        while (y >= r.bottom - r.top) {
+            SendMessageW(menu, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(-WHEEL_DELTA)), 0);
+            y -= 3 * rowHeight;
+            ++wheels;
+        }
+        clickScreen({r.left + (r.right - r.left) * pct / 100, r.top + y});
         pumpFor(70);
+        while (wheels-- && IsWindow(menu))
+            SendMessageW(menu, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), 0);
     };
     auto count = [&] { return static_cast<int>(SendMessageW(list, LVM_GETITEMCOUNT, 0, 0)); };
     auto query = [&](int id, int index = 0) { return SendMessageW(process.window, WM_APP + 5, id, index); };
@@ -843,30 +854,59 @@ int run(const std::filesystem::path& executable) {
     button(111);
     HWND settings = getPopup();
     captureWindow(settings, L"ui-smoke-settings.bmp");
+    RECT settingsRect{};
+    GetClientRect(settings, &settingsRect);
+    require(settingsRect.right <= MulDiv(320, dpi, 96) && !query(44), "Settings width or default language");
+    const auto oldSort = query(20);
+    const int oldCount = count();
+    auto settingsCaption = [&] {
+        wchar_t text[64]{};
+        SendMessageW(childControl(process.window, 111), WM_GETTEXT, 64, reinterpret_cast<LPARAM>(text));
+        return std::wstring(text);
+    };
+    menuClick(settings, 1, 86);
+    require(IsWindow(settings) && query(44) && settingsCaption() == L"設定" &&
+            redCaption().find(L"Favourites") != std::wstring::npos, "Live Japanese switch or custom category failed");
+    captureWindow(settings, L"ui-smoke-settings-ja.bmp");
+    SendMessageW(settings, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(-WHEEL_DELTA * 5)), 0);
+    pumpFor(80);
+    captureWindow(settings, L"ui-smoke-cloud-ja.bmp");
+    SendMessageW(settings, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA * 5), 0);
+    dismiss(settings);
+    captureWindow(process.window, L"ui-smoke-browser-ja.bmp");
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 1, 45);
+    require(!query(44) && settingsCaption() == L"Settings" && redCaption() == L"Show Favourites category" &&
+            query(20) == oldSort && count() == oldCount, "English switch changed the browser state");
+    SendMessageW(settings, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(-WHEEL_DELTA * 5)), 0);
+    pumpFor(80);
+    captureWindow(settings, L"ui-smoke-cloud-en.bmp");
+    SendMessageW(settings, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA * 5), 0);
     require(!query(22) && !query(27) && query(26) == 0 && query(31), "Cloud or preview defaults changed");
     require(query(37) && !query(36) && !query(38) && !query(39), "Playback defaults changed");
-    menuClick(settings, 17);
+    menuClick(settings, 20);
     require(query(40), "Loop setting did not enable");
-    menuClick(settings, 17);
+    menuClick(settings, 20);
     require(!query(40), "Loop setting did not disable");
-    menuClick(settings, 13, 15);
+    menuClick(settings, 14, 15);
     require(!query(37), "Could not disable the inactivity timeout");
-    menuClick(settings, 13, 15);
+    menuClick(settings, 14, 15);
     require(query(37), "Could not restore the inactivity timeout");
-    menuClick(settings, 12);
+    menuClick(settings, 13);
     require(!query(31), "Animated thumbnails setting did not disable");
-    menuClick(settings, 21);
+    menuClick(settings, 24);
     require(query(27), "Folder auto-sync did not enable");
-    menuClick(settings, 21);
+    menuClick(settings, 24);
     require(!query(27), "Folder auto-sync did not disable");
-    menuClick(settings, 22);
+    menuClick(settings, 25);
     require(query(22), "Temporary thumbnail retrieval did not enable");
-    menuClick(settings, 22);
+    menuClick(settings, 25);
     require(!query(22), "Temporary thumbnail retrieval did not disable");
-    menuClick(settings, 4);
+    menuClick(settings, 5);
     require(!IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
             "Settings failed to hide categories");
-    menuClick(settings, 4);
+    menuClick(settings, 5);
     require(IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4,
             "Settings failed to restore categories");
     dismiss(settings);
@@ -1129,9 +1169,9 @@ int run(const std::filesystem::path& executable) {
     // would allow even the first fresh decode.
     button(111);
     settings = getPopup();
-    menuClick(settings, 12);
+    menuClick(settings, 13);
     require(!query(31) && !query(33, 0), "Disabling animations left the animated frame visible");
-    menuClick(settings, 12);
+    menuClick(settings, 13);
     require(query(31) && query(33, 0), "Settings discarded the cached preview");
     dismiss(settings);
     focusControl(process.window, grid);
@@ -1147,7 +1187,7 @@ int run(const std::filesystem::path& executable) {
     require(!query(31) && query(35), "Activation overrode a manual animation disable");
     button(111);
     settings = getPopup();
-    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(8*28+14,dpi,96)));
+    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(9*28+14,dpi,96)));
     key(settings, VK_RIGHT);
     waitFor([&] { return query(26) == 1; }, "Preview dimension dropdown keyboard selection failed");
     dismiss(settings);
@@ -1193,7 +1233,7 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return !query(13); }, "Second size click did not collapse");
     button(111);
     settings = getPopup();
-    menuClick(settings, 16, 60);
+    menuClick(settings, 19, 25);
     require(query(39), "Could not select Toggle Pause");
     dismiss(settings);
     clickVideo();
@@ -1204,7 +1244,7 @@ int run(const std::filesystem::path& executable) {
     require(!query(13) && query(9) >= pausedPosition - 120, "Click resume reset time or enlarged video");
     button(111);
     settings = getPopup();
-    menuClick(settings, 15, 87);
+    menuClick(settings, 17, 75);
     require(query(38) && query(8), "Bottom location did not dock the visible video");
     dismiss(settings);
     clickVideo();
@@ -1214,8 +1254,8 @@ int run(const std::filesystem::path& executable) {
     waitAudioState(process, 3, "Bottom video did not resume on click");
     button(111);
     settings = getPopup();
-    menuClick(settings, 15, 60);
-    menuClick(settings, 16, 87);
+    menuClick(settings, 17, 25);
+    menuClick(settings, 19, 75);
     require(!query(39) && !query(38) && !query(8), "Auto did not restore inline playback");
     dismiss(settings);
     GetWindowRect(surface, &picture);
@@ -1478,7 +1518,7 @@ int run(const std::filesystem::path& executable) {
     settings = getPopup();
     HWND heightField = GetDlgItem(settings, 301);
     require(heightField && IsWindowVisible(heightField) && query(10) == 320, "Missing maximum-height field or default");
-    menuClick(settings, 9, 13);
+    menuClick(settings, 10, 13);
     require(query(10) < 260, "Height slider did not jump to the clicked position");
     auto setHeight = [&](const wchar_t* value, int expected) {
         focusControl(settings, heightField);
@@ -1516,14 +1556,14 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-grid.bmp");
     button(111);
     settings = getPopup();
-    menuClick(settings, 11, 25);
-    menuClick(settings, 11, 75);
-    menuClick(settings, 7, 85);
+    menuClick(settings, 12, 25);
+    menuClick(settings, 12, 75);
+    menuClick(settings, 8, 85);
     require(query(1) == 3, "Three thumbnails per row setting failed");
-    menuClick(settings, 7, 50);
+    menuClick(settings, 8, 50);
     require(query(1) == 2, "Fixed thumbnail count was not applied");
     captureWindow(process.window, L"ui-smoke-wrapped.bmp");
-    menuClick(settings, 6, 20);
+    menuClick(settings, 7, 20);
     require(!IsWindowVisible(grid) && IsWindowVisible(list) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 5,
             "Video Details needs five columns in a local folder");
     dismiss(settings);
@@ -1591,7 +1631,7 @@ int run(const std::filesystem::path& executable) {
     openByEnter(process, path, list, nested, 1);
     button(111);
     settings = getPopup();
-    menuClick(settings, 3);
+    menuClick(settings, 4);
     waitFor([&] { return count() == 3; }, "Show subfolders failed");
     dismiss(settings);
     require(SendMessageW(header,HDM_GETITEMCOUNT,0,0)==4,"Removed Path column is still visible");
@@ -1709,8 +1749,8 @@ int run(const std::filesystem::path& executable) {
     waitFor([&]{return count()==16;},"Video folders should start collapsed");
     button(111);
     settings=getPopup();
-    menuClick(settings,6,80);
-    menuClick(settings,7,85);
+    menuClick(settings, 7, 80);
+    menuClick(settings, 8, 85);
     dismiss(settings);
     waitFor([&]{return IsWindowVisible(grid) && query(1)==3;},"Thumbnails should have three columns");
     captureWindow(process.window,L"ui-smoke-folder-grid.bmp");
@@ -1758,7 +1798,7 @@ int run(const std::filesystem::path& executable) {
     openByEnter(process, path, list, batch, 40, grid);
     button(111);
     settings = getPopup();
-    menuClick(settings, 22);
+    menuClick(settings, 25);
     dismiss(settings);
     require(query(20) == -2, "Enabling retrieval changed the saved sort");
     button(114);
@@ -1789,7 +1829,7 @@ int run(const std::filesystem::path& executable) {
     button(114);
     button(111);
     settings = getPopup();
-    menuClick(settings, 22);
+    menuClick(settings, 25);
     dismiss(settings);
     SetFileAttributesW(remoteClip.c_str(), FILE_ATTRIBUTE_NORMAL);
     openByEnter(process, path, list, videos, 17, grid);
@@ -1847,7 +1887,7 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return !query(23); }, "Clicking the enlarged image did not close it");
     button(111);
     settings = getPopup();
-    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(8*28+14,dpi,96)));
+    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(9*28+14,dpi,96)));
     key(settings, VK_LEFT);
     waitFor([&] { return query(26) == 0; }, "Could not return to longest-side limit");
     dismiss(settings);
@@ -1861,13 +1901,13 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return !query(23); }, "Minus did not close image preview");
     button(111);
     settings = getPopup();
-    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(8*28+14,dpi,96)));
+    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(9*28+14,dpi,96)));
     key(settings, VK_RIGHT);
     waitFor([&] { return query(26) == 1; }, "Could not restore height limit");
     RECT menu{};
     GetClientRect(settings, &menu);
     require(menu.bottom >= MulDiv(16 * 28 + 5, dpi, 96), "Settings bottom padding is missing");
-    menuClick(settings, 6, 20);
+    menuClick(settings, 7, 20);
     dismiss(settings);
     require(IsWindowVisible(list) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4,
             "Image details needs preview and no duration");

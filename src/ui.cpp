@@ -7,7 +7,7 @@ void badge(HDC dc, RECT box) {
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
-    Gdiplus::SolidBrush brush(Gdiplus::Color(235, 19, 22, 25));
+    Gdiplus::SolidBrush brush(Gdiplus::Color(badgeOpacity, GetRValue(BADGE), GetGValue(BADGE), GetBValue(BADGE)));
     g.FillEllipse(&brush, int(box.left), int(box.top), int(box.right - box.left), int(box.bottom - box.top));
 }
 void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
@@ -95,7 +95,7 @@ void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
     case Icon::Synced: {
         SolidBrush brush(tint);
         g.FillEllipse(&brush, 1, 1, 22, 22);
-        pen.SetColor(Color(255, 18, 40, 26));
+        pen.SetColor(Color(255, GetRValue(ON_SUCCESS), GetGValue(ON_SUCCESS), GetBValue(ON_SUCCESS)));
         pen.SetWidth(2.6f);
         stroke({{6, 12}, {10, 16}, {18, 8}});
         break;

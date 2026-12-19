@@ -13,7 +13,7 @@ struct Option {
     int value = 0;
     std::vector<std::wstring> choices;
     bool disabled = false;
-    int lines = 1; // Extra space for wrapped explanatory paragraphs.
+    int lines = 1; // Rows for a paragraph or a label above a choice.
     bool checked = false; // Delay uses value for seconds and a separate on/off switch.
 };
 
@@ -25,6 +25,12 @@ class Popup {
     using Action = std::function<bool(const Option&, int)>;
     void show(HWND owner, HWND restore, UINT dpi, HFONT font, HFONT captionFont, POINT origin, int width,
               std::function<Items()> options, Action act, int bottomPadding = 0);
+    void setFonts(HFONT body, HFONT small) {
+        font = body;
+        captionFont = small;
+        for (auto editor : editors)
+            if (editor) SendMessageW(editor, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    }
     void close(bool focus = true, bool commit = true);
     void restoreTo(HWND control) { previous = control; }
     HWND handle() const { return window; }

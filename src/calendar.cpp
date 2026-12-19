@@ -1,3 +1,4 @@
+#include "localization.h"
 #include "calendar.h"
 #include "ui.h"
 #include <commctrl.h>
@@ -53,7 +54,7 @@ void Calendar::show(HWND owner, HWND restore, POINT origin, int scaleDpi, HFONT 
     int y = std::clamp<int>(origin.y, r.top, std::max<LONG>(r.top, r.bottom - h));
     popup = CreateWindowExW(WS_EX_TOOLWINDOW,
                             cls.lpszClassName,
-                            L"Filter by date and time",
+                            tr::filterDates(),
                             WS_POPUP | WS_CLIPCHILDREN,
                             x,
                             y,
@@ -115,11 +116,11 @@ void Calendar::submit() {
     draft.from = parseClock(read(2));
     draft.to = parseClock(read(3));
     if (draft.first < 0 || draft.last < 0)
-        warning = L"Use a valid date (YYYY-MM-DD)";
+        warning = tr::invalidDate();
     else if (draft.first && draft.last && draft.last < draft.first)
-        warning = L"End date is before start date";
+        warning = tr::dateOrder();
     else if (draft.from < -1 || draft.to < -1)
-        warning = L"Use a valid time (00:00 – 23:59)";
+        warning = tr::invalidTime();
     else {
         close();
         apply(draft);
@@ -179,7 +180,7 @@ void Calendar::paint(HDC dc) {
     };
     fill(dc, rect(0, 0, 272, 386), SURFACE);
     SelectObject(dc, font);
-    const wchar_t* sources[] = {L"Created", L"Modified", L"Filename"};
+    const wchar_t* sources[] = {tr::created(), tr::modified(), tr::filename()};
     for (int i = 0; i < 3; ++i) {
         auto box = rect(10 + 84 * i, 8, 83, 26);
         fill(dc, box, draft.source == i ? SELECTED : BG);
@@ -187,32 +188,19 @@ void Calendar::paint(HDC dc) {
     }
     SelectObject(dc, caption);
     for (int i = 0; i < 2; ++i) {
-        textDraw(dc, i ? L"TO" : L"FROM", rect(11 + 130 * i, 37, 120, 19), i == active ? ACCENT : MUTED);
+        textDraw(dc, i ? tr::to() : tr::from(), rect(11 + 130 * i, 37, 120, 19), i == active ? ACCENT : MUTED);
         fill(dc, rect(10 + 130 * i, 59, 122, 25), BG);
         fill(dc, rect(10 + 130 * i, 87, 122, 25), BG);
         if (i == active)
             fill(dc, rect(10 + 130 * i, 83, 122, 1), ACCENT);
     }
     SelectObject(dc, font);
-    static const wchar_t* months[] = {L"January",
-                                      L"February",
-                                      L"March",
-                                      L"April",
-                                      L"May",
-                                      L"June",
-                                      L"July",
-                                      L"August",
-                                      L"September",
-                                      L"October",
-                                      L"November",
-                                      L"December"};
     label(L"‹", rect(10, 117, 36, 26), TEXT);
     label(L"›", rect(226, 117, 36, 26), TEXT);
-    label(months[month - 1] + std::wstring(L" ") + std::to_wstring(year), rect(46, 117, 180, 26), TEXT);
-    const wchar_t* weekdays[] = {L"Mo", L"Tu", L"We", L"Th", L"Fr", L"Sa", L"Su"};
+    label(tr::monthTitle(year, month), rect(46, 117, 180, 26), TEXT);
     SelectObject(dc, caption);
     for (int i = 0; i < 7; ++i)
-        label(weekdays[i], rect(10 + i * 36, 144, 36, 22), MUTED);
+        label(tr::weekdays[i](), rect(10 + i * 36, 144, 36, 22), MUTED);
     SelectObject(dc, font);
     int a = parseDay(read(0)), b = parseDay(read(1)), first = firstWeekday();
     for (int day = 1; day <= monthDays(year, month); ++day) {
@@ -226,14 +214,14 @@ void Calendar::paint(HDC dc) {
         label(std::to_wstring(day), box, edge ? BG : TEXT);
     }
     SelectObject(dc, caption);
-    label(warning.empty() ? L"Hours apply daily  ·  Leave any field blank" : warning,
+    label(warning.empty() ? tr::hoursHelp() : warning,
           rect(6, 314, 260, 24),
-          warning.empty() ? MUTED : COLORS[1]);
+          warning.empty() ? MUTED : WARNING_INK);
     SelectObject(dc, font);
     fill(dc, rect(10, 348, 122, 28), BG);
-    label(L"Clear", rect(10, 348, 122, 28), TEXT);
+    label(tr::clear(), rect(10, 348, 122, 28), TEXT);
     fill(dc, rect(140, 348, 122, 28), ACCENT);
-    label(L"Apply", rect(140, 348, 122, 28), BG);
+    label(tr::apply(), rect(140, 348, 122, 28), BG);
 }
 LRESULT CALLBACK Calendar::fieldProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
     auto& c = *reinterpret_cast<Calendar*>(data);

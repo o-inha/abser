@@ -1,4 +1,6 @@
+#include "localization.h"
 #include "slim_scrollbars.h"
+#include "theme.h"
 
 #include <windowsx.h>
 #include <commctrl.h>
@@ -14,9 +16,6 @@ namespace {
 constexpr UINT kRefreshMessage = WM_APP + 0x60;
 constexpr UINT_PTR kSubclassId = 0x6A14;
 constexpr UINT_PTR kAnimationTimer = 0x6A15;
-constexpr COLORREF kPanel = RGB(29,32,36);
-constexpr COLORREF kThumb = RGB(91,99,107);
-constexpr COLORREF kThumbHot = RGB(141,151,160);
 
 struct Bitmap {
     HDC dc = nullptr;
@@ -100,7 +99,7 @@ struct SlimScrollbars::Impl {
         detach();if(!IsWindow(nativeList)||!IsWindow(originalParent)||!registerClasses())return false;
         list=nativeList;parent=originalParent;
         GetWindowRect(list,&originalRect);MapWindowPoints(HWND_DESKTOP,parent,reinterpret_cast<POINT*>(&originalRect),2);
-        clip=CreateWindowExW(WS_EX_CONTROLPARENT,HostClass,L"Audio files viewport",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,
+        clip=CreateWindowExW(WS_EX_CONTROLPARENT,HostClass,tr::listViewport(),WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,
             originalRect.left,originalRect.top,std::max(1,static_cast<int>(originalRect.right-originalRect.left)),
             std::max(1,static_cast<int>(originalRect.bottom-originalRect.top)),parent,
             reinterpret_cast<HMENU>(static_cast<INT_PTR>(HostId)),GetModuleHandleW(nullptr),this);
@@ -108,12 +107,12 @@ struct SlimScrollbars::Impl {
         SetParent(list,clip);
         SetWindowLongPtrW(list,GWL_STYLE,GetWindowLongPtrW(list,GWL_STYLE)|WS_CLIPSIBLINGS);
         if(!SetWindowSubclass(list,ListProc,kSubclassId,reinterpret_cast<DWORD_PTR>(this))){detach();return false;}
-        overlay=CreateWindowExW(WS_EX_NOACTIVATE,AnimationClass,L"Smooth scrolling",WS_CHILD|WS_CLIPSIBLINGS,
+        overlay=CreateWindowExW(WS_EX_NOACTIVATE,AnimationClass,tr::smoothScroll(),WS_CHILD|WS_CLIPSIBLINGS,
             0,0,0,0,clip,reinterpret_cast<HMENU>(static_cast<INT_PTR>(AnimationId)),GetModuleHandleW(nullptr),this);
         vertical.owner=this;vertical.vertical=true;
         horizontal.owner=this;horizontal.vertical=false;
-        vertical.window=createRail(vertical,VerticalId,L"Vertical scroll");
-        horizontal.window=createRail(horizontal,HorizontalId,L"Horizontal scroll");
+        vertical.window=createRail(vertical,VerticalId,tr::verticalScroll());
+        horizontal.window=createRail(horizontal,HorizontalId,tr::horizontalScroll());
         if(!overlay||!vertical.window||!horizontal.window){detach();return false;}
         area=originalRect;refresh();return true;
     }
@@ -220,7 +219,7 @@ struct SlimScrollbars::Impl {
         const int first = int(position);
         const int y = -int(std::lround((position - first) * h));
         const RECT viewport{0, 0, composedFrame.width, composedFrame.height};
-        fill(composedFrame.dc, viewport, kPanel);
+        fill(composedFrame.dc, viewport, ui::PANEL);
         paintRows(composedFrame.dc, viewport, first, y, h);
         BitBlt(destination, 0, 0, viewport.right, viewport.bottom, composedFrame.dc, 0, 0, SRCCOPY);
     }
@@ -312,12 +311,12 @@ struct SlimScrollbars::Impl {
         if(rail.canvas.width!=full.right||rail.canvas.height!=full.bottom)
             rail.canvas.create(dc,static_cast<int>(full.right),static_cast<int>(full.bottom));
         HDC destination=dc;if(rail.canvas.dc)dc=rail.canvas.dc;
-        fill(dc,full,kPanel);
+        fill(dc,full,ui::PANEL);
         const int thickness=scale(rail.hot||rail.dragging?6:4);
         RECT thumb=full;
         if(rail.vertical){thumb.left=(full.right-thickness)/2;thumb.right=thumb.left+thickness;thumb.top=rail.thumbStart;thumb.bottom=thumb.top+rail.thumbLength;}
         else {thumb.top=(full.bottom-thickness)/2;thumb.bottom=thumb.top+thickness;thumb.left=rail.thumbStart;thumb.right=thumb.left+rail.thumbLength;}
-        const HBRUSH brush=CreateSolidBrush(rail.hot||rail.dragging?kThumbHot:kThumb);
+        const HBRUSH brush=CreateSolidBrush(rail.hot||rail.dragging?ui::SCROLL_HOT:ui::SCROLL_THUMB);
         const HGDIOBJ oldBrush=SelectObject(dc,brush),oldPen=SelectObject(dc,GetStockObject(NULL_PEN));
         RoundRect(dc,thumb.left,thumb.top,thumb.right,thumb.bottom,thickness,thickness);
         SelectObject(dc,oldPen);SelectObject(dc,oldBrush);DeleteObject(brush);
@@ -381,7 +380,7 @@ struct SlimScrollbars::Impl {
         case WM_MOUSEWHEEL:self->wheel(wParam);return 0;
         case WM_MOUSEHWHEEL:return SendMessageW(self->list,message,wParam,lParam);
         case WM_ERASEBKGND:return 1;
-        case WM_PAINT:{PAINTSTRUCT ps{};HDC dc=BeginPaint(hwnd,&ps);RECT rect{};GetClientRect(hwnd,&rect);fill(dc,rect,kPanel);EndPaint(hwnd,&ps);return 0;}
+        case WM_PAINT:{PAINTSTRUCT ps{};HDC dc=BeginPaint(hwnd,&ps);RECT rect{};GetClientRect(hwnd,&rect);fill(dc,rect,ui::PANEL);EndPaint(hwnd,&ps);return 0;}
         case WM_DESTROY:self->cancelAnimation();return 0;
         case WM_NCDESTROY:if(self->clip==hwnd)self->clip=nullptr;break;
         default:break;

@@ -217,10 +217,19 @@ static int provider(const Path& root, const Path& executable) {
     check(result.image && requests == first, "repeated download instead of cache hit");
     trim(cache, 0);
     result = retrieve(cache, path.wstring(), cancel, keep, [&] {
+        cancel = true;
+        return Bitmap{};
+    });
+    check(!result.image && result.warning.empty() && requests > first &&
+              abser::recallRequired(GetFileAttributesW(path.c_str())),
+          "cancelling during extraction must still return the file to online-only");
+    cancel = false;
+    const int afterCancel = requests;
+    result = retrieve(cache, path.wstring(), cancel, keep, [&] {
         keep = true;
         return extract();
     });
-    check(result.image && requests > first && !abser::recallRequired(GetFileAttributesW(path.c_str())),
+    check(result.image && requests > afterCancel && !abser::recallRequired(GetFileAttributesW(path.c_str())),
           "manual download must stay local");
     if (!executable.empty()) {
         file.RelativeFileName = L"pending.bin";

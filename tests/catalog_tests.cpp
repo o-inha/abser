@@ -429,7 +429,7 @@ void testBrowser(const fs::path& root) {
             "Video enumeration failed");
     require(s.pauseOnBlur && !s.autoSyncFolder && !s.retrieveThumbnails && s.animatedThumbnails && s.previewLimit == PreviewLimit::LongestSide && s.grid && s.truncate && !s.showDate &&
                 !s.perRow && s.previewMaxSize == 320 && s.pauseThumbnails && !s.thumbnailDelay &&
-                !s.videoAtBottom && !s.clickToPause && !s.loopMedia,
+                !s.videoAtBottom && !s.clickToPause && !s.loopMedia && !s.japanese,
             "View defaults changed");
     require(previewHeightLimit(320, 16. / 9, PreviewLimit::LongestSide) == 180 &&
             previewHeightLimit(320, 3. / 4, PreviewLimit::LongestSide) == 320 &&
@@ -470,7 +470,7 @@ void testBrowser(const fs::path& root) {
     s.animatedThumbnails = false;
     s.pauseThumbnails = false;
     s.thumbnailDelay = 76;
-    s.videoAtBottom = s.clickToPause = s.loopMedia = true;
+    s.videoAtBottom = s.clickToPause = s.loopMedia = s.japanese = true;
     s.truncate = false;
     s.showDate = true;
     s.perRow = 3;
@@ -517,7 +517,7 @@ void testBrowser(const fs::path& root) {
     require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid &&
                 r.previewLimit == PreviewLimit::Width && r.autoSyncFolder && r.retrieveThumbnails && !r.animatedThumbnails && !r.truncate && r.showDate && r.perRow == 3 &&
                 r.lastColor == 8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur &&
-                !r.pauseThumbnails && r.thumbnailDelay == 76 && r.videoAtBottom && r.clickToPause && r.loopMedia,
+                !r.pauseThumbnails && r.thumbnailDelay == 76 && r.videoAtBottom && r.clickToPause && r.loopMedia && r.japanese,
             "View preferences not restored");
     require(gridColumns(264, 264, 520, 0) == 1 && gridColumns(527, 264, 520, 0) == 1 &&
                 gridColumns(528, 264, 520, 0) == 2 && gridColumns(2800, 264, 520, 0) == 10 &&

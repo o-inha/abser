@@ -1,3 +1,4 @@
+#include "localization.h"
 #include "media_jobs.h"
 #include "thumbnail_queue.h"
 #include "cloud.h"
@@ -179,7 +180,7 @@ struct MediaJobs::Impl {
     std::thread retrieval;
     bool complete = false, temporaryDuration = false;
     thumb::Result result;
-    uint64_t retrievalVersion = 0;
+    uint64_t retrievalVersion = 0, availabilityEpoch = 0;
 
     void requestStop() {
         cancel = true;
@@ -294,12 +295,20 @@ struct MediaJobs::Impl {
                 for (auto& item : check) {
                     if (quit)
                         break;
+                    // A scan queued before retrieval can observe the brief local
+                    // copy. Never publish that as a permanent download after release.
+                    uint64_t epoch;
+                    {
+                        std::lock_guard<std::mutex> lock(mutex);
+                        if (temporary == item.path) continue;
+                        epoch = availabilityEpoch;
+                    }
                     auto flags = GetFileAttributesW(item.path.c_str());
                     if (flags == INVALID_FILE_ATTRIBUTES || recallRequired(flags) == item.onlineOnly)
                         continue;
                     item.onlineOnly = recallRequired(flags);
                     std::lock_guard<std::mutex> lock(mutex);
-                    changed.push_back(std::move(item));
+                    if (epoch == availabilityEpoch) changed.push_back(std::move(item));
                 }
                 continue;
             }
@@ -330,15 +339,15 @@ std::wstring MediaJobs::retrievalWarning() {
 const wchar_t* MediaJobs::activityLabel(const std::wstring& path) const {
     const auto& p = *impl_;
     for (const auto& transfer : p.shownTransfers)
-        if (!transfer.empty() && transfer == path) return L"Downloading";
+        if (!transfer.empty() && transfer == path) return tr::downloadStatus();
     if (retrieving(path) && p.fetching)
-        return downloading(path) ? L"Downloading" : L"Retrieving thumbnail";
+        return downloading(path) ? tr::downloadStatus() : tr::retrieveStatus();
     return nullptr;
 }
 std::wstring MediaJobs::activity() const {
     auto& p = *impl_;
     for (const auto& path : p.shownTransfers)
-        if (!path.empty()) return L"Downloading · " + std::filesystem::path(path).filename().wstring();
+        if (!path.empty()) return std::wstring(tr::downloadStatus()) + L" · " + std::filesystem::path(path).filename().wstring();
     if (p.fetching && !p.temporary.empty())
         return std::wstring(activityLabel(p.temporary)) + L" · " + std::filesystem::path(p.temporary).filename().wstring();
     return {};
@@ -372,6 +381,7 @@ void MediaJobs::retrieveVisible(const std::vector<FileEntry>& files, const std::
     p.attempted.insert(file->path);
     {
         std::lock_guard<std::mutex> lock(p.mutex);
+        ++p.availabilityEpoch;
         p.temporary = file->path;
         p.temporaryDuration = video && file->duration < 0;
         p.retrievalVersion = p.version;

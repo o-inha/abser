@@ -1,3 +1,4 @@
+#include "localization.h"
 #include "grid.h"
 #include "browser.h"
 #include "ui.h"
@@ -40,7 +41,7 @@ void Grid::create(HWND owner, int id) {
     cls.lpszClassName = L"Abser.Grid";
     RegisterClassW(&cls);
     window = CreateWindowW(cls.lpszClassName,
-                           L"Thumbnails",
+                           tr::thumbnails(),
                            WS_CHILD | WS_TABSTOP | WS_CLIPSIBLINGS,
                            0,
                            0,
@@ -256,7 +257,7 @@ void Grid::paint(HDC dc) {
         }
     }
     if (maxOffset())
-        fill(dc, thumb(), drag < 0 ? RGB(88, 96, 103) : MUTED);
+        fill(dc, thumb(), drag < 0 ? SCROLL_THUMB : SCROLL_HOT);
 }
 LRESULT CALLBACK Grid::proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     auto* g = reinterpret_cast<Grid*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));

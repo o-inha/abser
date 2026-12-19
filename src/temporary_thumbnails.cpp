@@ -1,3 +1,4 @@
+#include "localization.h"
 #include "temporary_thumbnails.h"
 #include "cloud.h"
 #include <algorithm>
@@ -237,17 +238,17 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
     if (result.image && (!probeDuration || result.duration.has_value())) return result;
     State initial;
     if (!hydrate || !setPin || !snapshot(path, initial)) {
-        result.skipped = L"Cloud placeholder unavailable";
+        result.skipped = tr::placeholder();
         return result;
     }
     if (!initial.eligible()) {
-        result.skipped = initial.bytes && initial.remote ? L"Partially available locally" : L"Unavailable for temporary download";
+        result.skipped = initial.bytes && initial.remote ? tr::partial() : tr::noTemporary();
         return result;
     }
     ULARGE_INTEGER available{};
     if (!GetDiskFreeSpaceExW(Path(path).parent_path().c_str(), &available, nullptr, nullptr) ||
         !fits(available.QuadPart, initial.size)) {
-        result.skipped = L"Insufficient free space";
+        result.skipped = tr::noSpace();
         return result;
     }
     if (cancel || keep) return result;
@@ -255,7 +256,7 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
     bool started = false;
     const bool success = fetch(path, initial, cancel, started);
     if (!started) {
-        result.skipped = L"Could not open cloud file";
+        result.skipped = tr::cloudOpen();
         return result;
     }
     try {
@@ -270,18 +271,16 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
             if (!result.image) {
                 result.image = extract();
                 if (result.image && cacheFile(folder, path) == file && !save(file, result.image.get()))
-                    result.warning = L"Could not save the thumbnail in local AppData.";
+                    result.warning = tr::saveThumbnail();
             }
         }
     } catch (...) {
-        result.warning = L"Could not create the thumbnail.";
+        result.warning = tr::createThumbnail();
     }
     if (!result.image && !cancel && !keep)
-        result.skipped = success ? L"No thumbnail available" : L"Download unavailable";
+        result.skipped = success ? tr::noThumbnail() : tr::noDownload();
     if (!release(path, initial, keep)) {
-        result.warning = L"Windows could not confirm this file was returned to online-only. "
-                         L"Check its status in Explorer before trying again.\n\n" +
-                         path;
+        result.warning = tr::releaseWarning() + path;
     }
     static unsigned saved = 0;
     if ((result.image || result.duration) && saved++ % 32 == 0) trim(folder);

@@ -66,6 +66,7 @@ struct Settings {
     std::array<SortColumn, 6> columnOrder{{SortColumn::Category, SortColumn::Preview, SortColumn::Name,
                                           SortColumn::Status, SortColumn::Duration, SortColumn::Modified}};
     unsigned columns = 63; // Stable SortColumn IDs, independent of visible order.
+    bool japanese = false;
     bool showFolders = false, separatePaths = true, muted = false;
     MediaMode mode = MediaMode::Audio;
     bool audio() const { return mode == MediaMode::Audio; }

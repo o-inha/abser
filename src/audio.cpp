@@ -1,3 +1,4 @@
+#include "localization.h"
 #include "audio.h"
 
 #include <algorithm>
@@ -662,7 +663,7 @@ struct AudioEngine::Impl {
                 auto config = ma_decoder_config_init(ma_format_f32, kChannels, kRate);
                 const auto result = openDecoder(path, config, &decoder);
                 if (result != MA_SUCCESS) {
-                    if (requested.load() == serial) update(serial, AudioState::Error, L"Cannot play this file (unsupported or damaged audio).");
+                    if (requested.load() == serial) update(serial, AudioState::Error, tr::unsupportedAudio());
                     continue;
                 }
                 decoderOpen = true;
@@ -694,7 +695,7 @@ struct AudioEngine::Impl {
                 if (!ok) {
                     retireCurrent(nullptr);
                     active = nullptr;
-                    update(serial, AudioState::Error, L"Could not seek in this file.");
+                    update(serial, AudioState::Error, tr::seekError());
                     continue;
                 }
                 active = new Stream(serial, handledSeek, frame);
@@ -743,7 +744,7 @@ struct AudioEngine::Impl {
                         active = nullptr;
                         ma_decoder_uninit(&decoder);
                         decoderOpen = false;
-                        update(activeSerial, AudioState::Error, L"The audio file could not be decoded.");
+                        update(activeSerial, AudioState::Error, tr::decodeAudio());
                     }
                     continue;
                 }
@@ -771,7 +772,7 @@ bool AudioEngine::initialize(bool silentTestDevice) {
     if (result != MA_SUCCESS) {
         std::lock_guard<std::mutex> lock(self.stateMutex);
         self.state.state = AudioState::Error;
-        self.state.error = L"No audio output is available.";
+        self.state.error = tr::noOutput();
         return false;
     }
     self.contextReady = true;
@@ -790,7 +791,7 @@ bool AudioEngine::initialize(bool silentTestDevice) {
         self.contextReady = false;
         std::lock_guard<std::mutex> lock(self.stateMutex);
         self.state.state = AudioState::Error;
-        self.state.error = L"Cannot open the default audio output.";
+        self.state.error = tr::openOutput();
         return false;
     }
     self.deviceReady = true;
@@ -798,7 +799,7 @@ bool AudioEngine::initialize(bool silentTestDevice) {
         shutdown();
         std::lock_guard<std::mutex> lock(self.stateMutex);
         self.state.state = AudioState::Error;
-        self.state.error = L"Cannot start audio playback.";
+        self.state.error = tr::startAudio();
         return false;
     }
     self.quitting.store(false);
