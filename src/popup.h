@@ -13,7 +13,7 @@ struct Option {
     int value = 0;
     std::vector<std::wstring> choices;
     bool disabled = false;
-    int lines = 1; // Rows for a paragraph or a label above a choice.
+    int lines = 1; // Two rows put a choice below its label.
     bool checked = false; // Delay uses value for seconds and a separate on/off switch.
 };
 
@@ -49,11 +49,8 @@ class Popup {
     int scale(int n) const { return MulDiv(n, dpi, 96); }
     int rowHeight() const { return scale(28); }
     int padding = 0;
-    int rowTop(int i) const {
-        int y = 0;
-        for (int j = 0; j < i; ++j) y += rowHeight() * items[j].lines;
-        return y;
-    }
+    std::vector<int> rowOffsets{0};
+    int rowTop(int i) const { return rowOffsets[i]; }
     int contentHeight() const { return rowTop(int(items.size())) + padding; }
     int indexAt(int y) const;
     HWND window{}, previous{};

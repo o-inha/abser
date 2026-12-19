@@ -874,6 +874,15 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(settings, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA * 5), 0);
     dismiss(settings);
     captureWindow(process.window, L"ui-smoke-browser-ja.bmp");
+    button(102);
+    HWND jaCalendar{};
+    waitFor([&] {
+        jaCalendar = FindWindowW(L"Abser.Calendar", nullptr);
+        return jaCalendar && IsWindowVisible(jaCalendar);
+    }, "Japanese calendar popup missing");
+    pumpFor(80);
+    captureWindow(jaCalendar, L"ui-smoke-calendar-ja.bmp");
+    dismiss(jaCalendar);
     button(111);
     settings = getPopup();
     menuClick(settings, 1, 45);
@@ -895,13 +904,13 @@ int run(const std::filesystem::path& executable) {
     require(query(37), "Could not restore the inactivity timeout");
     menuClick(settings, 13);
     require(!query(31), "Animated thumbnails setting did not disable");
-    menuClick(settings, 24);
+    menuClick(settings, 23);
     require(query(27), "Folder auto-sync did not enable");
-    menuClick(settings, 24);
+    menuClick(settings, 23);
     require(!query(27), "Folder auto-sync did not disable");
-    menuClick(settings, 25);
+    menuClick(settings, 24);
     require(query(22), "Temporary thumbnail retrieval did not enable");
-    menuClick(settings, 25);
+    menuClick(settings, 24);
     require(!query(22), "Temporary thumbnail retrieval did not disable");
     menuClick(settings, 5);
     require(!IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
@@ -1798,7 +1807,7 @@ int run(const std::filesystem::path& executable) {
     openByEnter(process, path, list, batch, 40, grid);
     button(111);
     settings = getPopup();
-    menuClick(settings, 25);
+    menuClick(settings, 24);
     dismiss(settings);
     require(query(20) == -2, "Enabling retrieval changed the saved sort");
     button(114);
@@ -1829,7 +1838,7 @@ int run(const std::filesystem::path& executable) {
     button(114);
     button(111);
     settings = getPopup();
-    menuClick(settings, 25);
+    menuClick(settings, 24);
     dismiss(settings);
     SetFileAttributesW(remoteClip.c_str(), FILE_ATTRIBUTE_NORMAL);
     openByEnter(process, path, list, videos, 17, grid);

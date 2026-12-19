@@ -50,15 +50,15 @@ inline constexpr Text toggleSize{L"Toggle Size", L"拡大・縮小"};
 inline constexpr Text loop{L"Loop media [L]", L"リピート再生 [L]"};
 inline constexpr Text cloudFiles{L"CLOUD FILES", L"クラウド上のファイル"};
 inline constexpr Text cloudHelp{
-    L"These settings apply only when the folder is located on a cloud drive (Dropbox, Google Drive, OneDrive, etc.)",
+    L"These settings apply only to cloud folders such as Dropbox, Google Drive and OneDrive.",
     L"Dropbox、Google ドライブ、OneDrive など、クラウド上のフォルダーにのみ適用されます。"};
 inline constexpr Text syncAll{L"Auto-sync all files when opening a folder", L"フォルダーを開くときに全ファイルを自動同期"};
 inline constexpr Text retrieve{L"Auto-retrieve thumbnails and metadata", L"サムネイルとメタデータを自動取得"};
 inline constexpr Text temporaryFiles{
-    L"Abser temporarily downloads cloud files, then tries to make them online-only again. "
-    L"Windows or your cloud provider may keep them on this device.",
-    L"Abser はクラウド上のファイルを一時的にダウンロードし、取得後にオンラインのみに戻そうとします。"
-    L"Windows やクラウドサービスの制限により、端末にファイルが残ることがあります。"};
+    L"Abser downloads cloud files temporarily, then tries to make them online-only again. "
+    L"Some files may stay downloaded due to restrictions set by Windows or your cloud provider.",
+    L"Abser はファイルを一時的にダウンロードし、サムネイルなどの取得後は可能な限りオンラインのみに戻します。"
+    L"Windows やクラウドサービスの制限により、端末にファイルが残る場合があります。"};
 inline constexpr Text shortcuts{L"KEYBOARD SHORTCUTS", L"キーボードショートカット"};
 inline constexpr Text keyGuide{
         L"1: Audio  ·  2: Video  ·  3: Image  ·  Ctrl+O: Open folder  ·  "

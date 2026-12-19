@@ -80,9 +80,27 @@ void Popup::refresh() {
     GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &info);
     const RECT work = info.rcWork;
     width = std::min(width, static_cast<int>(work.right - work.left));
+    // Measure wrapped help in the active font. Painting, navigation and hit
+    // testing all use the same offsets, including at fractional DPI scales.
+    rowOffsets.assign(1, 0);
+    HDC dc = GetDC(window);
+    auto previousFont = SelectObject(dc, captionFont);
+    bool paragraphs = false;
+    for (const auto& item : items) {
+        int h = rowHeight() * item.lines;
+        if (item.kind == Option::Hint) {
+            RECT bounds{0, 0, width - 2 * scale(11), 0};
+            int needed = DrawTextW(dc, item.label.c_str(), -1, &bounds,
+                                   DT_CALCRECT | DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
+            h = std::max(h, needed + scale(6));
+            if (h > rowHeight()) paragraphs = true;
+        }
+        rowOffsets.push_back(rowOffsets.back() + h);
+    }
+    SelectObject(dc, previousFont);
+    ReleaseDC(window, dc);
     const int content = contentHeight();
-    // Keep the cloud explanation with its toggle when the screen allows.
-    const int limit = items.size() > 16 ? rowHeight() * 29 : scale(600);
+    const int limit = paragraphs ? content : scale(items.size() > 16 ? 730 : 600);
     height = std::min({content, limit, int(work.bottom - work.top) - scale(12)});
     int x = std::clamp<int>(anchor.x, work.left, work.right - width);
     int y = anchor.y;
@@ -282,7 +300,7 @@ void Popup::paint(HDC dc) {
     auto p = scale(11);
     for (int i = 0; i < static_cast<int>(items.size()) && rowTop(i) - offset < height; ++i) {
         auto& item = items[i];
-        int h = rowHeight() * item.lines;
+        int h = rowTop(i + 1) - rowTop(i);
         int top = rowTop(i) - offset;
         if (top + h <= 0) continue;
         RECT row{0, top, width, top + h}, label{p, top, width - p, top + h};
@@ -312,7 +330,7 @@ void Popup::paint(HDC dc) {
             SelectObject(dc, captionFont);
             if (i && item.kind == Option::Title)
                 line(dc, p, top, width - p, top, LINE);
-            if (item.kind == Option::Hint && (item.lines > 1 || measure(dc, item.label) > label.right - label.left))
+            if (item.kind == Option::Hint && (h > rowHeight() || measure(dc, item.label) > label.right - label.left))
                 textDraw(dc, item.label, label, MUTED, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
             else
                 textDraw(dc, item.label, label, MUTED);

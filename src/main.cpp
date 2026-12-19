@@ -1258,12 +1258,12 @@ struct App {
                     {Option::Choice, tr::videoClick(), 18, !s.clickToPause, {tr::togglePause(), tr::toggleSize()}, false, 2},
                     {Option::Toggle, tr::loop(), 19, s.loopMedia},
                     {Option::Title, tr::cloudFiles()},
-                    {Option::Hint, tr::cloudHelp(), 0, 0, {}, false, 2},
+                    {Option::Hint, tr::cloudHelp()},
                     {Option::Toggle, tr::syncAll(), 3, s.autoSyncFolder},
                     {Option::Toggle, tr::retrieve(), 14, s.retrieveThumbnails},
-                    {Option::Hint, tr::temporaryFiles(), 0, 0, {}, false, 3},
+                    {Option::Hint, tr::temporaryFiles()},
                     {Option::Title, tr::shortcuts()},
-                    {Option::Hint, tr::keyGuide(), 0, 0, {}, false, 8}
+                    {Option::Hint, tr::keyGuide()}
                 };
             },
             [this](const Option& item, int value) {
