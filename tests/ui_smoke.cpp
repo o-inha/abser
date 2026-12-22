@@ -1257,6 +1257,7 @@ int run(const std::filesystem::path& executable) {
     wheel(5);
     require(query(32, 0) == 0 && query(32, 1) + MulDiv(32, dpi, 96) < full.bottom - full.top,
             "The two video press targets must be in view");
+    static_assert(abser::ui::VIDEO_SELECTED != abser::ui::ACCENT);
     auto tileColor = [&](int row) {
         const int y = int(query(32, row)) + MulDiv(5, dpi, 96);
         HDC dc = GetDC(grid);
@@ -1270,7 +1271,7 @@ int run(const std::filesystem::path& executable) {
         // Read live pixels before releasing the mouse. A forced repaint or
         // waiting for the decoder here would hide delayed click feedback.
         const COLORREF pressedColor = tileColor(row);
-        if (pressedColor != abser::ui::ACCENT) {
+        if (pressedColor != abser::ui::VIDEO_SELECTED) {
             std::cerr << "Pressed row " << row << " at " << int(short(HIWORD(point)))
                       << ", selected " << SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED)
                       << ", color " << std::hex << pressedColor << std::dec << std::endl;
@@ -1278,18 +1279,18 @@ int run(const std::filesystem::path& executable) {
             throw std::runtime_error("Video tile was not cyan on mouse-down");
         }
         SendMessageW(grid, WM_LBUTTONUP, 0, point);
-        require(tileColor(row) == abser::ui::ACCENT, "Mouse-up cleared the video highlight");
+        require(tileColor(row) == abser::ui::VIDEO_SELECTED, "Mouse-up cleared the video highlight");
     };
     pressTile(1);
     pressTile(0);
     require(tileColor(1) == abser::ui::SELECTED, "Rapid selection left the previous tile active");
     waitFor([&] {
-        require(tileColor(0) == abser::ui::ACCENT, "Video highlight flickered while opening");
+        require(tileColor(0) == abser::ui::VIDEO_SELECTED, "Video highlight flickered while opening");
         return query(3) && audioState(process) == 3;
     }, "Selecting a video did not start native preview", 6000);
     waitFor([&] { return surface && IsWindowVisible(surface); }, "Preview surface never became visible");
     pumpFor(400);
-    require(tileColor(0) == abser::ui::ACCENT, "Playing tile is missing the accent background");
+    require(tileColor(0) == abser::ui::VIDEO_SELECTED, "Playback changed the selection color");
     captureWindow(process.window, L"ui-smoke-video.bmp");
     GetWindowRect(surface, &picture);
     GetWindowRect(grid, &viewport);
@@ -1329,7 +1330,13 @@ int run(const std::filesystem::path& executable) {
     dismiss(settings);
     clickVideo();
     waitAudioState(process, 4, "Inline video did not pause on click");
-    waitFor([&] { return tileColor(0) == abser::ui::SELECTED; }, "Paused tile still shows the playing color");
+    auto checkSelection = [&](int row, const char* message) {
+        // Check a fresh paint as well as the immediate mouse-down pixels above.
+        RedrawWindow(grid, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        require(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == row &&
+                    tileColor(row) == abser::ui::VIDEO_SELECTED, message);
+    };
+    checkSelection(0, "Inline pause changed the selection highlight");
     const auto pausedPosition = query(9);
     clickVideo();
     waitAudioState(process, 3, "Clicking paused thumbnail must resume");
@@ -1346,7 +1353,7 @@ int run(const std::filesystem::path& executable) {
     waitAudioState(process, 3, "Bottom video did not resume on click");
     key(grid, VK_SPACE);
     waitAudioState(process, 4, "Could not pause for thumbnail resume");
-    waitFor([&] { return tileColor(0) == abser::ui::SELECTED; }, "Docked pause left the tile cyan");
+    checkSelection(0, "Docked pause changed the selection highlight");
     pressTile(0);
     waitAudioState(process, 3, "Pressing the paused tile did not resume the video");
     button(111);
@@ -1578,6 +1585,7 @@ int run(const std::filesystem::path& executable) {
             "The inline player forgot the custom height from the dock");
     key(grid,VK_ESCAPE);
     waitFor([&]{return !IsWindowVisible(surface);},"Stop did not hide enlarged player");
+    checkSelection(0, "Stopping playback cleared the selection highlight");
     key(grid,VK_SPACE);
     waitFor([&]{return query(13)&&query(3)&&IsWindowVisible(surface);},"Restart forgot enlarged player size");
     const LONG customHeight = dockedCustom.bottom - dockedCustom.top;
@@ -1609,11 +1617,12 @@ int run(const std::filesystem::path& executable) {
             return contained.bottom > contained.right && contained.right > 0;
         },
         "Portrait video did not fit inside the default preview");
-    waitFor([&] { return tileColor(0) == abser::ui::SELECTED && tileColor(1) == abser::ui::ACCENT; },
+    waitFor([&] { return tileColor(0) == abser::ui::SELECTED && tileColor(1) == abser::ui::VIDEO_SELECTED; },
             "Switching clips did not move the accent or retain the previous highlight");
     captureWindow(process.window, L"ui-smoke-playing-previous.bmp");
     SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
     waitAudioState(process, 4, "Switching apps did not pause video");
+    checkSelection(1, "Auto-pause changed the selection highlight");
     wheel(-6);
     require(!query(8) && audioState(process) == 4 && !IsWindowVisible(surface), "Paused video kept an empty dock");
     key(grid, VK_SPACE);
@@ -1940,6 +1949,10 @@ int run(const std::filesystem::path& executable) {
     key(grid, VK_F5);
     waitFor([&] { return count() == 17 && query(6, 2); }, "Video placeholder not detected");
     pumpFor(200);
+    wheel(5);
+    pressTile(2); // First video after the two folder rows, still online-only.
+    checkSelection(2, "Selecting an online-only video did not highlight it");
+    require(!query(3), "Online-only selection started playback");
     captureWindow(process.window, L"ui-smoke-video-badges.bmp");
     require(GetFileAttributesW(remoteClip.c_str()) & FILE_ATTRIBUTE_OFFLINE, "Viewing a tile hydrated its file");
     auto batch = root / L"Online archive";

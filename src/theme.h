@@ -8,6 +8,13 @@ constexpr COLORREF hex(unsigned rgb) {
     return RGB((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
 }
 
+constexpr COLORREF blend(COLORREF foreground, COLORREF background, int percent) {
+    const auto mix = [percent](int fg, int bg) { return (fg * percent + bg * (100 - percent) + 50) / 100; };
+    return RGB(mix(GetRValue(foreground), GetRValue(background)),
+               mix(GetGValue(foreground), GetGValue(background)),
+               mix(GetBValue(foreground), GetBValue(background)));
+}
+
 inline constexpr COLORREF
     BG          = hex(0x1C1C1C), // window and title bar
     PANEL       = hex(0x262626), // media browser and input fields
@@ -21,6 +28,7 @@ inline constexpr COLORREF
     MUTED       = hex(0xAEAEAE),
     ACCENT      = hex(0x00CEDA),
     ON_ACCENT   = hex(0x102326),
+    VIDEO_SELECTED = blend(ACCENT, PANEL, 75),
     TRACK       = hex(0x555555),
     WAVEFORM    = hex(0x888888),
     SCROLL_THUMB = hex(0x616161),
