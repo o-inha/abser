@@ -27,6 +27,7 @@ enum class Icon {
     Shrink
 };
 void badge(HDC dc, RECT box);
+void pill(HDC dc, RECT box, COLORREF color);
 void icon(HDC dc, RECT rect, Icon kind, COLORREF color, int size);
 void bitmapFit(HDC dc, RECT target, HBITMAP bitmap);
 inline int measure(HDC dc, const std::wstring& value) {
@@ -47,12 +48,12 @@ inline void line(HDC dc, int x1, int y1, int x2, int y2, COLORREF color, int wid
     SelectObject(dc, old);
     DeleteObject(pen);
 }
-inline void swatch(HDC dc, RECT r, int category, bool enabled = true) {
+inline void swatch(HDC dc, RECT r, int category, bool enabled = true, bool onAccent = false) {
     COLORREF c = COLORS[category];
     if (!enabled)
         c = dimmed(c);
     HBRUSH brush = category ? CreateSolidBrush(c) : static_cast<HBRUSH>(GetStockObject(HOLLOW_BRUSH));
-    HPEN pen = CreatePen(PS_SOLID, 1, c);
+    HPEN pen = CreatePen(PS_SOLID, 1, onAccent ? ON_ACCENT : c);
     auto ob = SelectObject(dc, brush);
     auto op = SelectObject(dc, pen);
     RoundRect(dc, r.left, r.top, r.right, r.bottom, 3, 3);

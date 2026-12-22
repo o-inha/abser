@@ -20,6 +20,7 @@ inline constexpr COLORREF
     TEXT        = hex(0xF1F1F1),
     MUTED       = hex(0xAEAEAE),
     ACCENT      = hex(0x00CEDA),
+    ON_ACCENT   = hex(0x102326),
     TRACK       = hex(0x555555),
     WAVEFORM    = hex(0x888888),
     SCROLL_THUMB = hex(0x616161),

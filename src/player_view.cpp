@@ -51,6 +51,13 @@ void PlayerView::hide() {
     duration = 0;
     fraction = 0;
 }
+void PlayerView::setAlwaysOnTop(bool enabled) {
+    // The popup is independent of the owner. Never raise the browser or
+    // change focus, size, playback, or the parent of the rendering surface.
+    if (!overflow || bool(GetWindowLongPtrW(overflow, GWL_EXSTYLE) & WS_EX_TOPMOST) == enabled) return;
+    SetWindowPos(overflow, enabled ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
 void PlayerView::toggle() {
     preference.enlarged = !preference.enlarged;
     if (!preference.enlarged)

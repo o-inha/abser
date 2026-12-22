@@ -93,6 +93,7 @@ struct Settings {
     int thumbnailDelay = 0; // Seconds after losing activation.
     bool showDate = false, truncate = true;
     int perRow = 0, lastColor = -1;
+    bool previewAlwaysOnTop = false;
     int previewMaxSize = 320; // logical pixels at 96 DPI
     PreviewLimit previewLimit = PreviewLimit::LongestSide;
     VideoSize videoSize;

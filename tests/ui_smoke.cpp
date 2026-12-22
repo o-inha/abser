@@ -771,6 +771,8 @@ int run(const std::filesystem::path& executable) {
             "C did not restore categories");
     HWND filter = childControl(process.window, 110);
     HWND clearSearch = childControl(process.window, 122);
+    HWND dateChip = childControl(process.window, 124);
+    require(dateChip && !IsWindowVisible(dateChip), "Date chip appeared without a filter");
     require(filter && clearSearch && !IsWindowVisible(clearSearch), "Empty search box should hide its clear button");
     focusControl(process.window, filter);
     key(filter, 'C');
@@ -863,6 +865,21 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(45) > beforeClear && !query(14) && count() == kFixtureCount; },
             "Folder cache refresh failed");
     require(std::filesystem::exists(marker), "Folder clear deleted an unrelated preview");
+    for (WORD modifier : {VK_CONTROL, VK_SHIFT}) {
+        focusControl(process.window, list);
+        const auto generation = query(45);
+        INPUT chord[4]{};
+        for (int i = 0; i < 4; ++i) {
+            chord[i].type = INPUT_KEYBOARD;
+            chord[i].ki.wVk = (i == 0 || i == 3) ? modifier : VK_F5;
+            if (i >= 2) chord[i].ki.dwFlags = KEYEVENTF_KEYUP;
+        }
+        require(SendInput(4, chord, sizeof(INPUT)) == 4, "Could not send cache shortcut");
+        waitFor([&] { return query(45) > generation && !query(14) && count() == kFixtureCount; },
+                "Modified F5 did not refresh the folder");
+        require(query(46) == generation && std::filesystem::exists(marker),
+                "Modified F5 skipped cache clearing or cleared another folder");
+    }
     button(111);
     HWND settings = getPopup();
     captureWindow(settings, L"ui-smoke-settings.bmp");
@@ -912,23 +929,23 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(settings, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA * 5), 0);
     require(!query(22) && !query(27) && query(26) == 0 && query(31), "Cloud or preview defaults changed");
     require(query(37) && !query(36) && !query(38) && !query(39), "Playback defaults changed");
-    menuClick(settings, 20);
+    menuClick(settings, 21);
     require(query(40), "Loop setting did not enable");
-    menuClick(settings, 20);
+    menuClick(settings, 21);
     require(!query(40), "Loop setting did not disable");
-    menuClick(settings, 14, 15);
+    menuClick(settings, 15, 15);
     require(!query(37), "Could not disable the inactivity timeout");
-    menuClick(settings, 14, 15);
+    menuClick(settings, 15, 15);
     require(query(37), "Could not restore the inactivity timeout");
-    menuClick(settings, 13);
+    menuClick(settings, 14);
     require(!query(31), "Animated thumbnails setting did not disable");
-    menuClick(settings, 23);
+    menuClick(settings, 24);
     require(query(27), "Folder auto-sync did not enable");
-    menuClick(settings, 23);
+    menuClick(settings, 24);
     require(!query(27), "Folder auto-sync did not disable");
-    menuClick(settings, 24);
+    menuClick(settings, 25);
     require(query(22), "Temporary thumbnail retrieval did not enable");
-    menuClick(settings, 24);
+    menuClick(settings, 25);
     require(!query(22), "Temporary thumbnail retrieval did not disable");
     menuClick(settings, 5);
     require(!IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
@@ -1196,9 +1213,9 @@ int run(const std::filesystem::path& executable) {
     // would allow even the first fresh decode.
     button(111);
     settings = getPopup();
-    menuClick(settings, 13);
+    menuClick(settings, 14);
     require(!query(31) && !query(33, 0), "Disabling animations left the animated frame visible");
-    menuClick(settings, 13);
+    menuClick(settings, 14);
     require(query(31) && query(33, 0), "Settings discarded the cached preview");
     dismiss(settings);
     focusControl(process.window, grid);
@@ -1241,6 +1258,14 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return surface && IsWindowVisible(surface); }, "Preview surface never became visible");
     pumpFor(400);
     captureWindow(process.window, L"ui-smoke-video.bmp");
+    auto tileColor = [&](int row) {
+        const int y = int(query(32, row)) + MulDiv(5, dpi, 96);
+        HDC dc = GetDC(grid);
+        const auto color = GetPixel(dc, MulDiv(9, dpi, 96), y);
+        ReleaseDC(grid, dc);
+        return color;
+    };
+    require(tileColor(0) == abser::ui::ACCENT, "Playing tile is missing the accent background");
     GetWindowRect(surface, &picture);
     GetWindowRect(grid, &viewport);
     require(!query(8) && picture.top >= viewport.top && picture.bottom < viewport.bottom &&
@@ -1251,6 +1276,20 @@ int run(const std::filesystem::path& executable) {
     clickScreen(bodyPoint);
     waitFor([&] { return query(13) && audioState(process) == 3 && query(9) > clickedPosition + 80; },
             "Inline Toggle Size failed or restarted playback");
+    auto topmost = [](HWND w) { return (GetWindowLongPtrW(w, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0; };
+    HWND overflow = GetAncestor(surface, GA_ROOT);
+    require(overflow != process.window && !topmost(overflow), "Enlarged video must start unpinned");
+    auto setPinned = [&](bool enabled) {
+        button(111);
+        settings = getPopup();
+        menuClick(settings, 11);
+        dismiss(settings);
+        waitFor([&] { return topmost(overflow) == enabled; }, "Always on top did not update the enlarged player");
+        require(!topmost(process.window) && query(13) && IsWindowVisible(surface),
+                "Pinning the preview changed the browser or collapsed playback");
+    };
+    setPinned(true);
+    setPinned(false);
     auto clickVideo = [&] {
         RECT body{};
         GetWindowRect(surface, &body);
@@ -1260,18 +1299,19 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return !query(13); }, "Second size click did not collapse");
     button(111);
     settings = getPopup();
-    menuClick(settings, 19, 25);
+    menuClick(settings, 20, 25);
     require(query(39), "Could not select Toggle Pause");
     dismiss(settings);
     clickVideo();
     waitAudioState(process, 4, "Inline video did not pause on click");
+    waitFor([&] { return tileColor(0) == abser::ui::SELECTED; }, "Paused tile still shows the playing color");
     const auto pausedPosition = query(9);
     clickVideo();
     waitAudioState(process, 3, "Clicking paused thumbnail must resume");
     require(!query(13) && query(9) >= pausedPosition - 120, "Click resume reset time or enlarged video");
     button(111);
     settings = getPopup();
-    menuClick(settings, 17, 75);
+    menuClick(settings, 18, 75);
     require(query(38) && query(8), "Bottom location did not dock the visible video");
     dismiss(settings);
     clickVideo();
@@ -1281,8 +1321,8 @@ int run(const std::filesystem::path& executable) {
     waitAudioState(process, 3, "Bottom video did not resume on click");
     button(111);
     settings = getPopup();
-    menuClick(settings, 17, 25);
-    menuClick(settings, 19, 75);
+    menuClick(settings, 18, 25);
+    menuClick(settings, 20, 75);
     require(!query(39) && !query(38) && !query(8), "Auto did not restore inline playback");
     dismiss(settings);
     GetWindowRect(surface, &picture);
@@ -1445,6 +1485,15 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(28); }, "Auto-pause could not be restored after native video drag");
     clickControl(surface);
     require(query(13), "Docked video did not enlarge");
+    setPinned(true);
+    SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
+    waitAudioState(process, 4, "Pinned video ignored auto-pause");
+    require(topmost(overflow) && !topmost(process.window) && query(13) && IsWindowVisible(surface),
+            "Auto-pause hid the pinned preview or raised the whole browser");
+    SendMessageW(process.window, WM_ACTIVATEAPP, TRUE, 0);
+    key(grid, VK_SPACE);
+    waitAudioState(process, 3, "Could not resume a pinned player");
+    setPinned(false);
     RECT dockedLarge{};
     GetWindowRect(surface, &dockedLarge);
     auto dockedCustom = dragEdge(dockedLarge.left < original.left, -52);
@@ -1530,6 +1579,9 @@ int run(const std::filesystem::path& executable) {
             return contained.bottom > contained.right && contained.right > 0;
         },
         "Portrait video did not fit inside the default preview");
+    waitFor([&] { return tileColor(0) == abser::ui::SELECTED && tileColor(1) == abser::ui::ACCENT; },
+            "Switching clips did not move the accent or retain the previous highlight");
+    captureWindow(process.window, L"ui-smoke-playing-previous.bmp");
     SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
     waitAudioState(process, 4, "Switching apps did not pause video");
     wheel(-6);
@@ -1583,8 +1635,8 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-grid.bmp");
     button(111);
     settings = getPopup();
-    menuClick(settings, 12, 25);
-    menuClick(settings, 12, 75);
+    menuClick(settings, 13, 25);
+    menuClick(settings, 13, 75);
     menuClick(settings, 8, 85);
     require(query(1) == 3, "Three thumbnails per row setting failed");
     menuClick(settings, 8, 50);
@@ -1662,6 +1714,36 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return count() == 3; }, "Show subfolders failed");
     dismiss(settings);
     require(SendMessageW(header,HDM_GETITEMCOUNT,0,0)==4,"Removed Path column is still visible");
+    {
+        const auto oldWidth = SendMessageW(list, LVM_GETCOLUMNWIDTH, 1, 0);
+        SendMessageW(list, LVM_SETCOLUMNWIDTH, 1, MulDiv(460, dpi, 96));
+        SendMessageW(list, LVM_SCROLL, -GetScrollPos(list, SB_HORZ), 0);
+        pumpFor(100);
+        const auto r = remoteRect(process, list, LVM_GETITEMRECT, 0, {LVIR_BOUNDS, 0, 0, 0});
+        // Read the live pixels, since PrintWindow would force a clean repaint
+        // and mask the horizontal scroll trails this test is looking for.
+        auto folderStrip = [&] {
+            HDC dc = GetDC(list);
+            std::vector<COLORREF> strip;
+            for (int x = 0; x < MulDiv(114, dpi, 96); ++x)
+                strip.push_back(GetPixel(dc, x, (r.top + r.bottom) / 2));
+            ReleaseDC(list, dc);
+            return strip;
+        };
+        const auto before = folderStrip();
+        require(std::any_of(before.begin(), before.end(), [&](auto c) { return c != before.front(); }),
+                "Could not see folder icon on the live list");
+        for (int dx : {100, -16, -23, -22, -19}) {
+            SendMessageW(list, LVM_SCROLL, dx, 0);
+            pumpFor(60);
+            require(GetScrollPos(list, SB_HORZ) > 0 && folderStrip() == before,
+                    "Folder row left duplicate pixels during horizontal scroll");
+        }
+        captureWindow(process.window, L"ui-smoke-folder-horizontal.bmp");
+        SendMessageW(list, LVM_SCROLL, -GetScrollPos(list, SB_HORZ), 0);
+        SendMessageW(list, LVM_SETCOLUMNWIDTH, 1, oldWidth);
+        pumpFor(80);
+    }
     auto folderClick=[&](int row){
         auto r=remoteRect(process,list,LVM_GETITEMRECT,row,{LVIR_BOUNDS,0,0,0});
         POINT pt{MulDiv(41,dpi,96),(r.top+r.bottom)/2};
@@ -1707,8 +1789,8 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(path,WM_GETTEXT,32768,reinterpret_cast<LPARAM>(unchanged));
     require(nested.wstring()==unchanged,"Expanding sections changed the address");
     captureWindow(process.window,L"ui-smoke-folder-details.bmp");
-    auto openCalendar = [&] {
-        button(102);
+    auto openCalendar = [&](int id = 102) {
+        button(id);
         HWND calendar{};
         waitFor(
             [&] {
@@ -1733,9 +1815,24 @@ int run(const std::filesystem::path& executable) {
     captureWindow(calendar, L"ui-smoke-calendar.bmp");
     calendarClick(calendar, 220, 360);
     waitFor([&] { return count() == 4; }, "Daily filename time filter failed");
-    calendar = openCalendar();
+    require(IsWindowVisible(dateChip) && !IsWindowVisible(clearSearch), "Date-only filter needs only the chip");
+    RECT chipOnly{}, combinedChip{};
+    GetWindowRect(dateChip, &chipOnly);
+    captureWindow(process.window, L"ui-smoke-date.bmp");
+    SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"20260417"));
+    GetWindowRect(filter, &searchRect);
+    GetWindowRect(clearSearch, &clearRect);
+    GetWindowRect(dateChip, &combinedChip);
+    require(EqualRect(&chipOnly, &combinedChip) && IsWindowVisible(clearSearch) &&
+            searchRect.right <= clearRect.left && clearRect.right == combinedChip.left &&
+            searchRect.right > searchRect.left, "Date chip moved or covered the text or X");
+    captureWindow(process.window, L"ui-smoke-date-text.bmp");
+    button(122);
+    waitFor([&] { return count() == 4 && IsWindowVisible(dateChip) && !IsWindowVisible(clearSearch); },
+            "Clearing text should retain the date filter");
+    calendar = openCalendar(124);
     calendarClick(calendar, 60, 360);
-    waitFor([&] { return count() == 37; }, "Clear date filter failed");
+    waitFor([&] { return count() == 37 && !IsWindowVisible(dateChip); }, "Clear date filter failed");
     {
         // Keep the existing descending order. Child and Grandchild precede Sound 31..0.
         require(query(20) == -2, "Nested drag fixture must be in descending name order");
@@ -1825,7 +1922,7 @@ int run(const std::filesystem::path& executable) {
     openByEnter(process, path, list, batch, 40, grid);
     button(111);
     settings = getPopup();
-    menuClick(settings, 24);
+    menuClick(settings, 25);
     dismiss(settings);
     require(query(20) == -2, "Enabling retrieval changed the saved sort");
     button(114);
@@ -1860,7 +1957,7 @@ int run(const std::filesystem::path& executable) {
     button(114);
     button(111);
     settings = getPopup();
-    menuClick(settings, 24);
+    menuClick(settings, 25);
     dismiss(settings);
     SetFileAttributesW(remoteClip.c_str(), FILE_ATTRIBUTE_NORMAL);
     openByEnter(process, path, list, videos, 17, grid);

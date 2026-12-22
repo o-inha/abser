@@ -59,7 +59,7 @@ constexpr UINT TIMER_UI = 1, TIMER_SAVE = 2, TIMER_CHECK = 3;
 constexpr int ID_PATH = 101, ID_CALENDAR = 102, ID_LIST = 103, ID_VOLUME = 104, ID_PLAY = 105, ID_FILTER = 200;
 constexpr int ID_MUTE = 106, ID_LOCATIONS = 107, ID_AUDIO = 108, ID_VIDEO = 109, ID_SEARCH = 110, ID_SETTINGS = 111,
               ID_GRID = 112, ID_NAME_SORT = 114, ID_DATE_SORT = 115, ID_IMAGE = 120, ID_RENAME = 121,
-              ID_CLEAR_SEARCH = 122, ID_EXTRA_SORT = 123;
+              ID_CLEAR_SEARCH = 122, ID_EXTRA_SORT = 123, ID_DATE_CHIP = 124;
 
 struct App;
 void layout(App& a);
@@ -310,7 +310,7 @@ struct App {
         if (!closing)
             SetTimer(window, TIMER_SAVE, 500, nullptr);
     }
-    HWND search{}, clearSearch{}, extraSort{}, mute{}, nameSort{}, dateSort{}, locations{}, music{}, movies{}, photos{}, gear{};
+    HWND search{}, clearSearch{}, dateChip{}, extraSort{}, mute{}, nameSort{}, dateSort{}, locations{}, music{}, movies{}, photos{}, gear{};
     PlayerView videoView{store.settings.videoSize};
     Grid grid;
     Popup popup;
@@ -335,6 +335,7 @@ struct App {
         calendar.show(
             window, browser(), {r.right, r.bottom + scale(3)}, dpi, font, smallFont, dates, [this](DateFilter d) {
                 dates = d;
+                layoutHeadings();
                 InvalidateRect(calendarButton, nullptr, FALSE);
                 rebuild(false, true);
             });
@@ -416,7 +417,28 @@ struct App {
         }
         store.settings.categoryMask = active;
     }
-    bool showExtraSort = false, hasSearch = false;
+    int lastColumnOffset = 0;
+    void refreshFolderRows() {
+        const int offset = GetScrollPos(list, SB_HORZ);
+        if (offset == lastColumnOffset) return;
+        lastColumnOffset = offset;
+        if (!store.settings.showFolders) return;
+        // Report view copies pixels sideways and repaints only the exposed
+        // strip. Our folder headings stay fixed across the full viewport.
+        RECT client{};
+        GetClientRect(list, &client);
+        const int first = ListView_GetTopIndex(list);
+        const int end = std::min(int(visible.size()), first + ListView_GetCountPerPage(list) + 1);
+        for (int row = first; row < end; ++row) {
+            const auto* file = entry(row);
+            RECT rect{};
+            if (!file || !file->directory || !ListView_GetItemRect(list, row, &rect, LVIR_BOUNDS)) continue;
+            rect.left = 0;
+            rect.right = client.right;
+            InvalidateRect(list, &rect, FALSE);
+        }
+    }
+    bool showExtraSort = false, hasSearch = false, hasDate = false;
     void layoutHeadings(bool force = false) {
         if (!extraSort || !list) return;
         const auto col = store.settings.sortColumn;
@@ -440,15 +462,23 @@ struct App {
             }
         }
         const bool text = GetWindowTextLengthW(search) > 0;
-        if (!force && extra == showExtraSort && text == hasSearch) return;
+        const bool date = dates.active();
+        if (!force && extra == showExtraSort && text == hasSearch && date == hasDate) return;
         showExtraSort = extra;
         hasSearch = text;
-        const int right = w - scale(40);
-        const int searchEnd = right - (!tiles && extra ? scale(104) : 0);
-        const int x = scale(34), button = scale(24);
-        MoveWindow(search, x, scale(42), std::max(1, searchEnd - x - (text ? button : scale(6))), scale(16), TRUE);
-        MoveWindow(clearSearch, searchEnd - button, scale(38), button, button, TRUE);
+        hasDate = date;
+        const int right = w - scale(40), x = scale(34), button = scale(24);
+        const int chip = date ? scale(48) : 0;
+        const int inset = text ? button : scale(6);
+        // Keep the text editable even when a hidden sort heading shares this row.
+        const int sortSpace = std::clamp(right - x - chip - inset - scale(60), 0, scale(104));
+        const int searchEnd = right - (!tiles && extra ? sortSpace : 0);
+        const int clearEnd = searchEnd - chip;
+        MoveWindow(search, x, scale(42), std::max(1, clearEnd - x - inset), scale(16), TRUE);
+        MoveWindow(clearSearch, clearEnd - button, scale(38), button, button, TRUE);
         ShowWindow(clearSearch, text ? SW_SHOWNA : SW_HIDE);
+        if (date) MoveWindow(dateChip, clearEnd, scale(38), chip, button, TRUE);
+        ShowWindow(dateChip, date ? SW_SHOWNA : SW_HIDE);
         const int split = extra ? w / 3 : w * 58 / 100;
         const int dateX = extra ? split * 2 : split;
         MoveWindow(nameSort, 0, listTop(), split, scale(21), TRUE);
@@ -729,6 +759,8 @@ struct App {
         autoPlayWhenReady = false;
         audio.stop();
         player.stop();
+        if (store.settings.video() && thumbnails() && !playback.path.empty())
+            InvalidateRect(grid.window, nullptr, FALSE);
         frame = false;
         playback = {};
         positionVideo();
@@ -1285,6 +1317,10 @@ struct App {
             cacheTask = std::async(std::launch::async, thumb::cacheSize, cacheDirectory());
         }
     }
+    void clearFolderCache() {
+        // An empty scope means all folders, so never forward an empty path.
+        if (!loading && !folder.empty() && !closing) clearCache(folder);
+    }
     void showRefreshMenu(HWND source) {
         if (loading || folder.empty() || clearingCache) return;
         const auto target = folder;
@@ -1292,7 +1328,7 @@ struct App {
         popup.show(window, browser(), dpi, font, smallFont, below(source, true), scale(216),
                    [] { return Popup::Items{{Option::Command, tr::clearRefresh()}}; },
                    [this, target](const Option&, int) {
-                       if (target == folder && !loading) clearCache(target);
+                       if (target == folder) clearFolderCache();
                        return false;
                    });
     }
@@ -1323,6 +1359,7 @@ struct App {
                     {Option::Choice, L"", 9, s.perRow == 0 ? 0 : s.perRow - 1, {tr::automatic(), tr::twoAcross(), tr::threeAcross()}},
                     {Option::Dropdown, tr::maxPreview(), 5, static_cast<int>(s.previewLimit), {tr::longestSide(), tr::height(), tr::width()}},
                     {Option::Height, L"", 10, s.previewMaxSize},
+                    {Option::Toggle, tr::alwaysOnTop(), 22, s.previewAlwaysOnTop},
                     {Option::Title, tr::thumbnailView()},
                     {Option::Pair, L"", 8, int(s.truncate) | (int(s.showDate) << 1), {tr::truncate(), tr::dateModified()}},
                     {Option::Toggle, tr::animate(), 15, s.animatedThumbnails},
@@ -1346,6 +1383,11 @@ struct App {
             [this](const Option& item, int value) {
                 auto& s = store.settings;
                 switch (item.id) {
+                case 22:
+                    s.previewAlwaysOnTop = value != 0;
+                    // Keep the settings popup accessible until it closes.
+                    dirty();
+                    return true;
                 case 21:
                     clearCache({});
                     return true;
@@ -2631,12 +2673,16 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
     if (!e)
         return;
     const auto& s = a.store.settings;
-    bool active = index == a.selected(), last = e->path == a.previous;
-    fill(dc, t.cell, active ? SELECTED : last ? PREVIOUS : PANEL);
     if (e->directory) {
         drawFolder(a, dc, t.cell, index);
         return;
     }
+    const bool playing = s.video() && a.playback.state == AudioState::Playing && e->path == a.playback.path;
+    const bool last = e->path == a.previous;
+    const bool highlighted = index == a.selected() || (s.video() && last);
+    fill(dc, t.cell, playing ? ACCENT : highlighted ? SELECTED : last ? PREVIOUS : PANEL);
+    const COLORREF nameInk = playing ? ON_ACCENT : TEXT;
+    const COLORREF infoInk = playing ? ON_ACCENT : MUTED;
     fill(dc, t.image, VIDEO_MATTE);
     if (!(a.frame && !a.docked && !a.videoView.enlarged() && e->path == a.playback.path)) {
         HBITMAP image = nullptr;
@@ -2648,7 +2694,7 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
     if (s.categories()) {
         auto rect = t.category;
         InflateRect(&rect, -a.scale(3), -a.scale(3));
-        swatch(dc, rect, e->category);
+        swatch(dc, rect, e->category, true, playing);
     }
     if (a.cloud && e->availability != Availability::Local) {
         const wchar_t* action = a.jobs.activityLabel(e->path);
@@ -2678,9 +2724,9 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
     SelectObject(dc, a.font);
     if (s.truncate) {
         auto value = abbreviate(e->name, name.right - name.left, [&](const auto& text) { return measure(dc, text); });
-        textDraw(dc, value, name, TEXT, DT_TOP | DT_SINGLELINE);
+        textDraw(dc, value, name, nameInk, DT_TOP | DT_SINGLELINE);
     } else {
-        textDraw(dc, e->name, name, TEXT, DT_TOP | DT_WORDBREAK | DT_EDITCONTROL);
+        textDraw(dc, e->name, name, nameInk, DT_TOP | DT_WORDBREAK | DT_EDITCONTROL);
     }
     SelectObject(dc, a.smallFont);
     RECT second = label;
@@ -2689,12 +2735,12 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
     if (s.showDate) {
         RECT date = second;
         if (cap.durationSecond) date.right -= cap.durationWidth + a.scale(8);
-        textDraw(dc, modifiedText(e->modified), date, MUTED, DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
+        textDraw(dc, modifiedText(e->modified), date, infoInk, DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
     }
     if (!cap.duration.empty()) {
         RECT duration = cap.durationSecond ? second : label;
         duration.bottom = duration.top + a.scale(cap.durationSecond ? 16 : 17);
-        textDraw(dc, cap.duration, duration, MUTED, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
+        textDraw(dc, cap.duration, duration, infoInk, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
     }
 }
 void drawCell(App& a, HDC dc, int row, int sub, RECT r) {
@@ -2851,6 +2897,7 @@ void changeLanguage(App& a, bool japanese) {
     SetWindowTextW(a.gear, tr::settings());
     SetWindowTextW(a.calendarButton, tr::filterDates());
     SetWindowTextW(a.clearSearch, tr::clearSearch());
+    SetWindowTextW(a.dateChip, tr::dateChip());
     SetWindowTextW(a.extraSort, tr::reverseSort());
     SetWindowTextW(a.nameSort, tr::sortName());
     SetWindowTextW(a.dateSort, tr::sortDate());
@@ -2901,6 +2948,13 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
             line(dc, x + a.scale(3), y + a.scale(7), x + a.scale(6), y + a.scale(10), c, a.scale(1));
             line(dc, x + a.scale(6), y + a.scale(10), x + a.scale(12), y + a.scale(4), c, a.scale(1));
         }
+    } else if (d.CtlID == ID_DATE_CHIP) {
+        fill(dc, r, PANEL);
+        r.right -= a.scale(4);
+        InflateRect(&r, 0, -a.scale(3));
+        pill(dc, r, pressed ? TEXT : ACCENT);
+        SelectObject(dc, a.smallFont);
+        textDraw(dc, tr::dateChip(), r, ON_ACCENT, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     } else if (d.CtlID == ID_CLEAR_SEARCH) {
         fill(dc, r, pressed ? SELECTED : PANEL);
         const int x = r.right / 2, y = r.bottom / 2, h = a.scale(4);
@@ -3183,6 +3237,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                                  nullptr);
         };
         a->clearSearch = button(ID_CLEAR_SEARCH, tr::clearSearch());
+        a->dateChip = button(ID_DATE_CHIP, tr::dateChip());
         a->extraSort = button(ID_EXTRA_SORT, tr::reverseSort());
         a->calendarButton = button(ID_CALENDAR, tr::filterDates());
         a->mute = button(ID_MUTE, tr::mute());
@@ -3197,6 +3252,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                                          WS_POPUP | SS_NOTIFY, 0, 0, 0, 0, hwnd, nullptr, nullptr, nullptr);
         SetWindowSubclass(a->imagePopup, imagePreviewProc, 1, reinterpret_cast<DWORD_PTR>(a));
         a->videoView.create(hwnd, a->player);
+        a->videoView.setAlwaysOnTop(a->store.settings.previewAlwaysOnTop);
         a->videoView.sizeChanged = [a] {
             a->positionVideo();
             InvalidateRect(a->grid.window, nullptr, FALSE);
@@ -3307,6 +3363,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         SetWindowSubclass(a->volume, VolumeProc, 1, 0);
         for (HWND child : {a->calendarButton,
                            a->clearSearch,
+                           a->dateChip,
                            a->extraSort,
                            a->play,
                            a->mute,
@@ -3340,6 +3397,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         });
         a->scrollbars.onScroll([a] {
             if (!a->thumbnails()) {
+                a->refreshFolderRows();
                 a->updatePins();
                 if (!a->scrollbars.scrolling()) a->layoutHeadings();
             }
@@ -3369,7 +3427,18 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         m->ptMinTrackSize = {a->scale(280), a->scale(360)};
         return 0;
     }
+    case WM_ACTIVATE: {
+        // An enlarged video can overlap Abser's own settings or calendar.
+        // Let those windows appear above it until the browser is active again.
+        const HWND next = reinterpret_cast<HWND>(lParam);
+        const bool toDialog = LOWORD(wParam) == WA_INACTIVE && next && GetWindow(next, GW_OWNER) == hwnd;
+        if (a->ready && !a->closing)
+            a->videoView.setAlwaysOnTop(a->store.settings.previewAlwaysOnTop && !toDialog);
+        break;
+    }
     case WM_ACTIVATEAPP:
+        if (!wParam && a->ready && !a->closing)
+            a->videoView.setAlwaysOnTop(a->store.settings.previewAlwaysOnTop);
         if (a->appActive != (wParam != 0)) {
             a->appActive = wParam != 0;
             a->player.setActive(a->appActive && !IsIconic(hwnd));
@@ -3381,8 +3450,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             a->clearFilePress();
             a->closeImage();
         }
-        if (!wParam && a->ready && !a->closing && a->store.settings.pauseOnBlur)
+        if (!wParam && a->ready && !a->closing && a->store.settings.pauseOnBlur) {
+            // Auto-pause can freeze the pinned preview, but must not hide it.
+            if (a->docked && a->videoView.enlarged() && a->store.settings.previewAlwaysOnTop)
+                a->holdPausedDock = true;
             a->pause();
+        }
         break;
     case WM_ENTERSIZEMOVE:
         if (a->thumbnails())
@@ -3437,6 +3510,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (HIWORD(wParam) != BN_CLICKED)
             return 0;
         switch (id) {
+        case ID_DATE_CHIP:
         case ID_CALENDAR:
             a->showCalendar();
             return 0;
@@ -3749,6 +3823,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (wParam == 42) return a->viewportRows().second;
         if (wParam == 44) return a->store.settings.japanese;
         if (wParam == 45) return static_cast<LRESULT>(a->generation);
+        if (wParam == 46) return static_cast<LRESULT>(a->cacheGeneration);
         if (wParam == 43) return LRESULT(std::lround(1000 * a->scrollbars.topRow()));
         if (wParam == 24) {
             const auto* file = a->entry(int(lParam));
@@ -4038,6 +4113,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             HWND focus = GetFocus();
             if (msg.wParam == VK_ESCAPE && a.filePress.owner) {
                 a.clearFilePress();
+                continue;
+            }
+            if (msg.wParam == VK_F5 && (ctrl || (GetKeyState(VK_SHIFT) & 0x8000))) {
+                if (!(msg.lParam & (1L << 30))) a.clearFolderCache();
                 continue;
             }
             if (msg.wParam == VK_F5 || (ctrl && msg.wParam == 'R')) {

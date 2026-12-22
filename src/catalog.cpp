@@ -189,6 +189,7 @@ constexpr std::pair<const char*, bool Settings::*> toggles[] = {
                                                                 {"retrieveThumbnails", &Settings::retrieveThumbnails},
                                                                 {"animatedThumbnails", &Settings::animatedThumbnails},
                                                                 {"pauseThumbnails", &Settings::pauseThumbnails},
+                                                                {"previewAlwaysOnTop", &Settings::previewAlwaysOnTop},
                                                                 {"videoAtBottom", &Settings::videoAtBottom},
                                                                 {"clickToPause", &Settings::clickToPause},
                                                                 {"loopMedia", &Settings::loopMedia},

@@ -6,6 +6,19 @@ namespace abser::ui {
 static Gdiplus::Color tintColor(COLORREF color, BYTE opacity = 255) {
     return Gdiplus::Color(opacity, GetRValue(color), GetGValue(color), GetBValue(color));
 }
+void pill(HDC dc, RECT box, COLORREF color) {
+    using namespace Gdiplus;
+    Graphics g(dc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    const int d = box.bottom - box.top;
+    GraphicsPath shape;
+    shape.AddArc(int(box.left), int(box.top), d, d, 90, 180);
+    shape.AddArc(int(box.right) - d, int(box.top), d, d, -90, 180);
+    shape.CloseFigure();
+    SolidBrush brush(tintColor(color));
+    g.FillPath(&brush, &shape);
+}
 void badge(HDC dc, RECT box) {
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
