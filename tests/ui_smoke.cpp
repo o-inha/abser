@@ -143,6 +143,21 @@ UINT_PTR audioState(const Process& process) {
 void waitAudioState(const Process& process, UINT_PTR expected, const char* message) {
     waitFor([&] { require(process.alive(), "App exited while checking playback state"); return audioState(process) == expected; }, message, 1500);
 }
+struct DragShift {
+    INPUT event{};
+    explicit DragShift(bool hold) {
+        if (!hold) return;
+        event.type = INPUT_KEYBOARD;
+        event.ki.wVk = VK_SHIFT;
+        require(SendInput(1, &event, sizeof(event)) == 1, "Could not hold Shift during drag");
+    }
+    ~DragShift() {
+        if (event.type != INPUT_KEYBOARD) return;
+        event.ki.dwFlags = KEYEVENTF_KEYUP;
+        SendInput(1, &event, sizeof(event));
+    }
+};
+
 void inputKey(WORD code) {
     INPUT input[2]{};
     input[0].type = INPUT_KEYBOARD; input[0].ki.wVk = code;
@@ -162,6 +177,7 @@ public:
     bool enterCalled = false, entered = false, dropped = false, matchedSource = false;
     HRESULT queryResult = E_PENDING;
     DWORD offeredEffects = DROPEFFECT_NONE, effect = DROPEFFECT_NONE, requestedEffect = DROPEFFECT_COPY;
+    DWORD dropKeys = 0;
     std::wstring path, error;
     std::filesystem::path destination, expectedSource;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override {
@@ -184,7 +200,8 @@ public:
         *allowed = entered && (*allowed & requestedEffect) ? requestedEffect : DROPEFFECT_NONE; return S_OK;
     }
     HRESULT STDMETHODCALLTYPE DragLeave() override { entered = false; return S_OK; }
-    HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD, POINTL, DWORD* allowed) override {
+    HRESULT STDMETHODCALLTYPE Drop(IDataObject* data, DWORD keys, POINTL, DWORD* allowed) override {
+        dropKeys = keys;
         FORMATETC format{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL}; STGMEDIUM medium{};
         *allowed = DROPEFFECT_NONE;
         if (!data || FAILED(data->GetData(&format, &medium))) return DV_E_FORMATETC;
@@ -299,6 +316,7 @@ void testFileDrag(Process& process, HWND list, const std::filesystem::path& expe
         key(list, VK_ESCAPE);
         waitAudioState(process, 1, "Could not stop audio before external drag");
     }
+    DragShift shift(effect == DROPEFFECT_MOVE || cancel);
     moveScreen(source); mouseButton(MOUSEEVENTF_LEFTDOWN);
     try {
         // A held click must already play; only crossing the drag threshold pauses.
@@ -364,6 +382,8 @@ void testFileDrag(Process& process, HWND list, const std::filesystem::path& expe
     }
     require(sink.target->matchedSource, "File drag supplied a different original file");
     require(sink.target->effect == effect, "File drag did not honor native target effect");
+    require(bool(sink.target->dropKeys & MK_SHIFT) == (effect == DROPEFFECT_MOVE),
+            "Native target did not receive the expected Shift state");
     if (effect == DROPEFFECT_MOVE) {
         waitFor([&] {
             std::error_code error;
@@ -1506,6 +1526,11 @@ int run(const std::filesystem::path& executable) {
         try {
             moveScreen(destination);
             waitFor([&] { return sink.target->entered; }, "Could not drag the docked video to native drop target", 4000);
+            // A paused decoder must allow Explorer to rename the source on a move.
+            HANDLE movable = CreateFileW(playingFile.c_str(), DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+            require(movable != INVALID_HANDLE_VALUE, "Preview locked the dragged video against moves");
+            CloseHandle(movable);
             mouseButton(MOUSEEVENTF_LEFTUP);
             waitFor([&] { return sink.target->dropped && !GetPropW(process.window, L"Abser.Smoke.DragActive"); },
                     "Docked video drop did not complete", 4000);
@@ -1893,8 +1918,10 @@ int run(const std::filesystem::path& executable) {
         try {
             moveScreen(destination);
             waitFor([&] { return sink.target->entered; }, "Nested file did not enter native drop target", 4000);
+            DragShift shift(true); // Press Shift only after reaching the target.
             mouseButton(MOUSEEVENTF_LEFTUP);
             waitFor([&] { return sink.target->dropped && count() == 36; }, "Nested MOVE did not remove only the moved file", 4000);
+            require(sink.target->dropKeys & MK_SHIFT, "Shift change mid-drag did not reach the target");
             require(sink.target->matchedSource && std::filesystem::exists(movedFile) && !std::filesystem::exists(sourceFile),
                     "Nested file move supplied the wrong file");
             require(SendMessageW(list, LVM_GETTOPINDEX, 0, 0) == topBefore && !query(14),

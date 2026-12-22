@@ -52,6 +52,29 @@ HRESULT fullFilePath(const std::wstring& input, std::wstring& output) {
     return S_OK;
 }
 
+// Set the default on the Shell data object, leaving the live modifier keys
+// to the drop target. In particular, Shift can change while hovering a folder.
+HRESULT preferCopy(IDataObject* object) {
+    const UINT format = RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT);
+    if (!format) return lastError();
+    FORMATETC type{static_cast<CLIPFORMAT>(format), nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM data{};
+    data.tymed = TYMED_HGLOBAL;
+    data.hGlobal = GlobalAlloc(GMEM_MOVEABLE, sizeof(DWORD));
+    if (!data.hGlobal) return E_OUTOFMEMORY;
+    auto* effect = static_cast<DWORD*>(GlobalLock(data.hGlobal));
+    if (!effect) {
+        const HRESULT hr = lastError();
+        ReleaseStgMedium(&data);
+        return hr;
+    }
+    *effect = DROPEFFECT_COPY;
+    GlobalUnlock(data.hGlobal);
+    const HRESULT hr = object->SetData(&type, &data, TRUE);
+    if (FAILED(hr)) ReleaseStgMedium(&data);
+    return hr;
+}
+
 HRESULT shellObject(const std::wstring& fullPath, IDataObject** object) {
     PidlOwner absolute;
     HRESULT hr = SHParseDisplayName(fullPath.c_str(), nullptr, &absolute.value, 0, nullptr);
@@ -72,13 +95,13 @@ HRESULT shellObject(const std::wstring& fullPath, IDataObject** object) {
     if (SUCCEEDED((*object)->QueryInterface(IID_IDataObjectAsyncCapability,
                         reinterpret_cast<void**>(asynchronous.put())))) {
         hr = asynchronous->SetAsyncMode(FALSE);
-        if (FAILED(hr)) {
-            (*object)->Release();
-            *object = nullptr;
-            return hr;
-        }
     }
-    return S_OK;
+    if (SUCCEEDED(hr)) hr = preferCopy(*object);
+    if (FAILED(hr)) {
+        (*object)->Release();
+        *object = nullptr;
+    }
+    return hr;
 }
 
 bool readEffect(IDataObject* object, const wchar_t* format, DWORD& effect) {

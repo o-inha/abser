@@ -8,6 +8,9 @@
 #include <cstring>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <wrl/client.h>
 #include <iostream>
 #include <stdexcept>
 #include <vector>
@@ -79,6 +82,18 @@ void testShellFormats(Fixture& fixture) {
     require(SUCCEEDED(createFileDragDataObject(fixture.file, &data.object)) && data.object,
             "Could not create real Shell file IDataObject");
 
+    FORMATETC preference{static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_PREFERREDDROPEFFECT)),
+                          nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    MediumOwner preferred;
+    require(SUCCEEDED(data.object->GetData(&preference, &preferred.medium)) &&
+                preferred.medium.tymed == TYMED_HGLOBAL && GlobalSize(preferred.medium.hGlobal) >= sizeof(DWORD),
+            "Drag data does not advertise a default effect");
+    auto* effect = static_cast<const DWORD*>(GlobalLock(preferred.medium.hGlobal));
+    require(effect != nullptr, "Could not read the preferred effect");
+    const DWORD value = *effect;
+    GlobalUnlock(preferred.medium.hGlobal);
+    require(value == DROPEFFECT_COPY, "Plain Explorer drags should prefer copy");
+
     FORMATETC drop{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
     require(data.object->QueryGetData(&drop) == S_OK, "Shell data object did not advertise CF_HDROP");
     MediumOwner medium;
@@ -135,6 +150,58 @@ void testShellFormats(Fixture& fixture) {
     fixture.verifyOriginal();
 }
 
+// Exercise the real filesystem folder drop handler, including same-volume
+// drops where leaving the default to Explorer can move the original.
+void testFolderDrop(bool move) {
+    using Microsoft::WRL::ComPtr;
+    namespace fs = std::filesystem;
+    Fixture fixture;
+    const auto folder = fs::path(fixture.folder) / L"Destination";
+    const auto output = folder / fs::path(fixture.file).filename();
+    require(fs::create_directory(folder), "Could not create destination folder");
+    struct Cleanup {
+        fs::path file;
+        ~Cleanup() {
+            std::error_code ec;
+            fs::remove(file, ec);
+            fs::remove(file.parent_path(), ec);
+        }
+    } cleanup{output};
+    DataObjectOwner source;
+    require(SUCCEEDED(createFileDragDataObject(fixture.file, &source.object)), "Cannot create drag source");
+    ComPtr<IShellItem> item;
+    ComPtr<IDropTarget> target;
+    require(SUCCEEDED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&item))) &&
+            SUCCEEDED(item->BindToHandler(nullptr, BHID_SFUIObject, IID_PPV_ARGS(&target))),
+            "Cannot get the Shell folder drop target");
+    const DWORD allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+    DWORD effect = allowed;
+    const POINTL point{100, 100};
+    require(SUCCEEDED(target->DragEnter(source.object, MK_LBUTTON, point, &effect)), "Shell drag enter failed");
+    auto hover = [&](DWORD keys, DWORD expected) {
+        effect = allowed;
+        const HRESULT hr = target->DragOver(MK_LBUTTON | keys, point, &effect);
+        if (FAILED(hr) || (effect & allowed) != expected) {
+            target->DragLeave();
+            std::cerr << "Shell hover keys=" << keys << " expected=" << expected << " effect=" << effect << "\n";
+            throw std::runtime_error("Folder feedback disagreed with the drag modifier");
+        }
+    };
+    hover(0, DROPEFFECT_COPY);
+    hover(MK_SHIFT, DROPEFFECT_MOVE);
+    hover(0, DROPEFFECT_COPY);
+    if (move) hover(MK_SHIFT, DROPEFFECT_MOVE);
+    effect = allowed;
+    require(SUCCEEDED(target->Drop(source.object, move ? MK_SHIFT : 0, point, &effect)), "Shell drop failed");
+    std::ifstream bytes(output, std::ios::binary);
+    require(bytes && std::string(std::istreambuf_iterator<char>(bytes), {}) == fixture.payload,
+            "Folder drop did not transfer the exact file");
+    if (move)
+        require(!fs::exists(fixture.file), "Shift-drop did not move the original");
+    else
+        fixture.verifyOriginal();
+}
+
 void testInvalidPaths(const Fixture& fixture) {
     IDataObject* data = reinterpret_cast<IDataObject*>(static_cast<uintptr_t>(1));
     require(FAILED(createFileDragDataObject(L"", &data)) && data == nullptr,
@@ -181,6 +248,8 @@ int main() {
         testShellFormats(fixture);
         testInvalidPaths(fixture);
         testMoveCompletionDecision(fixture);
+        testFolderDrop(false);
+        testFolderDrop(true);
         std::cout << "Native file drag tests passed\n";
         return 0;
     } catch (const std::exception& error) {

@@ -74,12 +74,14 @@ inline constexpr Text keyGuide{
         L"Ctrl+F: Search  ·  Ctrl+L: Path  ·  P: Auto-pause  ·  C: Categories  ·  N: Sort filename  ·  "
         L"D: Sort date  ·  B: Details / Thumbnails  ·  A: Animated thumbnails  ·  "
         L"F5 / Ctrl+R: Refresh  ·  Ctrl+F5 / Shift+F5: Clear cache & refresh  ·  "
+        L"Drag to Explorer to copy  ·  Shift+drag to move  ·  "
         L"Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  "
         L"Left/right, Home/End, PgUp/PgDn: Thumbnail navigation",
         L"1 音声  ·  2 動画  ·  3 画像  ·  Ctrl+O フォルダーを開く  ·  Ctrl+D 場所を保存  ·  Space 再生・一時停止  ·  M ミュート  ·  "
         L"L リピート  ·  ↑ ↓ ファイル選択  ·  ＋/－ プレビューの拡大・縮小  ·  Ctrl+N 新規ウィンドウ  ·  Ctrl+F 検索  ·  Ctrl+L パス  ·  "
         L"P 自動一時停止  ·  C カテゴリー  ·  N ファイル名順  ·  D 更新日時順  ·  B 詳細・サムネイル  ·  A アニメーション  ·  "
         L"F5 / Ctrl+R 更新  ·  Ctrl+F5 / Shift+F5 キャッシュを削除して更新  ·  "
+        L"エクスプローラーにドラッグでコピー  ·  Shift＋ドラッグで移動  ·  "
         L"Enter フォルダーの展開・決定  ·  Esc 停止・プレビューを閉じる  ·  "
         L"← →、Home、End、PgUp、PgDn サムネイル間を移動"};
 
