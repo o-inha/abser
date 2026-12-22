@@ -1252,12 +1252,6 @@ int run(const std::filesystem::path& executable) {
         pumpFor(230);
     };
     focusControl(process.window, grid);
-    key(grid, VK_DOWN);
-    waitFor(
-        [&] { return query(3) && audioState(process) == 3; }, "Selecting a video did not start native preview", 6000);
-    waitFor([&] { return surface && IsWindowVisible(surface); }, "Preview surface never became visible");
-    pumpFor(400);
-    captureWindow(process.window, L"ui-smoke-video.bmp");
     auto tileColor = [&](int row) {
         const int y = int(query(32, row)) + MulDiv(5, dpi, 96);
         HDC dc = GetDC(grid);
@@ -1265,7 +1259,26 @@ int run(const std::filesystem::path& executable) {
         ReleaseDC(grid, dc);
         return color;
     };
+    auto pressTile = [&](int row) {
+        const auto point = MAKELPARAM(MulDiv(50, dpi, 96), query(32, row) + MulDiv(32, dpi, 96));
+        SendMessageW(grid, WM_LBUTTONDOWN, MK_LBUTTON, point);
+        // Read live pixels before releasing the mouse. A forced repaint or
+        // waiting for the decoder here would hide delayed click feedback.
+        require(tileColor(row) == abser::ui::ACCENT, "Video tile was not cyan on mouse-down");
+        SendMessageW(grid, WM_LBUTTONUP, 0, point);
+        require(tileColor(row) == abser::ui::ACCENT, "Mouse-up cleared the video highlight");
+    };
+    pressTile(1);
+    pressTile(0);
+    require(tileColor(1) == abser::ui::SELECTED, "Rapid selection left the previous tile active");
+    waitFor([&] {
+        require(tileColor(0) == abser::ui::ACCENT, "Video highlight flickered while opening");
+        return query(3) && audioState(process) == 3;
+    }, "Selecting a video did not start native preview", 6000);
+    waitFor([&] { return surface && IsWindowVisible(surface); }, "Preview surface never became visible");
+    pumpFor(400);
     require(tileColor(0) == abser::ui::ACCENT, "Playing tile is missing the accent background");
+    captureWindow(process.window, L"ui-smoke-video.bmp");
     GetWindowRect(surface, &picture);
     GetWindowRect(grid, &viewport);
     require(!query(8) && picture.top >= viewport.top && picture.bottom < viewport.bottom &&
@@ -1319,6 +1332,11 @@ int run(const std::filesystem::path& executable) {
     require(query(8) && IsWindowVisible(surface), "Click pause hid its resume target");
     clickVideo();
     waitAudioState(process, 3, "Bottom video did not resume on click");
+    key(grid, VK_SPACE);
+    waitAudioState(process, 4, "Could not pause for thumbnail resume");
+    waitFor([&] { return tileColor(0) == abser::ui::SELECTED; }, "Docked pause left the tile cyan");
+    pressTile(0);
+    waitAudioState(process, 3, "Pressing the paused tile did not resume the video");
     button(111);
     settings = getPopup();
     menuClick(settings, 18, 25);

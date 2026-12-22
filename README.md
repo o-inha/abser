@@ -79,7 +79,7 @@ For two main purposes:
 
   - Press **1**, **2** or **3** to switch to Audio, Video or Image. Each tab remembers its scroll position, selection and expanded subfolders while the window is open. Press **Ctrl+D** to save the current folder (without removing an existing bookmark).
 
-  - In Audio or Video, click a file or use **Up/Down** to start playback. In a grid, **Left/Right** step through individual files and **Up/Down** move by row. In Video Thumbnails the playing clip has a cyan background with dark text. The previous clip stays highlighted in gray.
+  - In Audio or Video, click a file or use **Up/Down** to start playback. In a grid, **Left/Right** step through individual files and **Up/Down** move by row. In Video Thumbnails, pressing a playable clip turns its background cyan immediately. It stays cyan while the video loads and plays. The previous clip stays highlighted in gray.
   - **Space** pauses, resumes or replays a finished file. **Escape** stops while browsing, or clears the active search field.
   - Press **+** or **−** to switch between normal size and the last enlarged video size. Both keys work the same way, including on the numeric keypad. The first enlargement uses **Large preview max**. Enable **Always on top** just below it to keep the enlarged video above other apps. The main browser and normal-size player keep their usual window order. Auto-pause can still pause the video when you switch apps.
   - The waveform is generated after audio starts. Click it to seek or drag to scrub. Seeking while paused keeps the audio paused.

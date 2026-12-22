@@ -846,7 +846,13 @@ struct App {
                 jobs.download(value, true);
         } else if (store.settings.video()) {
             frame = false;
+            // Publish the new target before hiding the old surface or entering
+            // Media Foundation. Both can take long enough to expose a stale tile.
+            playback = {value, L"", AudioState::Loading};
             videoView.hide();
+            InvalidateRect(play, nullptr, FALSE);
+            if (thumbnails() && filePress.owner == grid.window)
+                RedrawWindow(grid.window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_NOERASE);
             player.play(videoView.surface, value, effectiveVolume());
             updateAudio();
             if (!frame)
@@ -875,6 +881,7 @@ struct App {
             if (file && !store.settings.image() && playback.path == file->path &&
                 playback.state == AudioState::Paused && awaiting.empty()) {
                 togglePlay();
+                if (store.settings.video() && thumbnails()) UpdateWindow(grid.window);
                 return;
             }
             playRow(row);
@@ -2677,12 +2684,13 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
         drawFolder(a, dc, t.cell, index);
         return;
     }
-    const bool playing = s.video() && a.playback.state == AudioState::Playing && e->path == a.playback.path;
+    const bool activeVideo = s.video() && a.awaiting.empty() && e->path == a.playback.path &&
+        (a.playback.state == AudioState::Playing || a.playback.state == AudioState::Loading);
     const bool last = e->path == a.previous;
     const bool highlighted = index == a.selected() || (s.video() && last);
-    fill(dc, t.cell, playing ? ACCENT : highlighted ? SELECTED : last ? PREVIOUS : PANEL);
-    const COLORREF nameInk = playing ? ON_ACCENT : TEXT;
-    const COLORREF infoInk = playing ? ON_ACCENT : MUTED;
+    fill(dc, t.cell, activeVideo ? ACCENT : highlighted ? SELECTED : last ? PREVIOUS : PANEL);
+    const COLORREF nameInk = activeVideo ? ON_ACCENT : TEXT;
+    const COLORREF infoInk = activeVideo ? ON_ACCENT : MUTED;
     fill(dc, t.image, VIDEO_MATTE);
     if (!(a.frame && !a.docked && !a.videoView.enlarged() && e->path == a.playback.path)) {
         HBITMAP image = nullptr;
@@ -2694,7 +2702,7 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
     if (s.categories()) {
         auto rect = t.category;
         InflateRect(&rect, -a.scale(3), -a.scale(3));
-        swatch(dc, rect, e->category, true, playing);
+        swatch(dc, rect, e->category, true, activeVideo);
     }
     if (a.cloud && e->availability != Availability::Local) {
         const wchar_t* action = a.jobs.activityLabel(e->path);
