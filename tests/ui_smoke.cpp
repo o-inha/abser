@@ -1252,6 +1252,11 @@ int run(const std::filesystem::path& executable) {
         pumpFor(230);
     };
     focusControl(process.window, grid);
+    // Sorting can leave the top of the first tile above the viewport. The
+    // pixel probe and simulated press both use offsets from the tile top.
+    wheel(5);
+    require(query(32, 0) == 0 && query(32, 1) + MulDiv(32, dpi, 96) < full.bottom - full.top,
+            "The two video press targets must be in view");
     auto tileColor = [&](int row) {
         const int y = int(query(32, row)) + MulDiv(5, dpi, 96);
         HDC dc = GetDC(grid);
@@ -1264,7 +1269,14 @@ int run(const std::filesystem::path& executable) {
         SendMessageW(grid, WM_LBUTTONDOWN, MK_LBUTTON, point);
         // Read live pixels before releasing the mouse. A forced repaint or
         // waiting for the decoder here would hide delayed click feedback.
-        require(tileColor(row) == abser::ui::ACCENT, "Video tile was not cyan on mouse-down");
+        const COLORREF pressedColor = tileColor(row);
+        if (pressedColor != abser::ui::ACCENT) {
+            std::cerr << "Pressed row " << row << " at " << int(short(HIWORD(point)))
+                      << ", selected " << SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED)
+                      << ", color " << std::hex << pressedColor << std::dec << std::endl;
+            captureWindow(process.window, L"ui-smoke-press-failure.bmp");
+            throw std::runtime_error("Video tile was not cyan on mouse-down");
+        }
         SendMessageW(grid, WM_LBUTTONUP, 0, point);
         require(tileColor(row) == abser::ui::ACCENT, "Mouse-up cleared the video highlight");
     };
