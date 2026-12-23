@@ -17,6 +17,7 @@ namespace abser {
 constexpr unsigned kCategoryCount = 11;
 constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 1u;
 constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
+constexpr int kMaxNoteLength = 10000;
 constexpr int kMaxThumbnailDelay = 9999;
 using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
@@ -67,6 +68,8 @@ struct Settings {
                                           SortColumn::Status, SortColumn::Duration, SortColumn::Modified}};
     unsigned columns = 63; // Stable SortColumn IDs, independent of visible order.
     bool japanese = false;
+    bool wordWrap = true;
+    std::wstring note;
     bool showFolders = false, separatePaths = true, muted = false;
     MediaMode mode = MediaMode::Audio;
     bool audio() const { return mode == MediaMode::Audio; }

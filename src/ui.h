@@ -13,6 +13,8 @@ enum class Icon {
     Done,
     Refresh,
     Music,
+    Notepad,
+    Undo,
     Video,
     Image,
     Gear,

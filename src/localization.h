@@ -68,7 +68,7 @@ inline constexpr Text clearRefresh{L"Clear cache & refresh", L"キャッシュ�
 inline constexpr Text cacheError{L"Could not access some cache files.", L"一部のキャッシュファイルにアクセスできませんでした。"};
 inline constexpr Text shortcuts{L"KEYBOARD SHORTCUTS", L"キーボードショートカット"};
 inline constexpr Text keyGuide{
-        L"1: Audio  ·  2: Video  ·  3: Image  ·  Ctrl+O: Open folder  ·  "
+        L"1: Audio  ·  2: Video  ·  3: Image  ·  4: Notepad  ·  Ctrl+W: Word wrap  ·  Ctrl+O: Open folder  ·  "
         L"Ctrl+D: Save this location  ·  Space: Play/pause  ·  M: Mute  ·  L: Loop media  ·  "
         L"Up/down: Move in file list  ·  +/-: Toggle large preview  ·  Ctrl+N: New window  ·  "
         L"Ctrl+F: Search  ·  Ctrl+L: Path  ·  P: Auto-pause  ·  C: Categories  ·  N: Sort filename  ·  "
@@ -77,7 +77,7 @@ inline constexpr Text keyGuide{
         L"Drag to Explorer to copy  ·  Shift+drag to move  ·  "
         L"Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  "
         L"Left/right, Home/End, PgUp/PgDn: Thumbnail navigation",
-        L"1 音声  ·  2 動画  ·  3 画像  ·  Ctrl+O フォルダーを開く  ·  Ctrl+D 場所を保存  ·  Space 再生・一時停止  ·  M ミュート  ·  "
+        L"1 音声  ·  2 動画  ·  3 画像  ·  4 メモ帳  ·  Ctrl+W 折り返し  ·  Ctrl+O フォルダーを開く  ·  Ctrl+D 場所を保存  ·  Space 再生・一時停止  ·  M ミュート  ·  "
         L"L リピート  ·  ↑ ↓ ファイル選択  ·  ＋/－ プレビューの拡大・縮小  ·  Ctrl+N 新規ウィンドウ  ·  Ctrl+F 検索  ·  Ctrl+L パス  ·  "
         L"P 自動一時停止  ·  C カテゴリー  ·  N ファイル名順  ·  D 更新日時順  ·  B 詳細・サムネイル  ·  A アニメーション  ·  "
         L"F5 / Ctrl+R 更新  ·  Ctrl+F5 / Shift+F5 キャッシュを削除して更新  ·  "
@@ -107,13 +107,19 @@ inline constexpr Text mediaFiles{L"Media files", L"メディアファイル"};
 inline constexpr Text playPause{L"Play / pause", L"再生・一時停止"};
 inline constexpr Text volume{L"Volume", L"音量"};
 inline constexpr Text playTip{L"Play / pause (Space)", L"再生・一時停止 (Space)"};
+inline constexpr Text notepad{L"Notepad (4)", L"メモ帳 (4)"};
+inline constexpr Text wordWrap{L"Word wrap [W]", L"右端で折り返す [W]"};
+inline constexpr Text wrapTip{L"Word wrap (W, or Ctrl+W while typing)", L"折り返しの切り替え (W、入力中は Ctrl+W)"};
+inline constexpr Text undoClear{L"Undo", L"元に戻す"};
+inline constexpr Text noteLimit{L"Notes can contain up to 10,000 characters. Shorten the text before pasting.",
+                                L"メモは最大10,000文字です。貼り付けるテキストを短くしてください。"};
 inline constexpr Text pathTip{
-    L"Paste a folder path and press Enter. Ctrl+L to focus.",
-    L"フォルダーのパスを貼り付けて Enter で開く (Ctrl+L で入力欄に移動)"};
+    L"Double-click to open a folder, or paste a path and press Enter (Ctrl+L).",
+    L"ダブルクリックでフォルダーを選択、またはパスを入力して Enter (Ctrl+L)"};
 inline constexpr Text muteTip{L"Mute / unmute (M)", L"ミュートの切り替え (M)"};
 inline constexpr Text locationsTip{
-    L"Open folder (Ctrl+O), save and recent locations",
-    L"フォルダーを開く (Ctrl+O)・場所の保存・履歴"};
+    L"Saved and recent locations. Double-click to open a folder (Ctrl+O).",
+    L"保存した場所と履歴。ダブルクリックでフォルダーを開く (Ctrl+O)"};
 inline constexpr Text searchTip{L"Filter filenames (Ctrl+F)", L"ファイル名で絞り込み (Ctrl+F)"};
 inline constexpr Text mute{L"Mute", L"ミュート"};
 inline constexpr Text unmute{L"Unmute", L"ミュート解除"};

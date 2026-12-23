@@ -113,6 +113,9 @@ void testMetadataRoundtrip(const fs::path& root) {
             reordered.back() == SortColumn::Duration, "Moving the last heading to the start failed");
     auto cloud = visibleColumns(metadata.settings, true);
     require(cloud[2] == SortColumn::Status, "Hidden status column lost its position");
+    require(metadata.settings.wordWrap && metadata.settings.note.empty(), "Unexpected notepad defaults");
+    metadata.settings.note = L"\r\n日本語 ää 😀\r\n\r\nS volume 1\r\nC:\\cut\\\"  \r\n";
+    metadata.settings.wordWrap = false;
     metadata.settings.volume = 0.37f;
     metadata.settings.windowX = -600;
     metadata.settings.windowWidth = 320;
@@ -130,6 +133,8 @@ void testMetadataRoundtrip(const fs::path& root) {
     require(std::fabs(loaded.settings.volume - 0.37f) < 0.00001f && loaded.settings.windowX == -600 &&
                 loaded.settings.windowWidth == 320,
             "Window or volume settings did not roundtrip");
+    require(!loaded.settings.wordWrap && loaded.settings.note == metadata.settings.note,
+            "Unicode notes, quotes or hard line breaks failed to round-trip");
     require(loaded.settings.columnOrder == metadata.settings.columnOrder &&
                 loaded.settings.columnWidths == metadata.settings.columnWidths &&
                 loaded.settings.lastFolder == metadata.settings.lastFolder &&

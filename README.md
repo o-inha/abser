@@ -17,6 +17,8 @@ For two main purposes:
   - You can open one folder in all, or a different folder in each.
   - Audio folder is always displayed as file list (no thumbs).
   - Video/image files are displayed as large thumbnails, or optionally as compact file list.
+- Keep playing audio or video in the bottom player while switching tabs.
+- Use the fourth tab as an autosaved Notepad.
 - Save favourite folders.
   - 10 most recent folders are also auto-saved. 
 - Auto-play media on select (click or browse up/down by arrow keys)
@@ -57,7 +59,15 @@ For two main purposes:
 
   - **Audio** supports WAV/WAVE, AIFF/AIFC (PCM and floating point), MP3, FLAC and Ogg Vorbis.
   - **Video** uses Windows Media Foundation. MP4 with H.264 is the recommended format. Abser also lists MOV, M4V, MKV, AVI, WMV, WebM and other common video containers. Playback and thumbnail support depend on the codecs available in Windows. No video codecs are bundled.
-  - **Image** uses the full window for browsing. Click or use the arrow keys to select a picture, tag it or drag it to another app. Video and Image share the Thumbnails and Details layout settings. Image mode hides playback controls and the Duration column. Abser lists JPEG, PNG, GIF, BMP, TIFF, WebP, HEIC, AVIF and several camera RAW formats, among others. Thumbnails depend on the handlers installed in Windows.
+  - **Image** uses the full window for browsing. Click or use the arrow keys to select a picture, tag it or drag it to another app. Video and Image share the Thumbnails and Details layout settings. Image mode hides the Duration column and keeps the controls visible while a track or video is playing. Abser lists JPEG, PNG, GIF, BMP, TIFF, WebP, HEIC, AVIF and several camera RAW formats, among others. Thumbnails depend on the handlers installed in Windows.
+
+  ## Switching tabs and taking notes
+
+  Audio and video keep playing as you switch tabs, including Notepad. The bottom player stays available until you choose another file. Selecting an image stops playback. A paused or finished player can reset when you switch tabs.
+
+  - Click the **Notepad** icon beside Image or press **4** in the browser. The note is shared across folders and saved automatically on this computer. It holds up to 10,000 UTF-16 code units. A line break or some emoji count as two.
+  - **Word wrap** starts on. A colored bar groups the rows of each wrapped line. Click the checkbox or press **W** when the toolbar has focus. While typing, use **Ctrl+W** to toggle wrapping or **Esc** to focus the toolbar.
+  - **Clear** becomes **Undo** until you restore the note, type something new or close the window. Closing the window saves the note as it stands and discards the undo history.
 
   ## Language and appearance
 
@@ -67,7 +77,7 @@ For two main purposes:
 
   ## Folders and search
 
-  - Paste a path and press **Enter**, or use the stacked folders menu for **Open directory…**, **Save this location**, saved folders and the last ten distinct locations. Hover an entry and click its trash icon to remove it from that list. Your folders stay on disk.
+  - Double-click the path or the Open button to choose a folder directly. You can also paste a path and press **Enter**, or single-click Open for **Open directory…**, **Save this location**, saved folders and the last ten distinct locations. Hover an entry and click its trash icon to remove it from that list. Your folders stay on disk.
   - **Separate audio/video/image paths** is on by default. Each mode remembers the last folder you opened in it. Turn it off in Settings to share one folder.
   - Turn on **Show subfolders** to see a full-width row for each folder. Click the row or press **Enter** on it to expand or collapse its contents in place. You can open several folders, including nested ones. A folder heading stays at the top as you scroll through its contents. Click the pinned heading to collapse that section.
   - Abser reads a folder when you expand it and keeps its contents until you change or refresh the root folder. The active Audio, Video or Image button shows a refresh arrow. Click it or press **F5** or **Ctrl+R** to refresh the folder. Abser reopens expanded sections, including nested ones, and keeps the file near the centre of your view in place when possible. Subfolders expand/collapse in place without changing the root.

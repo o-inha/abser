@@ -178,6 +178,7 @@ template<class T> bool readNumber(std::istringstream& line, T& value) {
 
 constexpr std::pair<const char*, bool Settings::*> toggles[] = {
                                                                 {"japanese", &Settings::japanese},
+                                                                {"wordWrap", &Settings::wordWrap},
                                                                 {"showFolders", &Settings::showFolders},
                                                                 {"separatePaths", &Settings::separatePaths},
                                                                 {"muted", &Settings::muted},
@@ -200,7 +201,19 @@ void readSetting(std::istringstream& line, Settings& settings) {
     std::string name;
     if (!(line >> name)) return;
     int n = 0;
-    if (name == "saved" || name == "recent") {
+    if (name == "note") {
+        // One quoted value per hard line. Note text cannot introduce metadata records.
+        std::string part;
+        std::wstring note;
+        bool first = true;
+        while (line >> std::quoted(part)) {
+            if (!first) note += L"\r\n";
+            first = false;
+            note += wide(part);
+            if (note.size() > kMaxNoteLength) return;
+        }
+        if (line.eof() && note.find(L'\0') == note.npos) settings.note = std::move(note);
+    } else if (name == "saved" || name == "recent") {
         std::string p;
         if ((line >> std::quoted(p)) && onlyWhitespace(line) && !p.empty()) {
             auto& paths = name == "saved" ? settings.saved : settings.recent;
@@ -384,6 +397,7 @@ bool MetadataStore::save(std::wstring* error) {
     };
     for (const auto& item : toggles)
         update(item.second);
+    update(&Settings::note);
     update(&Settings::volume);
     update(&Settings::columnWidths);
     update(&Settings::columnOrder);
@@ -485,6 +499,19 @@ bool MetadataStore::writeFile(std::wstring* error) const {
             << "S videoSize " << settings.videoSize.enlarged << ' ' << settings.videoSize.height << '\n'
             << "S lastColor " << settings.lastColor << '\n';
         for (auto [key, field] : toggles) out << "S " << key << ' ' << settings.*field << '\n';
+        if (!settings.note.empty()) {
+            out << "S note";
+            const auto body = utf8(settings.note);
+            size_t start = 0;
+            for (;;) {
+                const auto end = body.find_first_of("\r\n", start);
+                out << ' ' << std::quoted(body.substr(start, end - start));
+                if (end == body.npos) break;
+                start = end + 1;
+                if (body[end] == '\r' && start < body.size() && body[start] == '\n') ++start;
+            }
+            out << '\n';
+        }
         for (const auto& path : settings.saved) out << "S saved " << std::quoted(utf8(path)) << '\n';
         for (const auto& path : settings.recent) out << "S recent " << std::quoted(utf8(path)) << '\n';
         for (const auto& [folder, labels] : labels_)
