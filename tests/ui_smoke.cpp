@@ -620,7 +620,11 @@ void testFolderShortcuts(HWND window, HWND path) {
         RECT r{};
         GetWindowRect(target, &r);
         const POINT middle{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+        moveScreen(middle);
+        pumpFor(50);
+        require(WindowFromPoint(middle) == target, "Folder shortcut control is obstructed");
         clickScreen(middle);
+        pumpFor(60);
         clickScreen(middle);
         HWND dialog = nullptr;
         waitFor([&] {
@@ -857,7 +861,6 @@ int run(const std::filesystem::path& executable) {
         waitFor([&] { return count() == before && !query(14); }, "Refresh retained a deleted file");
     };
     testNotepad(process.window, list, metadata);
-    testFolderShortcuts(process.window, path);
     testRefresh(108, audio / L"take1.wav");
     focusControl(process.window, list);
     for (auto test : {std::pair<int, int>{'D', 4}, {'D', -4}, {'N', 2}, {'N', -2}, {'N', 2}}) {
@@ -2340,6 +2343,7 @@ int run(const std::filesystem::path& executable) {
     require(controlText(childControl(cleared.window, 128)).empty() &&
             !IsWindowEnabled(childControl(cleared.window, 127)) &&
             controlText(childControl(cleared.window, 127)) == L"Clear", "Undo survived closing Abser");
+    testFolderShortcuts(cleared.window, childControl(cleared.window, kPath));
     PostMessageW(cleared.window, WM_CLOSE, 0, 0);
     require(WaitForSingleObject(cleared.info.hProcess, 8000) == WAIT_OBJECT_0, "Final restart failed to close");
     for (const auto& file : std::filesystem::directory_iterator(audio))
