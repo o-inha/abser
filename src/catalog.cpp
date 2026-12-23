@@ -201,7 +201,30 @@ void readSetting(std::istringstream& line, Settings& settings) {
     std::string name;
     if (!(line >> name)) return;
     int n = 0;
-    if (name == "note") {
+    if (name == "browserView") {
+        std::string folder, selected, anchor;
+        int index, offset, tiles, horizontal;
+        if ((line >> n >> std::quoted(folder) >> std::quoted(selected) >> std::quoted(anchor) >>
+             index >> offset >> tiles >> horizontal) && onlyWhitespace(line) && n >= 0 &&
+            n < int(settings.views.size()) && !folder.empty() && index >= -1 && offset >= -100000 &&
+            offset <= 100000 && (tiles == 0 || tiles == 1) && horizontal >= 0 && horizontal <= 1000000)
+            settings.views[n] = {wide(folder), wide(selected), {wide(anchor), index, offset, tiles != 0, horizontal}, {}};
+    } else if (name == "expanded") {
+        std::string path;
+        if ((line >> n >> std::quoted(path)) && onlyWhitespace(line) && n >= 0 &&
+            n < int(settings.views.size()) && !settings.views[n].folder.empty() && !path.empty())
+            settings.views[n].expanded.insert(wide(path));
+    } else if (name == "notepadOpen") {
+        if (readNumber(line, n) && (n == 0 || n == 1)) settings.notepadOpen = n != 0;
+    } else if (name == "noteSize") {
+        if (readNumber(line, n)) settings.noteSize = std::clamp(n, kMinNoteSize, kMaxNoteSize);
+    } else if (name == "noteView") {
+        NoteView v;
+        if ((line >> v.firstChar >> v.left >> v.start >> v.end) && onlyWhitespace(line) &&
+            v.firstChar >= 0 && v.firstChar <= kMaxNoteLength && v.left >= 0 && v.left <= 10000000 &&
+            v.start >= 0 && v.start <= v.end && v.end <= kMaxNoteLength)
+            settings.noteView = v;
+    } else if (name == "note") {
         // One quoted value per hard line. Note text cannot introduce metadata records.
         std::string part;
         std::wstring note;
@@ -397,6 +420,13 @@ bool MetadataStore::save(std::wstring* error) {
     };
     for (const auto& item : toggles)
         update(item.second);
+    // A window that did not touch a tab must not overwrite another window's view.
+    for (size_t i = 0; i < settings.views.size(); ++i)
+        if (settings.views[i] != previous_.views[i]) out.views[i] = settings.views[i];
+    out.notepadOpen = settings.notepadOpen;
+    update(&Settings::noteSize);
+    if (settings.note != previous_.note || (settings.note == out.note && settings.noteView != previous_.noteView))
+        out.noteView = settings.noteView;
     update(&Settings::note);
     update(&Settings::volume);
     update(&Settings::columnWidths);
@@ -499,6 +529,20 @@ bool MetadataStore::writeFile(std::wstring* error) const {
             << "S videoSize " << settings.videoSize.enlarged << ' ' << settings.videoSize.height << '\n'
             << "S lastColor " << settings.lastColor << '\n';
         for (auto [key, field] : toggles) out << "S " << key << ' ' << settings.*field << '\n';
+        for (size_t i = 0; i < settings.views.size(); ++i) {
+            const auto& view = settings.views[i];
+            if (view.folder.empty()) continue;
+            const auto& a = view.anchor;
+            out << "S browserView " << i << ' ' << std::quoted(utf8(view.folder)) << ' '
+                << std::quoted(utf8(view.selected)) << ' ' << std::quoted(utf8(a.path)) << ' '
+                << a.index << ' ' << a.offset << ' ' << a.tiles << ' ' << a.horizontal << '\n';
+            for (const auto& path : view.expanded)
+                out << "S expanded " << i << ' ' << std::quoted(utf8(path)) << '\n';
+        }
+        const auto& v = settings.noteView;
+        out << "S notepadOpen " << settings.notepadOpen << '\n'
+            << "S noteSize " << settings.noteSize << '\n'
+            << "S noteView " << v.firstChar << ' ' << v.left << ' ' << v.start << ' ' << v.end << '\n';
         if (!settings.note.empty()) {
             out << "S note";
             const auto body = utf8(settings.note);

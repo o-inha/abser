@@ -66,7 +66,7 @@ For two main purposes:
   Audio and video keep playing as you switch tabs, including Notepad. The bottom player stays available until you choose another file. Selecting an image stops playback. A paused or finished player can reset when you switch tabs.
 
   - Click the **Notepad** icon beside Image or press **4** in the browser. The note is shared across folders and saved automatically on this computer. It holds up to 10,000 UTF-16 code units. A line break or some emoji count as two.
-  - **Word wrap** starts on. A colored bar groups the rows of each wrapped line. Click the checkbox or press **W** when the toolbar has focus. While typing, use **Ctrl+W** to toggle wrapping or **Esc** to focus the toolbar.
+  - **Word wrap** starts on. A colored bar groups the rows of each wrapped line. Use the checkbox to turn wrapping on or off. The **−** and **+** buttons adjust only the note text. Abser remembers the text size, caret and scroll position.
   - **Clear** becomes **Undo** until you restore the note, type something new or close the window. Closing the window saves the note as it stands and discards the undo history.
 
   ## Language and appearance
@@ -87,7 +87,7 @@ For two main purposes:
 
   ## Preview
 
-  - Press **1**, **2** or **3** to switch to Audio, Video or Image. Each tab remembers its scroll position, selection and expanded subfolders while the window is open. Press **Ctrl+D** to save the current folder (without removing an existing bookmark).
+  - Press **1**, **2** or **3** to switch to Audio, Video or Image. Each tab remembers its scroll position, selection and expanded subfolders across restarts. Abser reopens the last active tab, including Notepad, without starting playback. When a file is added above your view, Abser keeps the same file at the top if possible. Press **Ctrl+D** to save the current folder (without removing an existing bookmark).
 
   - In Audio or Video, click a file or use **Up/Down** to start playback. In a grid, **Left/Right** step through individual files and **Up/Down** move by row. In Video Thumbnails, the selected clip turns a softer cyan on mouse-down and stays highlighted even when paused, stopped or online-only. The previous selection appears in gray.
   - **Space** pauses, resumes or replays a finished file. **Escape** stops while browsing, or clears the active search field.

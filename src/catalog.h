@@ -9,6 +9,7 @@
 #include <functional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace abser {
@@ -17,7 +18,7 @@ namespace abser {
 constexpr unsigned kCategoryCount = 11;
 constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 1u;
 constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
-constexpr int kMaxNoteLength = 10000;
+constexpr int kMaxNoteLength = 10000, kMinNoteSize = 9, kMaxNoteSize = 36;
 constexpr int kMaxThumbnailDelay = 9999;
 using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
@@ -57,6 +58,32 @@ struct VideoSize {
     bool operator!=(const VideoSize& other) const { return enlarged != other.enlarged || height != other.height; }
 };
 
+struct ScrollAnchor {
+    std::wstring path;
+    int index = -1, offset = 0;
+    bool tiles = false;
+    int horizontal = 0;
+};
+
+struct BrowserView {
+    std::wstring folder, selected;
+    ScrollAnchor anchor;
+    std::unordered_set<std::wstring> expanded;
+    bool operator!=(const BrowserView& other) const {
+        return folder != other.folder || selected != other.selected || expanded != other.expanded ||
+               anchor.path != other.anchor.path || anchor.index != other.anchor.index ||
+               anchor.offset != other.anchor.offset || anchor.tiles != other.anchor.tiles ||
+               anchor.horizontal != other.anchor.horizontal;
+    }
+};
+
+struct NoteView {
+    int firstChar = 0, left = 0, start = 0, end = 0;
+    bool operator!=(const NoteView& other) const {
+        return firstChar != other.firstChar || left != other.left || start != other.start || end != other.end;
+    }
+};
+
 struct Settings {
     float volume = 0.8f;
     int windowX = 100;
@@ -68,7 +95,10 @@ struct Settings {
                                           SortColumn::Status, SortColumn::Duration, SortColumn::Modified}};
     unsigned columns = 63; // Stable SortColumn IDs, independent of visible order.
     bool japanese = false;
-    bool wordWrap = true;
+    bool wordWrap = true, notepadOpen = false;
+    int noteSize = 12;
+    NoteView noteView;
+    std::array<BrowserView, 3> views;
     std::wstring note;
     bool showFolders = false, separatePaths = true, muted = false;
     MediaMode mode = MediaMode::Audio;

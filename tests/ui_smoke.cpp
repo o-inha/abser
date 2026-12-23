@@ -23,6 +23,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <iomanip>
 #include <iterator>
 #include <vector>
 #include <stdexcept>
@@ -688,10 +689,22 @@ void testNotepad(HWND window, HWND list, const std::filesystem::path& metadata) 
             "Wrap markers were missing or did not distinguish consecutive paragraphs");
     key(editor(), VK_ESCAPE);
     key(childControl(window, 125), 'W');
-    waitFor([&] { return SendMessageW(editor(), EM_GETLINECOUNT, 0, 0) == 4; }, "W did not turn wrapping off");
+    pumpFor(80);
+    require(controlText(wrap) == L"Word wrap" && SendMessageW(editor(), EM_GETLINECOUNT, 0, 0) > 4,
+            "The old Word wrap shortcut or label survived");
+    SendMessageW(wrap, BM_CLICK, 0, 0);
+    require(SendMessageW(editor(), EM_GETLINECOUNT, 0, 0) == 4, "Checkbox did not turn wrapping off");
+    waitFor([&] { return IsWindowVisible(childControl(window, 0x6A22)); }, "No slim horizontal note scrollbar");
+    captureWindow(window, L"ui-smoke-unwrapped-note.bmp");
     SendMessageW(wrap, BM_CLICK, 0, 0);
     require(controlText(editor()) == sampleNote && SendMessageW(editor(), EM_GETLINECOUNT, 0, 0) > 4,
             "Changing wrap lost the text or hard line breaks");
+    auto lineHeight = [&] { return short(HIWORD(SendMessageW(editor(), EM_POSFROMCHAR, sampleNote.find(L"Opening"), 0))); };
+    const int original = lineHeight();
+    for (int i = 0; i < 4; ++i) SendMessageW(childControl(window, 131), BM_CLICK, 0, 0);
+    require(lineHeight() > original && controlText(editor()) == sampleNote, "Plus did not enlarge the editor text");
+    for (int i = 0; i < 4; ++i) SendMessageW(childControl(window, 130), BM_CLICK, 0, 0);
+    require(lineHeight() == original, "Minus did not return to the original font size");
     SendMessageW(clear, BM_CLICK, 0, 0);
     require(controlText(editor()).empty() && IsWindowEnabled(clear) && controlText(clear) == L"Undo",
             "Clear did not offer Undo");
@@ -701,6 +714,131 @@ void testNotepad(HWND window, HWND list, const std::filesystem::path& metadata) 
     require(controlText(editor()) == sampleNote && controlText(clear) == L"Clear", "Undo did not restore the note");
     SendMessageW(childControl(window, 108), BM_CLICK, 0, 0);
     require(IsWindowVisible(list) && !IsWindowVisible(editor()), "Notepad covered the audio browser");
+}
+
+int testViews(const std::filesystem::path& executable) {
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / (L"Abser views " + std::to_wstring(GetCurrentProcessId()) +
+                                                  L"-" + std::to_wstring(GetTickCount64()));
+    const auto media = root / L"Media テスト", nested = media / L"A" / L"Nested", other = media / L"B";
+    fs::create_directories(nested);
+    fs::create_directories(other);
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() { std::error_code ec; fs::remove_all(dir, ec); }
+    } cleanup{root};
+    const auto metadata = root / L"settings.txt";
+    std::ofstream(metadata) << "ABSER 1\nS showFolders 1\nS width 280\nS height 520\nS col1 480\nS grid 1\n"
+                            << "S perRow 2\nS animatedThumbnails 0\nS folder " << std::quoted(media.u8string()) << '\n';
+    for (int i = 0; i < 48; ++i) {
+        const auto name = std::to_wstring(100 + i);
+        makeWave(nested / (name + L".wav"));
+        if (i < 26) makeVideo(nested / (name + L".mp4"));
+        // Uncompressed one-pixel BMP. The Image tab opens a different branch.
+        std::ofstream image(other / (name + L".bmp"), std::ios::binary);
+        image.write("BM", 2);
+        for (auto v : {58, 0, 54, 40, 1, 1, 0x180001, 0, 4, 0, 0, 0, 0, 0x553322}) put32(image, v);
+    }
+    int top = 0, left = 0, videoY = 0, imageY = 0, noteTop = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        Process process;
+        STARTUPINFOW startup{sizeof(startup)};
+        auto command = L"\"" + executable.wstring() + L"\" --smoke-test-data \"" + metadata.wstring() + L"\"";
+        require(CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+                               &startup, &process.info), "View test launch failed");
+        waitFor([&] {
+            EnumWindows(findWindow, reinterpret_cast<LPARAM>(&process));
+            return process.window && IsWindowVisible(process.window);
+        }, "View test window missing");
+        auto control = [&](int id) { return childControl(process.window, id); };
+        auto button = [&](int id) { SendMessageW(control(id), BM_CLICK, 0, 0); };
+        auto query = [&](int id, int index = 0) { return int(SendMessageW(process.window, WM_APP + 5, id, index)); };
+        const HWND list = control(kList), grid = control(112);
+        const int dpi = GetDpiForWindow(process.window);
+        auto count = [&] { return int(SendMessageW(list, LVM_GETITEMCOUNT, 0, 0)); };
+        auto expect = [&](int n) {
+            waitFor([&] { return !query(14) && count() == n; }, "Incorrect expanded folder tree");
+        };
+        auto heading = [&](int row) {
+            const bool tiles = IsWindowVisible(grid);
+            POINT pt{MulDiv(42, dpi, 96), 0};
+            if (tiles) pt.y = query(32, row) + MulDiv(16, dpi, 96);
+            else {
+                const auto r = remoteRect(process, list, LVM_GETITEMRECT, row);
+                pt.y = (r.top + r.bottom) / 2;
+            }
+            ClientToScreen(tiles ? grid : list, &pt);
+            clickScreen(pt);
+            pumpFor(90);
+        };
+        auto topRow = [&] { return int(SendMessageW(list, LVM_GETTOPINDEX, 0, 0)); };
+        auto wheel = [&](int clicks) {
+            SendMessageW(grid, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(-clicks * WHEEL_DELTA)), 0);
+            pumpFor(300);
+        };
+        if (!pass) {
+            expect(2);
+            focusControl(process.window, list);
+            heading(0); expect(3);
+            heading(1); expect(51);
+            SendMessageW(list, LVM_SCROLL, 56, MulDiv(320, dpi, 96));
+            pumpFor(100);
+            top = topRow();
+            left = GetScrollPos(list, SB_HORZ);
+            require(top > 3 && left > 0, "Audio view did not scroll");
+            button(109); expect(2);
+            heading(0); expect(3);
+            heading(1); expect(29);
+            wheel(2);
+            videoY = query(32, 2);
+            require(videoY < 0, "Video grid did not scroll");
+            button(120); expect(2);
+            heading(1); expect(50);
+            wheel(4);
+            imageY = query(32, 2);
+            require(imageY < 0, "Image grid did not scroll");
+            button(125);
+            std::wstring body;
+            for (int i = 1; i <= 105; ++i)
+                body += std::to_wstring(i) + L". Music and editing notes\r\n";
+            SendMessageW(control(128), EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(body.c_str()));
+            for (int i = 0; i < 3; ++i) button(131);
+            auto rail = control(0x6A21);
+            waitFor([&] { return IsWindowVisible(rail); }, "No slim vertical note scrollbar");
+            RECT r{};
+            GetClientRect(rail, &r);
+            require(r.right > 0 && r.right <= MulDiv(9, dpi, 96), "Note rail too wide");
+            auto editor = control(128);
+            auto first = [&] { return int(SendMessageW(editor, EM_GETFIRSTVISIBLELINE, 0, 0)); };
+            SendMessageW(editor, EM_SETSEL, 0, 0);
+            SendMessageW(editor, EM_LINESCROLL, 0, -first());
+            pumpFor(60);
+            SendMessageW(rail, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(2, 4));
+            SendMessageW(rail, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(2, r.bottom / 3));
+            SendMessageW(rail, WM_LBUTTONUP, 0, MAKELPARAM(2, r.bottom / 3));
+            noteTop = first();
+            require(noteTop > 5 && noteTop < 80, "Thumb drag did not scroll the note");
+            captureWindow(process.window, L"ui-smoke-note-narrow.bmp");
+        } else {
+            expect(50);
+            require(IsWindowVisible(control(128)) && readText(metadata).find("S noteSize 15\n") != std::string::npos,
+                    "Active notepad or text size lost on restart");
+            require(SendMessageW(control(128), EM_GETFIRSTVISIBLELINE, 0, 0) == noteTop,
+                    "Notepad scroll position did not survive restart");
+            button(120); expect(50);
+            require(query(32, 2) == imageY, "Image scroll position did not survive restart");
+            button(109); expect(29);
+            require(query(32, 2) == videoY, "Video scroll position did not survive restart");
+            button(108); expect(52);
+            require(topRow() == top + 1 && GetScrollPos(list, SB_HORZ) == left,
+                    "Audio view did not follow its top filename and horizontal position");
+            require(audioState(process) != 3, "Restoring views triggered playback");
+        }
+        PostMessageW(process.window, WM_CLOSE, 0, 0);
+        require(WaitForSingleObject(process.info.hProcess, 5000) == WAIT_OBJECT_0, "View test did not exit");
+        if (!pass) makeWave(nested / L"001-new.wav");
+    }
+    return 0;
 }
 
 int run(const std::filesystem::path& executable) {
@@ -2321,7 +2459,12 @@ int run(const std::filesystem::path& executable) {
     HWND nextList = childControl(restarted.window, kList);
     HWND nextSurface = childControl(restarted.window, 113);
     focusControl(restarted.window, nextList);
-    key(nextList, VK_DOWN);
+    require(!IsWindowVisible(nextSurface) && audioState(restarted) != 3,
+            "Restoring the selection started playback");
+    const auto firstVideo = remoteRect(restarted, nextList, LVM_GETITEMRECT, 0);
+    POINT firstTitle{MulDiv(90, dpi, 96), (firstVideo.top + firstVideo.bottom) / 2};
+    ClientToScreen(nextList, &firstTitle);
+    clickScreen(firstTitle);
     waitFor([&] { return IsWindowVisible(nextSurface); }, "No video after restarting Abser");
     GetClientRect(nextSurface, &after);
     require(SendMessageW(restarted.window, WM_APP + 5, 13, 0) && after.bottom == customHeight,
@@ -2347,7 +2490,7 @@ int run(const std::filesystem::path& executable) {
         EnumWindows(findWindow, reinterpret_cast<LPARAM>(&cleared));
         return cleared.window && IsWindowVisible(cleared.window);
     }, "Window missing after Clear");
-    SendMessageW(childControl(cleared.window, 125), BM_CLICK, 0, 0);
+    require(IsWindowVisible(childControl(cleared.window, 128)), "Restart did not reopen Notepad");
     require(controlText(childControl(cleared.window, 128)).empty() &&
             !IsWindowEnabled(childControl(cleared.window, 127)) &&
             controlText(childControl(cleared.window, 127)) == L"Clear", "Undo survived closing Abser");
@@ -2367,9 +2510,10 @@ int wmain(int argc, wchar_t** argv) {
     int result = 1;
     try {
         const bool shutdown = argc == 3 && std::wstring(argv[2]) == L"--shutdown";
-        require(argc == 2 || shutdown, "Usage: abser_ui_smoke.exe <Abser.exe> [--shutdown]");
+        const bool views = argc == 3 && std::wstring(argv[2]) == L"--views";
+        require(argc == 2 || shutdown || views, "Usage: abser_ui_smoke.exe <Abser.exe> [--shutdown|--views]");
         const auto executable = std::filesystem::absolute(argv[1]);
-        result = shutdown ? testShutdown(executable) : run(executable);
+        result = shutdown ? testShutdown(executable) : views ? testViews(executable) : run(executable);
     } catch (const std::exception& error) {
         std::cerr << "UI smoke failed: " << error.what() << '\n';
     }

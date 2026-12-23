@@ -116,6 +116,13 @@ void testMetadataRoundtrip(const fs::path& root) {
     require(metadata.settings.wordWrap && metadata.settings.note.empty(), "Unexpected notepad defaults");
     metadata.settings.note = L"\r\n日本語 ää 😀\r\n\r\nS volume 1\r\nC:\\cut\\\"  \r\n";
     metadata.settings.wordWrap = false;
+    metadata.settings.noteSize = 21;
+    metadata.settings.notepadOpen = true;
+    metadata.settings.noteView = {5, 37, 8, 12};
+    metadata.settings.views[0] = {L"D:\\音声", L"D:\\音声\\A.wav",
+                                  {L"D:\\音声\\B.wav", 26, 0, false, 96}, {L"D:\\音声\\Folder"}};
+    metadata.settings.views[1] = {L"D:\\Video", L"",
+                                  {L"D:\\Video\\字幕\\A.mp4", 14, -153, true}, {L"D:\\Video\\字幕"}};
     metadata.settings.volume = 0.37f;
     metadata.settings.windowX = -600;
     metadata.settings.windowWidth = 320;
@@ -133,6 +140,10 @@ void testMetadataRoundtrip(const fs::path& root) {
     require(std::fabs(loaded.settings.volume - 0.37f) < 0.00001f && loaded.settings.windowX == -600 &&
                 loaded.settings.windowWidth == 320,
             "Window or volume settings did not roundtrip");
+    require(loaded.settings.noteSize == 21 && loaded.settings.notepadOpen &&
+            !(loaded.settings.noteView != metadata.settings.noteView), "Note size, tab or position was lost");
+    for (size_t i = 0; i < metadata.settings.views.size(); ++i)
+        require(!(metadata.settings.views[i] != loaded.settings.views[i]), "Browser view did not round-trip");
     require(!loaded.settings.wordWrap && loaded.settings.note == metadata.settings.note,
             "Unicode notes, quotes or hard line breaks failed to round-trip");
     require(loaded.settings.columnOrder == metadata.settings.columnOrder &&
@@ -165,6 +176,8 @@ void testMultipleWindows(const fs::path& root) {
     first.settings.saved = {L"first"};
     first.settings.visit(L"first");
     first.settings.imageFolder = L"pictures";
+    first.settings.views[2].folder = L"pictures";
+    first.settings.views[2].expanded.insert(L"album");
     first.settings.videoSize = {true, 271};
     first.settings.grid = false;
     first.setCategory(L"old", 0);
@@ -174,11 +187,15 @@ void testMultipleWindows(const fs::path& root) {
     second.settings.saved.push_back(L"second");
     second.settings.visit(L"second");
     second.settings.audioFolder = L"music";
+    second.settings.views[0].folder = L"music";
+    second.settings.views[0].anchor = {L"loop.wav", 16};
     second.settings.volume = 0.4f;
     second.setCategory(L"sample.wav", 6);
     second.setLabel(L"shared", 2, L"keep");
     require(second.save() && first.save() && verify.load(), "Could not merge window edits");
     const auto& s = verify.settings;
+    require(s.views[0].anchor.index == 16 && s.views[2].expanded.count(L"album"),
+            "Saving a different tab erased a concurrent view");
     require(s.videoSize.enlarged && s.videoSize.height == 271, "An idle window overwrote the player size");
     require(s.saved == std::vector<std::wstring>{L"first", L"second"} &&
                 s.recent == std::vector<std::wstring>{L"second", L"first", L"initial"} &&

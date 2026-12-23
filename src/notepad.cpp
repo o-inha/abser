@@ -40,12 +40,52 @@ std::wstring Notepad::text() const {
     return s;
 }
 
-void Notepad::create(HWND parent, HFONT font, const std::wstring& body, bool wrapLines) {
+Notepad::~Notepad() {
+    if (textFont) DeleteObject(textFont);
+}
+
+NoteView Notepad::view() const {
+    if (pending) return pendingView;
+    DWORD start{}, end{};
+    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    const auto row = SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+    const int first = std::max(0, int(SendMessageW(edit, EM_LINEINDEX, row, 0)));
+    return {first, wrapping ? 0 : GetScrollPos(edit, SB_HORZ), int(start), int(end)};
+}
+
+void Notepad::restoreView(const NoteView& v) {
+    const int length = GetWindowTextLengthW(edit);
+    SendMessageW(edit, EM_SETSEL, std::min(v.start, length), std::min(v.end, length));
+    const int line = int(SendMessageW(edit, EM_LINEFROMCHAR, std::min(v.firstChar, length), 0));
+    bars.scrollEditorTo(line, v.left);
+    InvalidateRect(margin, nullptr, FALSE);
+}
+
+void Notepad::setFont(HFONT base, int size, UINT dpi) {
+    LOGFONTW spec{};
+    if (!GetObjectW(base, sizeof(spec), &spec)) return;
+    spec.lfHeight = -MulDiv(size, dpi, 96);
+    const auto font = CreateFontIndirectW(&spec);
+    if (!font) return;
+    if (edit) {
+        const auto before = view();
+        SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        if (!pending) restoreView(before);
+    }
+    if (textFont) DeleteObject(textFont);
+    textFont = font;
+    EnableWindow(smaller, size > kMinNoteSize);
+    EnableWindow(larger, size < kMaxNoteSize);
+}
+
+void Notepad::create(HWND parent, HFONT font, const Settings& settings, UINT dpi) {
     owner = parent;
-    wrapping = wrapLines;
+    wrapping = settings.wordWrap;
+    pendingView = settings.noteView;
     margin = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_OWNERDRAW, 0, 0, 0, 0,
                            parent, controlId(Margin), nullptr, nullptr);
-    createEdit(font, body);
+    setFont(font, settings.noteSize, dpi);
+    createEdit(textFont, settings.note);
     refresh();
     // Pick a stable color per logical line for this session. Skip nearby
     // hues on the category wheel, even when two wrapped paragraphs touch.
@@ -66,41 +106,48 @@ void Notepad::createEdit(HFONT font, const std::wstring& body) {
     SendMessageW(edit, EM_SETLIMITTEXT, kMaxNoteLength, 0);
     SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
     SetWindowSubclass(edit, editorProc, 1, reinterpret_cast<DWORD_PTR>(this));
+    bars.attachEditor(edit, owner);
+    ShowWindow(edit, SW_SHOWNA);
 }
 
 void Notepad::layout(RECT area, UINT dpi) {
+    for (HWND h : {wrap, smaller, larger, clear, margin, bars.host()})
+        ShowWindow(h, open ? SW_SHOWNA : SW_HIDE);
+    if (!open) {
+        // Keep the text position independent of changes to the hidden
+        // browser's viewport and player height.
+        pendingView = view();
+        pending = true;
+        return;
+    }
     const int gap = MulDiv(10, dpi, 96), stripe = MulDiv(4, dpi, 96);
     const int height = std::max(1, int(area.bottom - area.top) - gap * 2);
     MoveWindow(margin, 0, area.top + gap, stripe, height, TRUE);
-    MoveWindow(edit, gap, area.top + gap, std::max(1, int(area.right) - gap), height, TRUE);
-    for (HWND h : {wrap, clear, edit, margin}) ShowWindow(h, open ? SW_SHOWNA : SW_HIDE);
-    if (open) InvalidateRect(margin, nullptr, FALSE);
+    viewport = {gap, area.top + gap, area.right, area.top + gap + height};
+    currentDpi = dpi;
+    bars.layout(viewport, dpi);
+    if (pending) {
+        pending = false;
+        restoreView(pendingView);
+    }
+    InvalidateRect(margin, nullptr, FALSE);
 }
 
 void Notepad::rewrap(bool enabled) {
     if (wrapping == enabled) return;
     // The multiline EDIT control determines soft wrapping at creation.
     const auto body = text();
-    const auto font = reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0));
-    DWORD start{}, end{};
-    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
-    const auto first = SendMessageW(edit, EM_LINEINDEX, SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0), 0);
-    RECT bounds{};
-    GetWindowRect(edit, &bounds);
-    MapWindowPoints(nullptr, owner, reinterpret_cast<POINT*>(&bounds), 2);
+    const auto before = view();
     changing = true;
     wrapping = enabled;
     HWND old = edit;
-    createEdit(font, body);
-    MoveWindow(edit, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top, FALSE);
-    SendMessageW(edit, EM_SETSEL, start, end);
-    const auto top = SendMessageW(edit, EM_LINEFROMCHAR, first, 0);
-    SendMessageW(edit, EM_LINESCROLL, 0, top - SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0));
-    ShowWindow(edit, SW_SHOWNA);
+    bars.detach();
+    createEdit(textFont, body);
+    bars.layout(viewport, currentDpi);
+    restoreView(before);
     DestroyWindow(old);
     changing = false;
     InvalidateRect(wrap, nullptr, FALSE);
-    InvalidateRect(margin, nullptr, FALSE);
 }
 
 void Notepad::refresh() {

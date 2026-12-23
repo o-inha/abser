@@ -413,7 +413,12 @@ struct App {
         if (!ready)
             return;
         rememberWidths();
-        if (notes.edit) store.settings.note = notes.text();
+        rememberView();
+        store.settings.notepadOpen = notes.open;
+        if (notes.edit) {
+            store.settings.note = notes.text();
+            store.settings.noteView = notes.view();
+        }
         WINDOWPLACEMENT placement{sizeof(placement)};
         if (GetWindowPlacement(window, &placement)) {
             auto r = placement.rcNormalPosition;
@@ -965,31 +970,41 @@ struct App {
             audio.togglePause();
         updateAudio();
     }
-    struct Anchor {
-        std::wstring path;
-        int index = -1, offset = 0;
-        bool tiles = false;
-    } refreshAnchor;
-    struct TabState {
-        std::wstring folder, selected;
-        Anchor anchor;
-        std::unordered_set<std::wstring> expanded;
-    };
-    std::array<TabState, 3> tabs;
+    using Anchor = ScrollAnchor;
+    Anchor refreshAnchor;
+    bool viewReady = false;
+
+    BrowserView& activeView() { return store.settings.views[static_cast<size_t>(store.settings.mode)]; }
+    void rememberView() {
+        if (notes.open || loading || !viewReady || folder.empty()) return;
+        auto& tab = activeView();
+        if (tab.folder != folder) tab = {};
+        tab.folder = folder;
+        tab.anchor = captureTopAnchor();
+        const auto* file = entry(selected());
+        tab.selected = file ? file->path : L"";
+        // Keep dormant descendants of collapsed folders. They are read only
+        // if their parent is reopened, never during a scan of a closed branch.
+        for (const auto& f : files) {
+            if (!f.directory) continue;
+            if (sections.nodes[f.section].expanded) tab.expanded.insert(f.path);
+            else tab.expanded.erase(f.path);
+        }
+    }
     Anchor captureAnchor() const {
         if (visible.empty()) return {};
         const bool tiles = thumbnails();
         const int top = ListView_GetTopIndex(list);
         int row = tiles ? grid.centerIndex() : top + ListView_GetCountPerPage(list) / 2;
         row = std::clamp(row, 0, int(visible.size()) - 1);
-        return {entry(row)->path, row, tiles ? grid.itemTop(row) : row - top, tiles};
+        return {entry(row)->path, row, tiles ? grid.itemTop(row) : row - top, tiles, tiles ? 0 : GetScrollPos(list, SB_HORZ)};
     }
     Anchor captureTopAnchor() const {
         if (visible.empty()) return {};
         const bool tiles = thumbnails();
-        const int row = std::clamp(tiles ? grid.range().first : ListView_GetTopIndex(list),
+        const int row = std::clamp(tiles ? grid.range().first : int(std::lround(scrollbars.topRow())),
                                    0, int(visible.size()) - 1);
-        return {entry(row)->path, row, tiles ? grid.itemTop(row) : 0, tiles};
+        return {entry(row)->path, row, tiles ? grid.itemTop(row) : 0, tiles, tiles ? 0 : GetScrollPos(list, SB_HORZ)};
     }
     void restoreAnchor(const Anchor& anchor) {
         if (anchor.index < 0 || visible.empty() || thumbnails() != anchor.tiles) return;
@@ -999,7 +1014,8 @@ struct App {
         if (anchor.tiles)
             grid.restoreTop(row, anchor.offset);
         else
-            ListView_Scroll(list, 0, (row - anchor.offset - ListView_GetTopIndex(list)) * scrollbars.itemHeight());
+            ListView_Scroll(list, anchor.horizontal - GetScrollPos(list, SB_HORZ),
+                            (row - anchor.offset - ListView_GetTopIndex(list)) * scrollbars.itemHeight());
         updatePins();
         scrollbars.refresh();
         priority(true);
@@ -1007,11 +1023,11 @@ struct App {
     void load(const std::wstring& input, bool refresh = false, bool restoreTab = false) {
         if (input.empty())
             return;
-        if (notes.open && !refresh) toggleNotes();
+        if (notes.open && !refresh && !restoreTab) toggleNotes();
         clearFilePress();
         animations.cancel();
         std::unordered_set<std::wstring> reopen;
-        const auto& tab = tabs[static_cast<size_t>(store.settings.mode)];
+        const auto& tab = activeView();
         const bool restore = restoreTab && tab.folder == input;
         refreshAnchor = restore ? tab.anchor : refresh ? captureAnchor() : Anchor{};
         // Video and Image share the layout preference. If that changed since
@@ -1070,14 +1086,17 @@ struct App {
         return false;
     }
     void toggleNotes() {
+        rememberView();
         const bool keep = leavingTab();
         notes.open = !notes.open;
         if (!keep) transport = idleTransport();
         updateModeButtons();
         layout(*this);
+        if (!notes.open && viewReady && activeView().folder == folder) restoreAnchor(activeView().anchor);
         lastAnimationTick = 0;
         animationTick();
         SetFocus(focusView());
+        dirty();
     }
     void toggleWrap() {
         auto& enabled = store.settings.wordWrap;
@@ -1095,15 +1114,8 @@ struct App {
             SetFocus(browser());
             return;
         }
-        if (!loading && !folder.empty()) {
-            auto& tab = tabs[static_cast<size_t>(store.settings.mode)];
-            tab = {};
-            tab.folder = folder;
-            tab.anchor = captureTopAnchor();
-            if (auto f = entry(selected())) tab.selected = f->path;
-            for (const auto& f : files)
-                if (f.directory && sections.nodes[f.section].expanded) tab.expanded.insert(f.path);
-        }
+        rememberView();
+        viewReady = false;
         const bool keep = leavingTab();
         notes.open = false;
         store.settings.mode = mode;
@@ -2329,7 +2341,8 @@ void updateTips(App& a, bool initial) {
     tooltip(a.window, a.play, tr::playTip(), initial);
     tooltip(a.window, a.path, tr::pathTip(), initial);
     tooltip(a.window, a.notes.tab, tr::notepad(), initial);
-    tooltip(a.window, a.notes.wrap, tr::wrapTip(), initial);
+    tooltip(a.window, a.notes.smaller, tr::smallerText(), initial);
+    tooltip(a.window, a.notes.larger, tr::largerText(), initial);
     if (initial)
         for (int i = 0; i < int(kCategoryCount); ++i)
             tooltip(a.window, a.filters[i], tr::colors[i](), true);
@@ -2937,7 +2950,7 @@ void setFonts(App& a) {
                               CLEARTYPE_QUALITY,
                               DEFAULT_PITCH,
                               tr::isJapanese() ? L"Yu Gothic UI" : L"Segoe UI");
-    if (a.notes.edit) SendMessageW(a.notes.edit, WM_SETFONT, reinterpret_cast<WPARAM>(a.font), TRUE);
+    if (a.notes.edit) a.notes.setFont(a.font, a.store.settings.noteSize, a.dpi);
     for (HWND child : {a.path, a.search, a.list, a.volume, a.play})
         SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(a.font), TRUE);
     SendMessageW(ListView_GetHeader(a.list), WM_SETFONT, reinterpret_cast<WPARAM>(a.smallFont), TRUE);
@@ -2965,8 +2978,12 @@ void layout(App& a) {
     for (HWND control : {a.calendarButton, a.search}) ShowWindow(control, a.notes.open ? SW_HIDE : SW_SHOWNA);
     if (a.notes.open) {
         for (HWND control : {a.clearSearch, a.dateChip, a.nameSort, a.dateSort, a.extraSort}) ShowWindow(control, SW_HIDE);
-        MoveWindow(a.notes.wrap, p, a.scale(38), w - 2 * p - a.scale(84), bh, TRUE);
-        MoveWindow(a.notes.clear, w - p - a.scale(80), a.scale(38), a.scale(80), bh, TRUE);
+        const int right = w - p, clearWidth = a.scale(tr::isJapanese() ? 76 : 66);
+        const int group = right - clearWidth - a.scale(8) - 2 * bh;
+        MoveWindow(a.notes.wrap, p, a.scale(38), group - p - a.scale(4), bh, TRUE);
+        MoveWindow(a.notes.smaller, group, a.scale(38), bh, bh, TRUE);
+        MoveWindow(a.notes.larger, group + bh + a.scale(2), a.scale(38), bh, bh, TRUE);
+        MoveWindow(a.notes.clear, right - clearWidth, a.scale(38), clearWidth, bh, TRUE);
     } else a.layoutHeadings(true);
     MoveWindow(a.calendarButton, w - p - bh, a.scale(38), bh, bh, TRUE);
     MoveWindow(a.mute, p, h - a.scale(36), a.scale(24), a.scale(24), TRUE);
@@ -3014,6 +3031,8 @@ void changeLanguage(App& a, bool japanese) {
     SetWindowTextW(a.locations, tr::locations());
     SetWindowTextW(a.notes.tab, tr::notepad());
     SetWindowTextW(a.notes.wrap, tr::wordWrap());
+    SetWindowTextW(a.notes.smaller, tr::smallerText());
+    SetWindowTextW(a.notes.larger, tr::largerText());
     a.notes.refresh();
     SetWindowTextW(a.imagePopup, tr::previewWindow());
     SetWindowTextW(a.mute, a.store.settings.muted ? tr::unmute() : tr::mute());
@@ -3053,6 +3072,13 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
     if (d.CtlID == Notepad::Margin) {
         a.notes.drawMargin(dc, r);
         return;
+    } else if (d.CtlID == Notepad::Smaller || d.CtlID == Notepad::Larger) {
+        fill(dc, r, pressed ? SELECTED : SURFACE);
+        const auto color = IsWindowEnabled(d.hwndItem) ? TEXT : OUTLINE;
+        const int x = r.right / 2, y = r.bottom / 2, radius = a.scale(5);
+        line(dc, x - radius, y, x + radius + 1, y, color, a.scale(1));
+        if (d.CtlID == Notepad::Larger)
+            line(dc, x, y - radius, x, y + radius + 1, color, a.scale(1));
     } else if (d.CtlID == Notepad::Wrap || d.CtlID == Notepad::Clear) {
         SelectObject(dc, a.font);
         if (d.CtlID == Notepad::Wrap) {
@@ -3064,6 +3090,12 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
             else { InflateRect(&box, -1, -1); fill(dc, box, BG); }
             r.left += a.scale(21);
             textDraw(dc, tr::wordWrap(), r, TEXT);
+            // Keep keyboard focus on the checkbox, never invert the label.
+            if (focused && !(d.itemState & ODS_NOFOCUSRECT)) {
+                InflateRect(&box, 1, 1);
+                DrawFocusRect(dc, &box);
+            }
+            return;
         } else {
             const bool undo = a.notes.undoable();
             const auto ink = !IsWindowEnabled(a.notes.clear) ? OUTLINE : undo ? ACCENT : TEXT;
@@ -3395,7 +3427,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->photos = button(ID_IMAGE, tr::image());
         a->notes.tab = button(Notepad::Tab, tr::notepad());
         a->notes.wrap = button(Notepad::Wrap, tr::wordWrap());
+        a->notes.smaller = button(Notepad::Smaller, tr::smallerText());
+        a->notes.larger = button(Notepad::Larger, tr::largerText());
         a->notes.clear = button(Notepad::Clear, tr::clear());
+        a->notes.open = a->store.settings.notepadOpen;
         a->transport = a->idleTransport();
         a->gear = button(ID_SETTINGS, tr::settings());
         a->imagePopup = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, L"STATIC", tr::previewWindow(),
@@ -3525,6 +3560,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                            a->photos,
                            a->notes.tab,
                            a->notes.wrap,
+                           a->notes.smaller,
+                           a->notes.larger,
                            a->notes.clear,
                            a->gear})
             SetWindowSubclass(child, ButtonProc, 1, 0);
@@ -3544,7 +3581,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                                      nullptr);
         updateTips(*a, true);
         setFonts(*a);
-        a->notes.create(hwnd, a->font, a->store.settings.note, a->store.settings.wordWrap);
+        a->notes.create(hwnd, a->font, a->store.settings, a->dpi);
         a->scrollbars.attach(a->list, hwnd);
         a->scrollbars.onPaintRows([a](HDC dc, RECT view, int first, int y, int h) {
             drawScrollingRows(*a, dc, view, first, y, h);
@@ -3572,7 +3609,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         SetTimer(hwnd, TIMER_UI, 33, nullptr);
         if (!a->store.settings.lastFolder.empty()) {
             SetWindowTextW(a->path, a->store.settings.lastFolder.c_str());
-            a->load(a->store.settings.lastFolder);
+            a->load(a->store.settings.lastFolder, false, true);
         }
         return 0;
     }
@@ -3673,8 +3710,17 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return 0;
         case Notepad::Wrap:
             a->toggleWrap();
-            SetFocus(a->notes.wrap);
+            SetFocus(a->notes.edit);
             return 0;
+        case Notepad::Smaller:
+        case Notepad::Larger: {
+            auto& size = a->store.settings.noteSize;
+            size = std::clamp(size + (id == Notepad::Larger ? 1 : -1), kMinNoteSize, kMaxNoteSize);
+            a->notes.setFont(a->font, size, a->dpi);
+            SetFocus(a->notes.edit);
+            a->dirty();
+            return 0;
+        }
         case Notepad::Clear:
             a->notes.clearOrUndo();
             a->dirty();
@@ -3889,6 +3935,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             if (n.loaded) {
                 for (auto& item : result->result.files) {
                     a->sections.attach(item, section);
+                    const auto& view = a->activeView();
+                    if (item.directory && view.folder == a->folder && view.expanded.count(item.path)) {
+                        auto& child = a->sections.nodes[item.section];
+                        child.expanded = child.loading = true;
+                        a->worker->expand(item.section, item.path);
+                    }
                     if (!item.directory)
                         item.category = a->store.category(item.path);
                     a->files.push_back(std::move(item));
@@ -3920,6 +3972,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             ListView_Scroll(a->list, -GetScrollPos(a->list, SB_HORZ), 0);
         }
         a->folder = result->result.folder;
+        a->viewReady = true;
         a->store.settings.remember(a->folder);
         a->store.settings.visit(a->folder);
         a->refreshLabels();
@@ -4205,6 +4258,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         LocalFree(argv);
     std::wstring error;
     application.store.load(&error);
+    if (!startupFolder.empty()) application.store.settings.notepadOpen = false;
     tr::japanese = application.store.settings.japanese;
     application.jobs.setCacheFolder(application.cacheDirectory());
     if (!error.empty())
@@ -4259,7 +4313,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
         application.load(startupFolder);
     ShowWindow(window, show);
     UpdateWindow(window);
-    SetFocus(application.browser());
+    SetFocus(application.focusView());
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         auto& a = application;
@@ -4293,14 +4347,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 continue;
             }
             if (a.notes.open && focus != a.path) {
-                if (msg.wParam == 'W' && (ctrl || focus != a.notes.edit) && GetKeyState(VK_MENU) >= 0) {
-                    if (!(msg.lParam & (1L << 30))) {
-                        const bool typing = focus == a.notes.edit;
-                        a.toggleWrap();
-                        SetFocus(typing ? a.notes.edit : a.notes.wrap);
-                    }
-                    continue;
-                }
                 if (focus == a.notes.edit && !(ctrl && (msg.wParam == 'O' || msg.wParam == 'L'))) {
                     if (msg.wParam == VK_ESCAPE) SetFocus(a.notes.tab);
                     else if (ctrl && msg.wParam == 'A') SendMessageW(focus, EM_SETSEL, 0, -1);
