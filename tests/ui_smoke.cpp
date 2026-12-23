@@ -529,6 +529,8 @@ std::string readText(const std::filesystem::path& path) {
     return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
 }
 
+void testFolderShortcuts(HWND window, HWND path);
+
 int testShutdown(const std::filesystem::path& executable) {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / (L"Abser exit " + std::to_wstring(GetCurrentProcessId()) +
@@ -541,9 +543,9 @@ int testShutdown(const std::filesystem::path& executable) {
     for (int i = 0; i < 32; ++i) makeWave(root / (std::to_wstring(i) + L".wav"));
     for (int i = 0; i < 4; ++i) makeVideo(root / (std::to_wstring(i) + L".mp4"));
     const auto metadata = root / L"settings.txt";
-    enum Scenario { startup, audio, animation, drag };
-    for (auto scenario : {startup, audio, animation, drag}) {
-        const char* names[] = {"startup", "audio playback", "frame extraction", "native drag"};
+    enum Scenario { startup, audio, animation, drag, folderDialogs };
+    for (auto scenario : {startup, audio, animation, drag, folderDialogs}) {
+        const char* names[] = {"startup", "audio playback", "frame extraction", "native drag", "folder picker test"};
         std::cout << "Closing during " << names[scenario] << std::endl;
         std::ofstream(metadata) << "ABSER 1\nS mode " << (scenario == animation ? 1 : 0) << '\n';
         Process child;
@@ -562,6 +564,10 @@ int testShutdown(const std::filesystem::path& executable) {
             focusControl(child.window, childControl(child.window, 112));
             waitFor([&] { return SendMessageW(child.window, WM_APP + 5, 34, 0); },
                     "No animated frame extraction started", 10000);
+        } else if (scenario == folderDialogs) {
+            waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 32; }, "Missing folder fixtures");
+            focusControl(child.window, list);
+            testFolderShortcuts(child.window, childControl(child.window, kPath));
         } else if (scenario != startup) {
             waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 32; }, "Missing audio fixtures");
             focusControl(child.window, list);
@@ -794,6 +800,8 @@ int run(const std::filesystem::path& executable) {
     // Previously selected final index must not be used against the new empty model.
     openByEnter(process, path, list, empty, 0);
     openByEnter(process, path, list, audio, kFixtureCount);
+    require(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) < 0,
+            "An old selection leaked through a different folder");
 
     // All fixture files start unassigned. Its checkbox must hide/reveal all rows.
     HWND unassigned = GetDlgItem(process.window, kFilter);
@@ -2343,7 +2351,6 @@ int run(const std::filesystem::path& executable) {
     require(controlText(childControl(cleared.window, 128)).empty() &&
             !IsWindowEnabled(childControl(cleared.window, 127)) &&
             controlText(childControl(cleared.window, 127)) == L"Clear", "Undo survived closing Abser");
-    testFolderShortcuts(cleared.window, childControl(cleared.window, kPath));
     PostMessageW(cleared.window, WM_CLOSE, 0, 0);
     require(WaitForSingleObject(cleared.info.hProcess, 8000) == WAIT_OBJECT_0, "Final restart failed to close");
     for (const auto& file : std::filesystem::directory_iterator(audio))

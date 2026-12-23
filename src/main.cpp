@@ -1034,7 +1034,9 @@ struct App {
         if (restore) savedSelection = tab.selected;
         else if (auto f = entry(selected()))
             savedSelection = f->path;
-        if (!restoreTab && !running()) stop();
+        // A tab scan must not reset either engine. Explicitly opening a
+        // directory in the player's own browser still starts a fresh list.
+        if (!restoreTab && (transport == idleTransport() || !running())) stop();
         generation = worker->request(input, store, std::move(reopen));
         InvalidateRect(window, nullptr, FALSE);
     }
