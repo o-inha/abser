@@ -55,7 +55,7 @@ namespace {
 using namespace abser;
 using namespace abser::ui;
 constexpr UINT WM_SCAN = WM_APP + 1, WM_DURATION = WM_APP + 2, WM_AUDIO = WM_APP + 3, WM_AUDIO_READY = WM_APP + 4,
-               WM_QUERY_AUDIO = WM_APP + 5, WM_REORDER = WM_APP + 7, WM_RENAME_FILE = WM_APP + 8;
+               WM_QUERY_AUDIO = WM_APP + 5, WM_BROWSE = WM_APP + 6, WM_REORDER = WM_APP + 7, WM_RENAME_FILE = WM_APP + 8;
 constexpr UINT TIMER_UI = 1, TIMER_SAVE = 2, TIMER_CHECK = 3;
 constexpr int ID_PATH = 101, ID_CALENDAR = 102, ID_LIST = 103, ID_VOLUME = 104, ID_PLAY = 105, ID_FILTER = 200;
 constexpr int ID_MUTE = 106, ID_LOCATIONS = 107, ID_AUDIO = 108, ID_VIDEO = 109, ID_SEARCH = 110, ID_SETTINGS = 111,
@@ -328,6 +328,8 @@ struct App {
     PlayerView videoView{store.settings.videoSize};
     Grid grid;
     Popup popup;
+    DWORD locationsClickTime{};
+    POINT locationsClickPoint{};
     Calendar calendar;
     DateFilter dates;
     float effectiveVolume() const { return store.settings.muted ? 0.f : store.settings.volume; }
@@ -1202,7 +1204,7 @@ struct App {
             s.saved.erase(s.saved.begin() + index);
         updateBookmark(index < 0);
         dirty();
-        SetFocus(browser());
+        SetFocus(focusView());
     }
     POINT below(HWND control, bool alignLeft = false) const {
         RECT r{};
@@ -1296,7 +1298,7 @@ struct App {
             },
             [this](const Option& item, int remove) {
                 if (item.id == 2) {
-                    PostMessageW(window, WM_APP + 6, 0, 0);
+                    PostMessageW(window, WM_BROWSE, 0, 0);
                     return false;
                 }
                 if (item.id == 3 || item.id == 4) {
@@ -2343,7 +2345,7 @@ void updateTips(App& a, bool initial) {
 LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
     auto& a = *app;
     if (hwnd == a.path && msg == WM_LBUTTONDBLCLK) {
-        PostMessageW(a.window, WM_APP + 6, 0, 0);
+        PostMessageW(a.window, WM_BROWSE, 0, 0);
         return 0;
     }
     if ((msg == WM_PAINT || msg == WM_PRINTCLIENT) && GetFocus() != hwnd) {
@@ -2377,10 +2379,23 @@ LRESULT CALLBACK ButtonProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         return 1;
     const int id = GetDlgCtrlID(hwnd);
     const auto& mode = app->store.settings;
-    if (id == ID_LOCATIONS && message == WM_LBUTTONDBLCLK) {
-        app->popup.close(false);
-        PostMessageW(app->window, WM_APP + 6, 0, 0);
-        return 0;
+    if (id == ID_LOCATIONS && (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK)) {
+        // The first click activates a separate popup, so Windows can deliver
+        // a second DOWN instead of DBLCLK. Keep single-click menus immediate.
+        const DWORD now = GetMessageTime();
+        const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        const auto previous = app->locationsClickPoint;
+        if (message == WM_LBUTTONDBLCLK ||
+            (app->locationsClickTime && now - app->locationsClickTime <= GetDoubleClickTime() &&
+             2 * std::abs(pt.x - previous.x) <= GetSystemMetrics(SM_CXDOUBLECLK) &&
+             2 * std::abs(pt.y - previous.y) <= GetSystemMetrics(SM_CYDOUBLECLK))) {
+            app->locationsClickTime = 0;
+            app->popup.close(false);
+            PostMessageW(app->window, WM_BROWSE, 0, 0);
+            return 0;
+        }
+        app->locationsClickTime = now;
+        app->locationsClickPoint = pt;
     }
     if (!app->notes.open && ((id == ID_AUDIO && mode.audio()) || (id == ID_VIDEO && mode.video()) ||
                              (id == ID_IMAGE && mode.image()))) {
@@ -3320,7 +3335,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->setColumns();
         a->dirty();
         return 0;
-    case WM_APP + 6:
+    case WM_BROWSE:
         a->browse();
         return 0;
     case WM_CREATE: {

@@ -672,6 +672,8 @@ void testNotepad(HWND window, HWND list, const std::filesystem::path& metadata) 
     const auto background = stripe(0), first = stripe(sampleNote.find(L"Opening")), second = stripe(sampleNote.find(L"Try"));
     const auto tail = stripe(sampleNote.find(L"drip."));
     ReleaseDC(margin, dc);
+    if (first == background || second == background || first != tail || first == second)
+        std::cerr << "Wrap pixels " << background << ", " << first << ", " << tail << ", " << second << '\n';
     require(first != background && second != background && first == tail && first != second,
             "Wrap markers were missing or did not distinguish consecutive paragraphs");
     key(editor(), VK_ESCAPE);
@@ -854,8 +856,8 @@ int run(const std::filesystem::path& executable) {
         button(active);
         waitFor([&] { return count() == before && !query(14); }, "Refresh retained a deleted file");
     };
-    testFolderShortcuts(process.window, path);
     testNotepad(process.window, list, metadata);
+    testFolderShortcuts(process.window, path);
     testRefresh(108, audio / L"take1.wav");
     focusControl(process.window, list);
     for (auto test : {std::pair<int, int>{'D', 4}, {'D', -4}, {'N', 2}, {'N', -2}, {'N', 2}}) {
