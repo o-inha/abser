@@ -941,13 +941,17 @@ int run(const std::filesystem::path& executable) {
     require(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) < 0,
             "An old selection leaked through a different folder");
 
-    // All fixture files start unassigned. Its checkbox must hide/reveal all rows.
-    HWND unassigned = GetDlgItem(process.window, kFilter);
-    require(unassigned != nullptr, "Unassigned colour filter is missing");
-    SendMessageW(unassigned, BM_CLICK, 0, 0);
-    waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 0; }, "Unassigned filter did not hide files");
-    SendMessageW(unassigned, BM_CLICK, 0, 0);
-    waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == kFixtureCount; }, "Unassigned filter did not restore files");
+    // With no tags yet, both ends of the all-colours toggle show the entire folder.
+    HWND allColors = GetDlgItem(process.window, kFilter);
+    auto check = [&](int index) { return SendMessageW(GetDlgItem(process.window, kFilter + index), BM_GETCHECK, 0, 0); };
+    require(allColors && controlText(allColors) == L"Toggle all categories" && check(0) == BST_CHECKED,
+            "The first checkbox is not the all-categories control");
+    SendMessageW(allColors, BM_CLICK, 0, 0);
+    for (int i = 0; i <= 10; ++i) require(check(i) == BST_UNCHECKED, "Clear all left a colour selected");
+    require(SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == kFixtureCount, "Clear all hid uncategorized files");
+    SendMessageW(allColors, BM_CLICK, 0, 0);
+    for (int i = 0; i <= 10; ++i) require(check(i) == BST_CHECKED, "Select all missed a colour");
+    require(SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == kFixtureCount, "Select all hid uncategorized files");
 
     auto button = [&](int id) {
         HWND handle = childControl(process.window, id);
@@ -1006,6 +1010,11 @@ int run(const std::filesystem::path& executable) {
         button(active);
         waitFor([&] { return count() == before && !query(14); }, "Refresh retained a deleted file");
     };
+    require(query(11, 0), "All-colors tooltip missing");
+    SendMessageW(allColors, WM_RBUTTONUP, 0, MAKELPARAM(8, 9));
+    PopupMenu unexpected{process.info.dwProcessId};
+    EnumWindows(findPopupMenu, reinterpret_cast<LPARAM>(&unexpected));
+    require(!unexpected.window, "The all-colors checkbox still offers category renaming");
     testNotepad(process.window, list, metadata);
     testRefresh(108, audio / L"take1.wav");
     focusControl(process.window, list);
@@ -1019,10 +1028,10 @@ int run(const std::filesystem::path& executable) {
     key(list, 'P');
     waitFor([&] { return query(28); }, "P did not restore auto-pause");
     key(list, 'C');
-    waitFor([&] { return !IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3; },
+    waitFor([&] { return !IsWindowVisible(allColors) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3; },
             "C did not hide both the category row and column");
     key(list, 'C');
-    waitFor([&] { return IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4; },
+    waitFor([&] { return IsWindowVisible(allColors) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4; },
             "C did not restore categories");
     HWND filter = childControl(process.window, 110);
     HWND clearSearch = childControl(process.window, 122);
@@ -1031,7 +1040,7 @@ int run(const std::filesystem::path& executable) {
     require(filter && clearSearch && !IsWindowVisible(clearSearch), "Empty search box should hide its clear button");
     focusControl(process.window, filter);
     key(filter, 'C');
-    waitFor([&] { return SendMessageW(filter, WM_GETTEXTLENGTH, 0, 0) == 1 && IsWindowVisible(unassigned); },
+    waitFor([&] { return SendMessageW(filter, WM_GETTEXTLENGTH, 0, 0) == 1 && IsWindowVisible(allColors); },
             "Category shortcut intercepted text in the search box");
     SendMessageW(filter, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"x"));
     require(count() == kFixtureCount && IsWindowVisible(clearSearch), "One character should show X without filtering");
@@ -1203,10 +1212,10 @@ int run(const std::filesystem::path& executable) {
     menuClick(settings, 25);
     require(!query(22), "Temporary thumbnail retrieval did not disable");
     menuClick(settings, 5);
-    require(!IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
+    require(!IsWindowVisible(allColors) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
             "Settings failed to hide categories");
     menuClick(settings, 5);
-    require(IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4,
+    require(IsWindowVisible(allColors) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 4,
             "Settings failed to restore categories");
     dismiss(settings);
     focusControl(process.window, list);
@@ -1220,9 +1229,9 @@ int run(const std::filesystem::path& executable) {
     clickScreen(firstCat);
     HWND popup = getPopup();
     captureWindow(popup, L"ui-smoke-menu.bmp");
-    menuClick(popup, 1);
+    menuClick(popup, 0);
     waitFor([&] { return !IsWindow(popup); }, "Category click did not dismiss menu");
-    SendMessageW(unassigned, BM_CLICK, 0, 0);
+    button(kFilter + 1);
     try {
         waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == 1; },
                 "Red assignment was not applied by the native menu");
@@ -1234,7 +1243,7 @@ int run(const std::filesystem::path& executable) {
     }
     RedrawWindow(process.window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
     captureWindow(process.window, L"ui-smoke-category.bmp");
-    SendMessageW(unassigned, BM_CLICK, 0, 0);
+    button(kFilter + 1);
     waitFor([&] { return SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) == kFixtureCount; },
             "Assigned and unassigned files did not restore together");
 
@@ -1247,13 +1256,19 @@ int run(const std::filesystem::path& executable) {
     clickScreen(cat);
     pumpFor(80);
     require(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == prior, "Tagging started a different file");
-    button(kFilter);
-    require(count() == 2, "Left-click did not reuse the most recent category");
-    button(kFilter);
+    button(kFilter + 1);
+    require(count() == 2 && check(0) == BST_INDETERMINATE, "Left-click did not reuse the most recent category");
+    button(kFilter + 1);
     clickScreen(cat);
     waitFor([&] { return query(21, 1) == 0; }, "Tagged swatch did not clear to unassigned");
     clickScreen(cat);
     waitFor([&] { return query(21, 1) == 1; }, "Clearing a swatch forgot the last colour");
+    SendMessageW(list, WM_RBUTTONUP, 0, MAKELPARAM(MulDiv(65, dpi, 96), (otherRow.top + otherRow.bottom) / 2));
+    HWND categoryMenu = getPopup();
+    menuClick(categoryMenu, 10);
+    waitFor([&] { return query(21, 1) == 0; }, "Remove category did not clear the tag");
+    clickScreen(cat);
+    waitFor([&] { return query(21, 1) == 1; }, "Removing a tag forgot the last color");
     auto renameFile = [&](const wchar_t* name, bool cancel, bool collision = false) {
         RECT cell = remoteRect(process, list, LVM_GETITEMRECT, 1, {LVIR_BOUNDS, 0, 0, 0});
         SendMessageW(list, WM_RBUTTONUP, 0, MAKELPARAM(MulDiv(65, dpi, 96), (cell.top + cell.bottom) / 2));
@@ -1292,18 +1307,48 @@ int run(const std::filesystem::path& executable) {
         SendInput(1, &keyEvent, sizeof(keyEvent));
         pumpFor(90);
     };
-    button(kFilter + 2);
-    const auto oldMask = query(5);
-    for (WORD modifier : {VK_CONTROL, VK_SHIFT, VK_MENU}) {
-        modifierClick(modifier, childControl(process.window, kFilter + 1));
-        require(count() == 2 && query(5) == 2, "Modifier click did not solo the chosen colour");
-        modifierClick(modifier, childControl(process.window, kFilter + 1));
-        if (query(5) != oldMask)
-            std::cerr << "Modifier " << modifier << " mask " << query(5) << " expected " << oldMask << " count "
-                      << count() << "\n";
-        require(count() == kFixtureCount && query(5) == oldMask, "Ending solo did not restore the previous filters");
+    auto orange = childControl(process.window, kFilter + 2);
+    auto plainClick = [&](HWND target) {
+        RECT bounds{};
+        GetWindowRect(target, &bounds);
+        clickScreen({(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2});
+        pumpFor(80);
+    };
+    plainClick(allColors);
+    require(count() == kFixtureCount - 2 && !query(5) && check(0) == BST_UNCHECKED,
+            "Clearing all colors should leave only the uncategorized rows");
+    captureWindow(process.window, L"ui-smoke-uncategorized.bmp");
+    plainClick(red);
+    require(count() == 2 && query(5) == 2 && check(0) == BST_INDETERMINATE,
+            "Normal click did not isolate red");
+    plainClick(red);
+    require(count() == kFixtureCount - 2 && !query(5), "Second click did not restore uncategorized only");
+    plainClick(allColors);
+    require(count() == kFixtureCount && check(0) == BST_CHECKED, "Select all missed tagged or untagged files");
+    modifierClick(VK_SHIFT, orange);
+    const auto partial = query(5);
+    require(count() == 2 && partial == (2046 ^ 4) && check(0) == BST_INDETERMINATE &&
+            check(1) == BST_CHECKED && check(2) == BST_UNCHECKED,
+            "Shift-click did not exclude just orange and hide untagged files");
+    captureWindow(process.window, L"ui-smoke-partial-categories.bmp");
+    plainClick(orange);
+    require(!count() && query(5) == 4, "An empty color unexpectedly showed uncategorized files");
+    plainClick(red);
+    plainClick(red);
+    require(count() == 2 && query(5) == partial, "Switching solo lost the prior combination");
+    modifierClick(VK_SHIFT, orange);
+    require(count() == kFixtureCount && check(0) == BST_CHECKED, "Rechecking the last color hid untagged files");
+    plainClick(red);
+    modifierClick(VK_SHIFT, orange);
+    require(query(5) == 6 && count() == 2, "Shift did not extend the isolated set");
+    plainClick(allColors);
+    require(count() == kFixtureCount && check(0) == BST_CHECKED, "Clicking the dash did not restore all colors");
+    for (WORD modifier : {VK_CONTROL, VK_MENU}) {
+        modifierClick(modifier, red);
+        require(count() == 2 && query(5) == 2, "Existing Ctrl/Alt color shortcut broke");
+        modifierClick(modifier, red);
+        require(count() == kFixtureCount && check(0) == BST_CHECKED, "Ending solo did not restore all colors");
     }
-    button(kFilter + 2);
 
     HWND vertical = nullptr;
     waitFor(
@@ -1427,7 +1472,7 @@ int run(const std::filesystem::path& executable) {
     HWND cols = getPopup();
     captureWindow(cols, L"ui-smoke-columns.bmp");
     menuClick(cols, 0);
-    require(!IsWindowVisible(unassigned) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
+    require(!IsWindowVisible(allColors) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
             "Column menu did not hide Cat");
     menuClick(cols, 0);
     dismiss(cols);

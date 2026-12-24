@@ -14,9 +14,15 @@
 
 namespace abser {
 
-// Category zero is unassigned; the ten named colour categories are 1..10.
+// Keep the stored colour IDs 1..10. Zero means no tag and has no filter bit.
 constexpr unsigned kCategoryCount = 11;
-constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 1u;
+constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 2u;
+
+constexpr bool categoryVisible(int category, uint16_t mask) {
+    mask &= kAllCategories;
+    if (category == 0) return mask == 0 || mask == kAllCategories;
+    return category > 0 && category < int(kCategoryCount) && (mask & (1u << category));
+}
 constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
 constexpr int kMaxNoteLength = 10000, kMinNoteSize = 9, kMaxNoteSize = 36;
 constexpr int kMaxThumbnailDelay = 9999;

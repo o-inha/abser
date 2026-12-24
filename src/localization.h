@@ -74,6 +74,7 @@ inline constexpr Text keyGuide{
         L"Ctrl+F: Search  ·  Ctrl+L: Path  ·  P: Auto-pause  ·  C: Categories  ·  N: Sort filename  ·  "
         L"D: Sort date  ·  B: Details / Thumbnails  ·  A: Animated thumbnails  ·  "
         L"F5 / Ctrl+R: Refresh  ·  Ctrl+F5 / Shift+F5: Clear cache & refresh  ·  "
+        L"Click a color to isolate it  ·  Shift+click to toggle it  ·  "
         L"Drag to Explorer to copy  ·  Shift+drag to move  ·  "
         L"Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  "
         L"Left/right, Home/End, PgUp/PgDn: Thumbnail navigation",
@@ -81,6 +82,7 @@ inline constexpr Text keyGuide{
         L"L リピート  ·  ↑ ↓ ファイル選択  ·  ＋/－ プレビューの拡大・縮小  ·  Ctrl+N 新規ウィンドウ  ·  Ctrl+F 検索  ·  Ctrl+L パス  ·  "
         L"P 自動一時停止  ·  C カテゴリー  ·  N ファイル名順  ·  D 更新日時順  ·  B 詳細・サムネイル  ·  A アニメーション  ·  "
         L"F5 / Ctrl+R 更新  ·  Ctrl+F5 / Shift+F5 キャッシュを削除して更新  ·  "
+        L"色をクリックでその色だけ表示  ·  Shift＋クリックで個別に切り替え  ·  "
         L"エクスプローラーにドラッグでコピー  ·  Shift＋ドラッグで移動  ·  "
         L"Enter フォルダーの展開・決定  ·  Esc 停止・プレビューを閉じる  ·  "
         L"← →、Home、End、PgUp、PgDn サムネイル間を移動"};
@@ -249,8 +251,13 @@ inline constexpr Text noImages{L"No image files in this folder", L"このフォ�
 inline constexpr Text noVideos{L"No video files in this folder", L"このフォルダーには動画がありません"};
 inline constexpr Text noAudio{L"No audio files in this folder", L"このフォルダーには音声ファイルがありません"};
 inline constexpr Text columns[] = {cat, filename, duration, dateModified, preview, status};
+inline constexpr Text toggleAllCategories{L"Toggle all categories", L"すべてのカテゴリーの選択と解除"};
+inline constexpr Text allCategoriesTip{
+    L"Select or clear all colors. Clear all to show only uncategorized files.",
+    L"すべての色を選択または解除します。すべて解除すると未分類のファイルだけが表示されます。"};
+inline constexpr Text removeCategory{L"Remove category", L"カテゴリーを解除"};
 inline constexpr Text colors[] = {
-    {L"Unassigned", L"未分類"}, {L"Red", L"赤"}, {L"Orange", L"オレンジ"}, {L"Yellow", L"黄"},
+    {L"", L""}, {L"Red", L"赤"}, {L"Orange", L"オレンジ"}, {L"Yellow", L"黄"},
     {L"Lime", L"黄緑"}, {L"Green", L"緑"}, {L"Cyan", L"水色"}, {L"Blue", L"青"},
     {L"Violet", L"紫"}, {L"Pink", L"ピンク"}, {L"Sand", L"ベージュ"}
 };

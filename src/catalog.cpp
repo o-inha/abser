@@ -299,7 +299,9 @@ void readSetting(std::istringstream& line, Settings& settings) {
     } else if (name == "ascending") {
         if (readNumber(line, n) && (n == 0 || n == 1)) settings.ascending = n != 0;
     } else if (name == "mask") {
-        if (readNumber(line, n) && n >= 0 && n <= kAllCategories) settings.categoryMask = static_cast<uint16_t>(n);
+        // Old masks also stored an independent "unassigned" bit at position zero.
+        if (readNumber(line, n) && n >= 0 && n <= (kAllCategories | 1))
+            settings.categoryMask = static_cast<uint16_t>(n & kAllCategories);
     } else if (name.size() == 4 && name.compare(0, 3, "col") == 0 && name[3] >= '0' && name[3] <= '5') {
         if (readNumber(line, n) && n >= 16 && n <= 16384) settings.columnWidths[name[3] - '0'] = n;
     } else {
@@ -347,7 +349,7 @@ bool MetadataStore::load(std::wstring* error) {
                 unsigned category;
                 std::string path, label;
                 if ((line >> category >> std::quoted(path) >> std::quoted(label)) && onlyWhitespace(line) &&
-                    category < kCategoryCount && !path.empty() && !label.empty()) {
+                    category > 0 && category < kCategoryCount && !path.empty() && !label.empty()) {
                     const auto key = categoryKey(wide(path));
                     auto name = trim(wide(label));
                     if (!key.empty() && !name.empty() && name.size() <= 128 && name.find_first_of(L"\r\n") == name.npos)
@@ -606,7 +608,7 @@ CategoryLabels MetadataStore::labelsFor(const std::wstring& folder) const {
 }
 
 void MetadataStore::setLabel(const std::wstring& folder, int category, const std::wstring& name) {
-    if (category < 0 || category >= int(kCategoryCount)) return;
+    if (category <= 0 || category >= int(kCategoryCount)) return;
     auto key = categoryKey(folder);
     if (key.empty()) return;
     std::wstring value = trim(name);
@@ -899,8 +901,7 @@ std::vector<FileEntry> filterFiles(const std::vector<FileEntry>& files, uint16_t
     std::vector<FileEntry> filtered;
     filtered.reserve(files.size());
     for (const auto& file : files)
-        if (file.category >= 0 && file.category < static_cast<int>(kCategoryCount) &&
-            (categoryMask & (1u << file.category))) filtered.push_back(file);
+        if (file.directory || categoryVisible(file.category, categoryMask)) filtered.push_back(file);
     return filtered;
 }
 

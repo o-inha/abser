@@ -130,7 +130,7 @@ void testMetadataRoundtrip(const fs::path& root) {
     metadata.settings.lastFolder = asWide(root) + L"/日本語/äänet";
     metadata.settings.sortColumn = SortColumn::Modified;
     metadata.settings.ascending = false;
-    metadata.settings.categoryMask = (1u << 0) | (1u << 10);
+    metadata.settings.categoryMask = 1u << 10;
     std::wstring error;
     require(metadata.save(&error) && error.empty(), "Metadata save failed");
     MetadataStore loaded(state);
@@ -223,6 +223,13 @@ void testDamagedMetadata(const fs::path& root) {
     require(loaded.settings.volume == 0.8f && loaded.settings.windowWidth == 380 &&
                 loaded.settings.categoryMask == kAllCategories && loaded.settings.sortColumn == SortColumn::Name,
             "Out-of-range settings were accepted");
+    for (int old : {0, 1, 2, 3, 5, 2046, 2047}) {
+        std::ofstream append(state, std::ios::binary | std::ios::app);
+        append << "S mask " << old << "\nL 0 \"folder\" \"old unassigned label\"\n";
+        append.close();
+        require(loaded.load() && loaded.settings.categoryMask == (old & 2046) && loaded.labelsFor(L"folder")[0].empty(),
+                "Obsolete bit or label corrupted existing colour selections");
+    }
     writeText(state, "INVALID FILE\nC 3 \"valid.wav\"\n");
     std::wstring error;
     require(!loaded.load(&error) && !error.empty() && loaded.category(file) == 4,
@@ -301,11 +308,32 @@ void testSortingAndFiltering() {
     require(files[0].duration == 5.0 && files.back().duration < 0, "Unknown durations should stay last when reversed");
     sortFiles(files, SortColumn::Modified, false);
     require(files.front().modified == 500 && files.back().modified == 100, "Date sort failed");
-    const auto filtered = filterFiles(files, (1u << 0) | (1u << 10));
-    require(filtered.size() == 2 && filtered[0].category == 10 && filtered[1].category == 0,
-            "Category filtering lost order or selected incorrect categories");
-    require(filterFiles(files, 0).empty() && filterFiles(files, kAllCategories).size() == files.size(),
-            "All/none filtering failed");
+    const auto filtered = filterFiles(files, (1u << 2) | (1u << 10));
+    require(filtered.size() == 3 && filtered[0].category == 2 && filtered[1].category == 2 &&
+            filtered[2].category == 10, "Partial selection included an uncategorized file or changed order");
+    const auto untagged = filterFiles(files, 0);
+    require(untagged.size() == 1 && untagged.front().category == 0 &&
+            filterFiles(files, kAllCategories).size() == files.size(), "All/none filtering failed");
+
+    // Every combination of the ten actual colours, including both extremes.
+    Settings settings;
+    for (unsigned selected = 0; selected < 1024; ++selected) {
+        settings.categoryMask = static_cast<uint16_t>(selected << 1);
+        for (int color = 0; color <= 10; ++color) {
+            FileEntry file;
+            file.category = color;
+            const bool show = color ? (selected & (1u << (color - 1))) != 0 : selected == 0 || selected == 1023;
+            require(matches(file, settings, L"") == show, "Unexpected category visibility");
+        }
+        CategoryFilter filter;
+        for (int color = 1; color <= 10; ++color) {
+            const auto prior = settings.categoryMask;
+            filter.click(settings, color, true);
+            require(settings.categoryMask == (prior ^ (1u << color)), "Shift changed another colour");
+            filter.click(settings, color, true);
+            require(settings.categoryMask == prior, "Repeated Shift did not restore the selection");
+        }
+    }
     require(naturalCompare(L"take99999999999999999999999", L"take100000000000000000000000") < 0,
             "Natural sorting overflowed a long number");
     require(naturalCompare(L"take99999999999999999999998", L"take99999999999999999999999") < 0,
@@ -493,15 +521,31 @@ void testBrowser(const fs::path& root) {
                 !matches(scan.files[1], s, L"p2"),
             "Search failed");
     CategoryFilter filter;
-    s.categoryMask = 7;
-    filter.click(s, 3, true);
-    require(s.categoryMask == 8, "Solo failed");
-    filter.click(s, 5, true);
+    s.categoryMask = 6;
+    filter.click(s, 3, false);
+    require(s.categoryMask == 8, "Plain click did not isolate the colour");
+    filter.click(s, 5, false);
     require(s.categoryMask == 32, "Changing solo failed");
-    filter.click(s, 5, true);
-    require(s.categoryMask == 7, "Unsolo did not restore exact mask");
+    filter.click(s, 5, false);
+    require(s.categoryMask == 6, "Unsolo did not restore exact mask");
     filter.click(s, 0, false);
-    require(!matches(scan.files[0], s, L""), "Unassigned not hidden");
+    require(s.categoryMask == kAllCategories && matches(scan.files[0], s, L""), "Partial to all failed");
+    filter.click(s, 0, false);
+    require(!s.categoryMask && matches(scan.files[0], s, L""), "Clearing all must keep untagged files");
+    filter.click(s, 4, false);
+    filter.click(s, 4, false);
+    require(!s.categoryMask, "Second click did not restore the untagged view");
+    filter.click(s, 4, false);
+    filter.click(s, 3, true);
+    require(s.categoryMask == 24 && filter.solo == -1, "Shift did not extend the isolated set");
+    filter.click(s, 3, true);
+    filter.click(s, 4, false);
+    require(s.categoryMask == kAllCategories, "Selecting the only checked colour left the view stuck");
+    filter.click(s, 4, false);
+    filter.click(s, 0, false);
+    require(s.categoryMask == kAllCategories && filter.solo == -1, "Select all kept a stale solo state");
+    filter.click(s, 1, true);
+    require(!matches(scan.files[0], s, L""), "Uncategorized files must be hidden in partial selections");
     require(visibleColumns(s, false).size() == 4 && visibleColumns(s, true).size() == 5, "Unexpected audio columns");
     s.columns &= ~1u;
     require(matches(scan.files[0], s, L""), "Hidden categories still filter files");

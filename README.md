@@ -106,9 +106,10 @@ For two main purposes:
 
   ## Categories, columns and thumbnails
 
-  - Press **C** to show or hide categories. Click a coloured square to clear the tag. Click an unassigned square to apply the last colour, or to open the picker if you have yet to choose a colour. Right-click to choose another colour.
+  - Press **C** to show or hide categories. Click a coloured square to clear the tag. Click an unassigned square to apply the last colour, or to open the picker if you have yet to choose a colour. Right-click to choose another colour or **Remove category**.
   - Right-click a filename and choose **Rename** to edit it in place. The extension stays outside the initial selection. Press **Enter** to save or **Escape** to cancel. The tag follows the renamed file. Renaming a file being previewed stops its playback.
-  - Click the colour filters to toggle them. Hold **Alt**, **Ctrl** or **Shift** and click a colour to isolate it. Repeat to restore the previous combination.
+  - Click a colour in the filter bar to show just that colour. Click it again to restore your previous selection. **Shift+click** adds or removes one colour without changing the others.
+  - The first checkbox controls all ten colours. Clear it to see only uncategorized files. Check it to show all files. A dash means some colours are selected. Click the dash to select all. Uncategorized files are hidden while the selection is partial.
   - Right-click a filter in the colour bar to name it for the current folder. Press **Enter** or click the tick to save, **Escape** to cancel, or clear the field and save to restore the colour name. Hover over a filter to see its name. All three modes share names within the same folder.
   - Right-click a Details heading to show or hide columns. Filename stays visible. Hiding Cat also hides the filter row and temporarily bypasses category filters. Your tags and previous filters are preserved.
   - All folders default to **Filename ↑** and remember your selected sort. Click a heading to sort and click again to reverse. If the active heading is hidden, its name and direction appear beside Search in Details or between the two headings in Thumbnails. Press **N** for Filename or **D** for Date modified in either view. Press the same key again to reverse the order. Drag a Details heading horizontally to move the column, or drag its edge to resize it. Abser remembers the column order and widths. **Alt**, **Ctrl** or **Shift** plus a click on Filename or Date modified switches which end of the text stays visible.

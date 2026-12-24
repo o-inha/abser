@@ -8,18 +8,26 @@ namespace abser {
 struct CategoryFilter {
     int solo = -1;
     uint16_t previous = kAllCategories;
-    void click(Settings& settings, int category, bool modified) {
-        const auto bit = static_cast<uint16_t>(1u << category);
-        if (!modified) {
-            settings.categoryMask ^= bit;
+    void click(Settings& settings, int category, bool shift) {
+        if (category < 0 || category >= int(kCategoryCount)) return;
+        auto& mask = settings.categoryMask;
+        if (category == 0) {
+            mask = mask == kAllCategories ? 0 : kAllCategories;
             solo = -1;
-        } else if (solo == category) {
-            settings.categoryMask = previous;
+            return;
+        }
+        const auto bit = static_cast<uint16_t>(1u << category);
+        if (shift) {
+            mask ^= bit;
+            solo = -1;
+        } else if (mask == bit) {
+            // A single colour can also come from Shift-clicks or an older
+            // saved filter. In that case there is no previous solo to undo.
+            mask = solo == category && previous != bit ? previous : kAllCategories;
             solo = -1;
         } else {
-            if (solo < 0)
-                previous = settings.categoryMask;
-            settings.categoryMask = bit;
+            if (solo < 0) previous = mask;
+            mask = bit;
             solo = category;
         }
     }
@@ -52,7 +60,7 @@ inline void moveColumn(Settings& s, const std::vector<SortColumn>& visible, int 
 }
 
 inline bool matches(const FileEntry& file, const Settings& settings, const std::wstring& foldedQuery) {
-    return (file.directory || !settings.categories() || (settings.categoryMask & (1u << file.category))) &&
+    return (file.directory || !settings.categories() || categoryVisible(file.category, settings.categoryMask)) &&
            (foldedQuery.size() < 2 || file.searchName.find(foldedQuery) != std::wstring::npos);
 }
 

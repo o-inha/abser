@@ -272,7 +272,7 @@ struct App {
         return awaiting.empty() && (playback.state == AudioState::Playing || playback.state == AudioState::Loading);
     }
     HWND focusView() const { return notes.open ? notes.edit : browser(); }
-    HWND window{}, path{}, calendarButton{}, list{}, volume{}, play{}, tooltip{}, filters[11]{};
+    HWND window{}, path{}, calendarButton{}, list{}, volume{}, play{}, tooltip{}, filters[kCategoryCount]{};
     HFONT font{}, smallFont{};
     HBRUSH bgBrush{}, panelBrush{};
     HIMAGELIST rowImages{};
@@ -1228,7 +1228,8 @@ struct App {
     void refreshLabels() {
         categoryLabels = store.labelsFor(folder);
         SendMessageW(tooltip, TTM_POP, 0, 0);
-        for (int i = 0; i < int(kCategoryCount); ++i) {
+        SetWindowTextW(filters[0], tr::toggleAllCategories());
+        for (int i = 1; i < int(kCategoryCount); ++i) {
             auto& name = categoryLabels[i];
             if (name.empty())
                 name = tr::colors[i]();
@@ -1242,7 +1243,7 @@ struct App {
         }
     }
     void renameCategory(int category) {
-        if (folder.empty() || loading)
+        if (!category || folder.empty() || loading)
             return;
         const auto target = folder;
         auto point = below(filters[category]);
@@ -1733,9 +1734,11 @@ struct App {
             scale(214),
             [this, active, menu] {
                 Popup::Items items;
-                if (store.settings.categories())
-                    for (int i = 0; i < 11; ++i)
+                if (store.settings.categories()) {
+                    for (int i = 1; i < int(kCategoryCount); ++i)
                         items.push_back({Option::Color, categoryLabels[i], i, active == i});
+                    if (active) items.push_back({Option::RemoveCategory, tr::removeCategory()});
+                }
                 if (menu) items.push_back({Option::RenameFile, tr::rename()});
                 return items;
             },
@@ -2343,8 +2346,9 @@ void updateTips(App& a, bool initial) {
     tooltip(a.window, a.notes.tab, tr::notepad(), initial);
     tooltip(a.window, a.notes.smaller, tr::smallerText(), initial);
     tooltip(a.window, a.notes.larger, tr::largerText(), initial);
+    tooltip(a.window, a.filters[0], tr::allCategoriesTip(), initial);
     if (initial)
-        for (int i = 0; i < int(kCategoryCount); ++i)
+        for (int i = 1; i < int(kCategoryCount); ++i)
             tooltip(a.window, a.filters[i], tr::colors[i](), true);
     tooltip(a.window, a.mute, tr::muteTip(), initial);
     tooltip(a.window, a.locations, tr::locationsTip(), initial);
@@ -2387,6 +2391,10 @@ LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWO
         InvalidateRect(hwnd, nullptr, FALSE);
     return result;
 }
+int filterCheck(uint16_t mask, int index) {
+    if (index) return (mask & (1u << index)) ? BST_CHECKED : BST_UNCHECKED;
+    return mask == kAllCategories ? BST_CHECKED : mask ? BST_INDETERMINATE : BST_UNCHECKED;
+}
 LRESULT CALLBACK ButtonProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR) {
     if (message == WM_ERASEBKGND)
         return 1;
@@ -2414,6 +2422,8 @@ LRESULT CALLBACK ButtonProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         }
     }
     if (id >= ID_FILTER && id < ID_FILTER + int(kCategoryCount)) {
+        if (message == BM_GETCHECK)
+            return filterCheck(mode.categoryMask, id - ID_FILTER);
         if (message == WM_RBUTTONDOWN)
             return 0;
         if (message == WM_RBUTTONUP || message == WM_CONTEXTMENU) {
@@ -2987,8 +2997,8 @@ void layout(App& a) {
     } else a.layoutHeadings(true);
     MoveWindow(a.calendarButton, w - p - bh, a.scale(38), bh, bh, TRUE);
     MoveWindow(a.mute, p, h - a.scale(36), a.scale(24), a.scale(24), TRUE);
-    const int cell = std::min(a.scale(27), (w - 2 * p) / 11);
-    for (int i = 0; i < 11; ++i) {
+    const int cell = std::min(a.scale(27), (w - 2 * p) / int(kCategoryCount));
+    for (int i = 0; i < int(kCategoryCount); ++i) {
         MoveWindow(a.filters[i], p + i * cell, a.scale(67), cell - 1, a.scale(26), TRUE);
         ShowWindow(a.filters[i], !a.notes.open && s.categories() ? SW_SHOWNA : SW_HIDE);
     }
@@ -3106,12 +3116,15 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
             r.left = pad + a.scale(22);
             textDraw(dc, label, r, ink);
         }
-    } else if (d.CtlID >= ID_FILTER && d.CtlID < ID_FILTER + 11) {
+    } else if (d.CtlID >= ID_FILTER && d.CtlID < ID_FILTER + kCategoryCount) {
         int i = d.CtlID - ID_FILTER;
-        bool active = (a.store.settings.categoryMask & (1u << i)) != 0;
+        const int check = filterCheck(a.store.settings.categoryMask, i);
         RECT s{r.left + a.scale(4), r.top + a.scale(5), r.left + a.scale(19), r.top + a.scale(20)};
-        swatch(dc, s, i, active);
-        if (active) {
+        swatch(dc, s, i, i == 0 || check == BST_CHECKED);
+        if (check == BST_INDETERMINATE) {
+            const int mid = (s.top + s.bottom) / 2;
+            line(dc, s.left + a.scale(3), mid, s.right - a.scale(3), mid, TEXT, a.scale(2));
+        } else if (check == BST_CHECKED) {
             COLORREF c = i ? BG : TEXT;
             int x = s.left, y = s.top;
             line(dc, x + a.scale(3), y + a.scale(7), x + a.scale(6), y + a.scale(10), c, a.scale(1));
@@ -3501,8 +3514,8 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         SetWindowTheme(ListView_GetHeader(a->list), L"", L"");
         SetWindowSubclass(a->list, ListProc, 1, 0);
         SetWindowSubclass(ListView_GetHeader(a->list), HeaderProc, 1, 0);
-        for (int i = 0; i < 11; ++i) {
-            std::wstring label = tr::showCategory(tr::colors[i]());
+        for (int i = 0; i < int(kCategoryCount); ++i) {
+            std::wstring label = i ? tr::showCategory(tr::colors[i]()) : tr::toggleAllCategories();
             a->filters[i] = CreateWindowW(L"BUTTON",
                                           label.c_str(),
                                           WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
@@ -3514,10 +3527,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                                           reinterpret_cast<HMENU>(static_cast<INT_PTR>(ID_FILTER + i)),
                                           nullptr,
                                           nullptr);
-            SendMessageW(a->filters[i],
-                         BM_SETCHECK,
-                         (a->store.settings.categoryMask & (1u << i)) ? BST_CHECKED : BST_UNCHECKED,
-                         0);
         }
         a->play = CreateWindowW(L"BUTTON",
                                 tr::playPause(),
@@ -3766,9 +3775,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             SetFocus(a->focusView());
             return 0;
         }
-        if (id >= ID_FILTER && id < ID_FILTER + 11) {
+        if (id >= ID_FILTER && id < ID_FILTER + int(kCategoryCount)) {
             int i = id - ID_FILTER;
-            a->filter.click(a->store.settings, i, modifiedClick());
+            a->filter.click(a->store.settings, i, GetKeyState(VK_SHIFT) < 0);
             for (auto button : a->filters)
                 InvalidateRect(button, nullptr, FALSE);
             a->rebuild(false);
@@ -4111,7 +4120,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             ti.uId = reinterpret_cast<UINT_PTR>(a->filters[lParam]);
             ti.lpszText = text;
             SendMessageW(a->tooltip, TTM_GETTEXTW, 512, reinterpret_cast<LPARAM>(&ti));
-            return text[0] && a->categoryLabels[lParam] == text;
+            return text[0] && (lParam ? a->categoryLabels[lParam] == text : std::wstring(text) == tr::allCategoriesTip());
         }
         if (wParam == 5)
             return a->store.settings.categoryMask;
