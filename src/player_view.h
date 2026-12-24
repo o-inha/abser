@@ -14,6 +14,7 @@ class PlayerView {
     void create(HWND owner, VideoPlayer& player);
     void hide();
     void toggle();
+    void setAlwaysOnTop(bool enabled);
     void place(RECT box, RECT clip, RECT picture, bool docked, bool synced, int maxHeight, UINT dpi);
     void tick(const AudioSnapshot& state);
     bool enlarged() const { return expanded; }

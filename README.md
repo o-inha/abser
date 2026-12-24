@@ -17,6 +17,8 @@ For two main purposes:
   - You can open one folder in all, or a different folder in each.
   - Audio folder is always displayed as file list (no thumbs).
   - Video/image files are displayed as large thumbnails, or optionally as compact file list.
+- Keep playing audio or video in the bottom player while switching tabs.
+- Use the fourth tab as an autosaved Notepad.
 - Save favourite folders.
   - 10 most recent folders are also auto-saved. 
 - Auto-play media on select (click or browse up/down by arrow keys)
@@ -57,7 +59,15 @@ For two main purposes:
 
   - **Audio** supports WAV/WAVE, AIFF/AIFC (PCM and floating point), MP3, FLAC and Ogg Vorbis.
   - **Video** uses Windows Media Foundation. MP4 with H.264 is the recommended format. Abser also lists MOV, M4V, MKV, AVI, WMV, WebM and other common video containers. Playback and thumbnail support depend on the codecs available in Windows. No video codecs are bundled.
-  - **Image** uses the full window for browsing. Click or use the arrow keys to select a picture, tag it or drag it to another app. Video and Image share the Thumbnails and Details layout settings. Image mode hides playback controls and the Duration column. Abser lists JPEG, PNG, GIF, BMP, TIFF, WebP, HEIC, AVIF and several camera RAW formats, among others. Thumbnails depend on the handlers installed in Windows.
+  - **Image** uses the full window for browsing. Click or use the arrow keys to select a picture, tag it or drag it to another app. Video and Image share the Thumbnails and Details layout settings. Image mode hides the Duration column and keeps the controls visible while a track or video is playing. Abser lists JPEG, PNG, GIF, BMP, TIFF, WebP, HEIC, AVIF and several camera RAW formats, among others. Thumbnails depend on the handlers installed in Windows.
+
+  ## Switching tabs and taking notes
+
+  Audio and video keep playing as you switch tabs, including Notepad. The bottom player stays available until you choose another file. Selecting an image stops playback. A paused or finished player can reset when you switch tabs.
+
+  - Click the **Notepad** icon beside Image or press **4** in the browser. The note is shared across folders and saved automatically on this computer. It holds up to 10,000 UTF-16 code units. A line break or some emoji count as two.
+  - **Word wrap** starts on. A colored bar groups the rows of each wrapped line. Use the checkbox to turn wrapping on or off. The **−** and **+** buttons adjust only the note text. Abser remembers the text size, caret and scroll position.
+  - **Clear** becomes **Undo** until you restore the note, type something new or close the window. Closing the window saves the note as it stands and discards the undo history.
 
   ## Language and appearance
 
@@ -67,21 +77,21 @@ For two main purposes:
 
   ## Folders and search
 
-  - Paste a path and press **Enter**, or use the stacked folders menu for **Open directory…**, **Save this location**, saved folders and the last ten distinct locations. Hover an entry and click its trash icon to remove it from that list. Your folders stay on disk.
+  - Double-click the path or the Open button to choose a folder directly. You can also paste a path and press **Enter**, or single-click Open for **Open directory…**, **Save this location**, saved folders and the last ten distinct locations. Hover an entry and click its trash icon to remove it from that list. Your folders stay on disk.
   - **Separate audio/video/image paths** is on by default. Each mode remembers the last folder you opened in it. Turn it off in Settings to share one folder.
   - Turn on **Show subfolders** to see a full-width row for each folder. Click the row or press **Enter** on it to expand or collapse its contents in place. You can open several folders, including nested ones. A folder heading stays at the top as you scroll through its contents. Click the pinned heading to collapse that section.
   - Abser reads a folder when you expand it and keeps its contents until you change or refresh the root folder. The active Audio, Video or Image button shows a refresh arrow. Click it or press **F5** or **Ctrl+R** to refresh the folder. Abser reopens expanded sections, including nested ones, and keeps the file near the centre of your view in place when possible. Subfolders expand/collapse in place without changing the root.
-  - Search filters filenames as soon as you type two characters. Click **×** at the right of the search field to clear the text and keep your other filters. Use the calendar to add any combination of inclusive date and time limits. Choose **Created**, **Modified** (local time) or **Filename**. The latter reads names such as `2024-04-28 13.41.03.mp4` and `20260417_183312.mp4`. A filename without a readable timestamp is excluded when that information is required.
+  - Search filters filenames as soon as you type two characters. The **DATE** chip appears at the right of the search field while a date or time filter is active. Click it to edit or clear that filter. The **×** button moves to the left of the chip and clears only the search text. Use the calendar to add any combination of inclusive date and time limits. Choose **Created**, **Modified** (local time) or **Filename**. The latter reads names such as `2024-04-28 13.41.03.mp4` and `20260417_183312.mp4`. A filename without a readable timestamp is excluded when that information is required.
   - Click a date field and pick a day or type **YYYY-MM-DD**. Times apply every day. A start of **20:00** alone finds evening files, and **22:00** through **02:00** spans midnight. Choose **Apply** or press **Enter**. **Clear** removes the date and time filter.
   - **Ctrl+N** opens another instance in the current folder. **Ctrl+L** focuses the path, **Ctrl+O** opens the folder chooser, **Ctrl+F** focuses search and **F5** or **Ctrl+R** refreshes. You can also drop a folder or file onto the window.
 
   ## Preview
 
-  - Press **1**, **2** or **3** to switch to Audio, Video or Image. Each tab remembers its scroll position, selection and expanded subfolders while the window is open. Press **Ctrl+D** to save the current folder (without removing an existing bookmark).
+  - Press **1**, **2** or **3** to switch to Audio, Video or Image. Each tab remembers its scroll position, selection and expanded subfolders across restarts. Abser reopens the last active tab, including Notepad, without starting playback. When a file is added above your view, Abser keeps the same file at the top if possible. Press **Ctrl+D** to save the current folder (without removing an existing bookmark).
 
-  - In Audio or Video, click a file or use **Up/Down** to start playback. In a grid, **Left/Right** step through individual files and **Up/Down** move by row. The previous selection stays faintly highlighted.
+  - In Audio or Video, click a file or use **Up/Down** to start playback. In a grid, **Left/Right** step through individual files and **Up/Down** move by row. In Video Thumbnails, the selected clip turns a softer cyan on mouse-down and stays highlighted even when paused, stopped or online-only. The previous selection appears in gray.
   - **Space** pauses, resumes or replays a finished file. **Escape** stops while browsing, or clears the active search field.
-  - Press **+** or **−** to switch between normal size and the last enlarged video size. Both keys work the same way, including on the numeric keypad. The first enlargement uses **Large preview max**.
+  - Press **+** or **−** to switch between normal size and the last enlarged video size. Both keys work the same way, including on the numeric keypad. The first enlargement uses **Large preview max**. Enable **Always on top** just below it to keep the enlarged video above other apps. The main browser and normal-size player keep their usual window order. Auto-pause can still pause the video when you switch apps.
   - The waveform is generated after audio starts. Click it to seek or drag to scrub. Seeking while paused keeps the audio paused.
   - **Video player location** defaults to **Auto**. Video plays in its thumbnail until you scroll it out of view, then the same player docks above the controls. Scroll back to return it to the grid. Choose **Bottom** to keep the player below the list even when the thumbnail is visible.
   - **Click playing video** applies to the inline, docked and enlarged player. **Toggle Size** (default) enlarges or collapses the video. **Toggle Pause** pauses and resumes it in place. A click-paused player stays visible so you can click it again.
@@ -92,13 +102,14 @@ For two main purposes:
   - Abser remembers both your normal or enlarged view and your last enlarged height across replays, video changes and app restarts. The thumbnail and bottom player share the same preference. Each video keeps its aspect ratio. Abser fits the picture within **Large preview max**, the monitor work area and the remembered size without overwriting your preference.
   - **Details** uses the bottom player while a video is active. The bottom player matches the video's aspect ratio. In settings, select **longest side** (default), **height** or **width** under **Large preview max**, then drag the slider or type a value and press **Enter**. The default is 320 px, adjustable from 96 to 1080 px at 100% display scaling. Both video and image previews stay proportional and fit the chosen dimension.
   - Click or drag on the volume bar. Click the speaker or press **M** to mute or restore the previous level. Audio and video share the volume setting.
-  - Drag a file to Explorer or another app. Windows negotiates copy, move or link with the destination. Moving far enough to start a drag pauses the preview. Releasing inside the file area without ever leaving resumes playback. Once the pointer leaves the file area, playback stays paused even if the drop is cancelled. Drag the body of the docked or enlarged video player to transfer the actual playing file without locating its row. Drops back onto the same Abser window cannot change the path. Copy and cancel leave the list alone; a completed move removes just that file and preserves scroll position and expanded subfolders wherever possible. Switching apps also pauses playback by default. Toggle it with **P** or in the gear menu.
+  - Drag a file to a folder in File Explorer to **copy** it. Hold **Shift** when you drop it to **move** it. Press or release Shift during the drag to change the action, or press **Esc** to cancel. Other apps choose how to handle the drop. Moving far enough to start a drag pauses the preview. Releasing inside the file area without ever leaving resumes playback. Once the pointer leaves the file area, playback stays paused even if the drop is cancelled. Drag the body of the docked or enlarged video player to transfer the actual playing file without locating its row. Drops back onto the same Abser window cannot change the path. Copy and cancel leave the list alone. A completed move removes just that file and preserves scroll position and expanded subfolders wherever possible. Switching apps also pauses playback by default. Toggle it with **P** or in the gear menu.
 
   ## Categories, columns and thumbnails
 
-  - Press **C** to show or hide categories. Click a coloured square to clear the tag. Click an unassigned square to apply the last colour, or to open the picker if you have yet to choose a colour. Right-click to choose another colour.
+  - Press **C** to show or hide categories. Click a coloured square to clear the tag. Click an unassigned square to apply the last colour, or to open the picker if you have yet to choose a colour. Right-click to choose another colour or **Remove category**.
   - Right-click a filename and choose **Rename** to edit it in place. The extension stays outside the initial selection. Press **Enter** to save or **Escape** to cancel. The tag follows the renamed file. Renaming a file being previewed stops its playback.
-  - Click the colour filters to toggle them. Hold **Alt**, **Ctrl** or **Shift** and click a colour to isolate it. Repeat to restore the previous combination.
+  - Click a colour in the filter bar to show just that colour. Click it again to restore your previous selection. **Shift+click** adds or removes one colour without changing the others.
+  - The first checkbox controls all ten colours. Clear it to see only uncategorized files. Check it to show all files. A dash means some colours are selected. Click the dash to select all. Uncategorized files are hidden while the selection is partial.
   - Right-click a filter in the colour bar to name it for the current folder. Press **Enter** or click the tick to save, **Escape** to cancel, or clear the field and save to restore the colour name. Hover over a filter to see its name. All three modes share names within the same folder.
   - Right-click a Details heading to show or hide columns. Filename stays visible. Hiding Cat also hides the filter row and temporarily bypasses category filters. Your tags and previous filters are preserved.
   - All folders default to **Filename ↑** and remember your selected sort. Click a heading to sort and click again to reverse. If the active heading is hidden, its name and direction appear beside Search in Details or between the two headings in Thumbnails. Press **N** for Filename or **D** for Date modified in either view. Press the same key again to reverse the order. Drag a Details heading horizontally to move the column, or drag its edge to resize it. Abser remembers the column order and widths. **Alt**, **Ctrl** or **Shift** plus a click on Filename or Date modified switches which end of the text stays visible.
@@ -131,7 +142,7 @@ For two main purposes:
   Abser saves static cloud thumbnails and video duration information under `%LOCALAPPDATA%\Abser\Thumbnails`, including previews obtained while the files were already synced. Making a file online-only leaves this cache available across restarts, even with auto-retrieval off. The path, size and modification time must still match. Older versions may have displayed previews without saving them, so some files may need to be retrieved once. Abser periodically trims the cache to 256 MiB.
 
   - **Settings → Cache** shows the size of the saved previews and duration data. **Clear** removes them for all folders. Previews already on screen can remain in memory. Browsing or automatic retrieval can refill the cache.
-  - Right-click the active **Refresh** button and choose **Clear cache & refresh** to clear just the current folder and reload its list. Subfolders keep their caches.
+  - Right-click the active **Refresh** button and choose **Clear cache & refresh**, or press **Ctrl+F5** or **Shift+F5**. Each clears just the current folder’s cache and reloads its list. Subfolders keep their caches.
   - Both commands leave your media files, settings, saved locations and category labels alone.
 
   ## Data and performance

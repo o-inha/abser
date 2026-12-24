@@ -6,6 +6,19 @@ namespace abser::ui {
 static Gdiplus::Color tintColor(COLORREF color, BYTE opacity = 255) {
     return Gdiplus::Color(opacity, GetRValue(color), GetGValue(color), GetBValue(color));
 }
+void pill(HDC dc, RECT box, COLORREF color) {
+    using namespace Gdiplus;
+    Graphics g(dc);
+    g.SetSmoothingMode(SmoothingModeAntiAlias);
+    g.SetPixelOffsetMode(PixelOffsetModeHalf);
+    const int d = box.bottom - box.top;
+    GraphicsPath shape;
+    shape.AddArc(int(box.left), int(box.top), d, d, 90, 180);
+    shape.AddArc(int(box.right) - d, int(box.top), d, d, -90, 180);
+    shape.CloseFigure();
+    SolidBrush brush(tintColor(color));
+    g.FillPath(&brush, &shape);
+}
 void badge(HDC dc, RECT box) {
     Gdiplus::Graphics g(dc);
     g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -59,6 +72,19 @@ void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
     case Icon::Refresh:
         g.DrawArc(&pen, 3, 3, 18, 18, 17.f, 311.f);
         stroke({{20, 2}, {20, 8}, {14, 8}});
+        break;
+    case Icon::Notepad:
+        g.DrawRectangle(&pen, 4, 4, 16, 17);
+        for (int x : {8, 12, 16}) g.DrawLine(&pen, x, 2, x, 6);
+        stroke({{8, 10}, {16, 10}});
+        stroke({{8, 14}, {16, 14}});
+        stroke({{8, 18}, {12, 18}});
+        break;
+    case Icon::Undo:
+        stroke({{9, 3}, {3, 9}, {9, 15}});
+        stroke({{3, 9}, {15, 9}});
+        g.DrawArc(&pen, 10, 9, 11, 11, -90.f, 180.f);
+        stroke({{15, 20}, {10, 20}});
         break;
     case Icon::Music:
         stroke({{8, 17}, {8, 6}, {20, 3}, {20, 15}});

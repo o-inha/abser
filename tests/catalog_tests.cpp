@@ -113,6 +113,16 @@ void testMetadataRoundtrip(const fs::path& root) {
             reordered.back() == SortColumn::Duration, "Moving the last heading to the start failed");
     auto cloud = visibleColumns(metadata.settings, true);
     require(cloud[2] == SortColumn::Status, "Hidden status column lost its position");
+    require(metadata.settings.wordWrap && metadata.settings.note.empty(), "Unexpected notepad defaults");
+    metadata.settings.note = L"\r\n日本語 ää 😀\r\n\r\nS volume 1\r\nC:\\cut\\\"  \r\n";
+    metadata.settings.wordWrap = false;
+    metadata.settings.noteSize = 21;
+    metadata.settings.notepadOpen = true;
+    metadata.settings.noteView = {5, 37, 8, 12};
+    metadata.settings.views[0] = {L"D:\\音声", L"D:\\音声\\A.wav",
+                                  {L"D:\\音声\\B.wav", 26, 0, false, 96}, {L"D:\\音声\\Folder"}};
+    metadata.settings.views[1] = {L"D:\\Video", L"",
+                                  {L"D:\\Video\\字幕\\A.mp4", 14, -153, true}, {L"D:\\Video\\字幕"}};
     metadata.settings.volume = 0.37f;
     metadata.settings.windowX = -600;
     metadata.settings.windowWidth = 320;
@@ -120,7 +130,7 @@ void testMetadataRoundtrip(const fs::path& root) {
     metadata.settings.lastFolder = asWide(root) + L"/日本語/äänet";
     metadata.settings.sortColumn = SortColumn::Modified;
     metadata.settings.ascending = false;
-    metadata.settings.categoryMask = (1u << 0) | (1u << 10);
+    metadata.settings.categoryMask = 1u << 10;
     std::wstring error;
     require(metadata.save(&error) && error.empty(), "Metadata save failed");
     MetadataStore loaded(state);
@@ -130,6 +140,12 @@ void testMetadataRoundtrip(const fs::path& root) {
     require(std::fabs(loaded.settings.volume - 0.37f) < 0.00001f && loaded.settings.windowX == -600 &&
                 loaded.settings.windowWidth == 320,
             "Window or volume settings did not roundtrip");
+    require(loaded.settings.noteSize == 21 && loaded.settings.notepadOpen &&
+            !(loaded.settings.noteView != metadata.settings.noteView), "Note size, tab or position was lost");
+    for (size_t i = 0; i < metadata.settings.views.size(); ++i)
+        require(!(metadata.settings.views[i] != loaded.settings.views[i]), "Browser view did not round-trip");
+    require(!loaded.settings.wordWrap && loaded.settings.note == metadata.settings.note,
+            "Unicode notes, quotes or hard line breaks failed to round-trip");
     require(loaded.settings.columnOrder == metadata.settings.columnOrder &&
                 loaded.settings.columnWidths == metadata.settings.columnWidths &&
                 loaded.settings.lastFolder == metadata.settings.lastFolder &&
@@ -160,6 +176,8 @@ void testMultipleWindows(const fs::path& root) {
     first.settings.saved = {L"first"};
     first.settings.visit(L"first");
     first.settings.imageFolder = L"pictures";
+    first.settings.views[2].folder = L"pictures";
+    first.settings.views[2].expanded.insert(L"album");
     first.settings.videoSize = {true, 271};
     first.settings.grid = false;
     first.setCategory(L"old", 0);
@@ -169,11 +187,15 @@ void testMultipleWindows(const fs::path& root) {
     second.settings.saved.push_back(L"second");
     second.settings.visit(L"second");
     second.settings.audioFolder = L"music";
+    second.settings.views[0].folder = L"music";
+    second.settings.views[0].anchor = {L"loop.wav", 16};
     second.settings.volume = 0.4f;
     second.setCategory(L"sample.wav", 6);
     second.setLabel(L"shared", 2, L"keep");
     require(second.save() && first.save() && verify.load(), "Could not merge window edits");
     const auto& s = verify.settings;
+    require(s.views[0].anchor.index == 16 && s.views[2].expanded.count(L"album"),
+            "Saving a different tab erased a concurrent view");
     require(s.videoSize.enlarged && s.videoSize.height == 271, "An idle window overwrote the player size");
     require(s.saved == std::vector<std::wstring>{L"first", L"second"} &&
                 s.recent == std::vector<std::wstring>{L"second", L"first", L"initial"} &&
@@ -201,6 +223,13 @@ void testDamagedMetadata(const fs::path& root) {
     require(loaded.settings.volume == 0.8f && loaded.settings.windowWidth == 380 &&
                 loaded.settings.categoryMask == kAllCategories && loaded.settings.sortColumn == SortColumn::Name,
             "Out-of-range settings were accepted");
+    for (int old : {0, 1, 2, 3, 5, 2046, 2047}) {
+        std::ofstream append(state, std::ios::binary | std::ios::app);
+        append << "S mask " << old << "\nL 0 \"folder\" \"old unassigned label\"\n";
+        append.close();
+        require(loaded.load() && loaded.settings.categoryMask == (old & 2046) && loaded.labelsFor(L"folder")[0].empty(),
+                "Obsolete bit or label corrupted existing colour selections");
+    }
     writeText(state, "INVALID FILE\nC 3 \"valid.wav\"\n");
     std::wstring error;
     require(!loaded.load(&error) && !error.empty() && loaded.category(file) == 4,
@@ -279,11 +308,32 @@ void testSortingAndFiltering() {
     require(files[0].duration == 5.0 && files.back().duration < 0, "Unknown durations should stay last when reversed");
     sortFiles(files, SortColumn::Modified, false);
     require(files.front().modified == 500 && files.back().modified == 100, "Date sort failed");
-    const auto filtered = filterFiles(files, (1u << 0) | (1u << 10));
-    require(filtered.size() == 2 && filtered[0].category == 10 && filtered[1].category == 0,
-            "Category filtering lost order or selected incorrect categories");
-    require(filterFiles(files, 0).empty() && filterFiles(files, kAllCategories).size() == files.size(),
-            "All/none filtering failed");
+    const auto filtered = filterFiles(files, (1u << 2) | (1u << 10));
+    require(filtered.size() == 3 && filtered[0].category == 2 && filtered[1].category == 2 &&
+            filtered[2].category == 10, "Partial selection included an uncategorized file or changed order");
+    const auto untagged = filterFiles(files, 0);
+    require(untagged.size() == 1 && untagged.front().category == 0 &&
+            filterFiles(files, kAllCategories).size() == files.size(), "All/none filtering failed");
+
+    // Every combination of the ten actual colours, including both extremes.
+    Settings settings;
+    for (unsigned selected = 0; selected < 1024; ++selected) {
+        settings.categoryMask = static_cast<uint16_t>(selected << 1);
+        for (int color = 0; color <= 10; ++color) {
+            FileEntry file;
+            file.category = color;
+            const bool show = color ? (selected & (1u << (color - 1))) != 0 : selected == 0 || selected == 1023;
+            require(matches(file, settings, L"") == show, "Unexpected category visibility");
+        }
+        CategoryFilter filter;
+        for (int color = 1; color <= 10; ++color) {
+            const auto prior = settings.categoryMask;
+            filter.click(settings, color, true);
+            require(settings.categoryMask == (prior ^ (1u << color)), "Shift changed another colour");
+            filter.click(settings, color, true);
+            require(settings.categoryMask == prior, "Repeated Shift did not restore the selection");
+        }
+    }
     require(naturalCompare(L"take99999999999999999999999", L"take100000000000000000000000") < 0,
             "Natural sorting overflowed a long number");
     require(naturalCompare(L"take99999999999999999999998", L"take99999999999999999999999") < 0,
@@ -450,7 +500,7 @@ void testBrowser(const fs::path& root) {
             "Video enumeration failed");
     require(s.pauseOnBlur && !s.autoSyncFolder && !s.retrieveThumbnails && s.animatedThumbnails && s.previewLimit == PreviewLimit::LongestSide && s.grid && s.truncate && !s.showDate &&
                 !s.perRow && s.previewMaxSize == 320 && s.pauseThumbnails && !s.thumbnailDelay &&
-                !s.videoAtBottom && !s.clickToPause && !s.loopMedia && !s.japanese,
+                !s.previewAlwaysOnTop && !s.videoAtBottom && !s.clickToPause && !s.loopMedia && !s.japanese,
             "View defaults changed");
     require(previewHeightLimit(320, 16. / 9, PreviewLimit::LongestSide) == 180 &&
             previewHeightLimit(320, 3. / 4, PreviewLimit::LongestSide) == 320 &&
@@ -471,15 +521,31 @@ void testBrowser(const fs::path& root) {
                 !matches(scan.files[1], s, L"p2"),
             "Search failed");
     CategoryFilter filter;
-    s.categoryMask = 7;
-    filter.click(s, 3, true);
-    require(s.categoryMask == 8, "Solo failed");
-    filter.click(s, 5, true);
+    s.categoryMask = 6;
+    filter.click(s, 3, false);
+    require(s.categoryMask == 8, "Plain click did not isolate the colour");
+    filter.click(s, 5, false);
     require(s.categoryMask == 32, "Changing solo failed");
-    filter.click(s, 5, true);
-    require(s.categoryMask == 7, "Unsolo did not restore exact mask");
+    filter.click(s, 5, false);
+    require(s.categoryMask == 6, "Unsolo did not restore exact mask");
     filter.click(s, 0, false);
-    require(!matches(scan.files[0], s, L""), "Unassigned not hidden");
+    require(s.categoryMask == kAllCategories && matches(scan.files[0], s, L""), "Partial to all failed");
+    filter.click(s, 0, false);
+    require(!s.categoryMask && matches(scan.files[0], s, L""), "Clearing all must keep untagged files");
+    filter.click(s, 4, false);
+    filter.click(s, 4, false);
+    require(!s.categoryMask, "Second click did not restore the untagged view");
+    filter.click(s, 4, false);
+    filter.click(s, 3, true);
+    require(s.categoryMask == 24 && filter.solo == -1, "Shift did not extend the isolated set");
+    filter.click(s, 3, true);
+    filter.click(s, 4, false);
+    require(s.categoryMask == kAllCategories, "Selecting the only checked colour left the view stuck");
+    filter.click(s, 4, false);
+    filter.click(s, 0, false);
+    require(s.categoryMask == kAllCategories && filter.solo == -1, "Select all kept a stale solo state");
+    filter.click(s, 1, true);
+    require(!matches(scan.files[0], s, L""), "Uncategorized files must be hidden in partial selections");
     require(visibleColumns(s, false).size() == 4 && visibleColumns(s, true).size() == 5, "Unexpected audio columns");
     s.columns &= ~1u;
     require(matches(scan.files[0], s, L""), "Hidden categories still filter files");
@@ -491,7 +557,7 @@ void testBrowser(const fs::path& root) {
     s.animatedThumbnails = false;
     s.pauseThumbnails = false;
     s.thumbnailDelay = 76;
-    s.videoAtBottom = s.clickToPause = s.loopMedia = s.japanese = true;
+    s.previewAlwaysOnTop = s.videoAtBottom = s.clickToPause = s.loopMedia = s.japanese = true;
     s.truncate = false;
     s.showDate = true;
     s.perRow = 3;
@@ -538,7 +604,7 @@ void testBrowser(const fs::path& root) {
     require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid &&
                 r.previewLimit == PreviewLimit::Width && r.autoSyncFolder && r.retrieveThumbnails && !r.animatedThumbnails && !r.truncate && r.showDate && r.perRow == 3 &&
                 r.lastColor == 8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur &&
-                !r.pauseThumbnails && r.thumbnailDelay == 76 && r.videoAtBottom && r.clickToPause && r.loopMedia && r.japanese,
+                !r.pauseThumbnails && r.thumbnailDelay == 76 && r.previewAlwaysOnTop && r.videoAtBottom && r.clickToPause && r.loopMedia && r.japanese,
             "View preferences not restored");
     require(gridColumns(264, 264, 520, 0) == 1 && gridColumns(527, 264, 520, 0) == 1 &&
                 gridColumns(528, 264, 520, 0) == 2 && gridColumns(2800, 264, 520, 0) == 10 &&

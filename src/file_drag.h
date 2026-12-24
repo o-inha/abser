@@ -29,8 +29,8 @@ struct FileDragResult {
 // These functions require an STA UI thread initialized with OleInitialize.
 HRESULT createFileDragDataObject(const std::wstring& path, IDataObject** object);
 
-// Enters the native OLE drag loop. Supports Explorer copy/move/link modifiers,
-// cancellation and native drag feedback. Call in response to LVN_BEGINDRAG.
+// Explorer defaults to copy. Keep move and link available to the native
+// drag loop so the user can change modifiers until the mouse is released.
 FileDragResult dragFile(HWND owner, const std::wstring& path);
 
 namespace detail {

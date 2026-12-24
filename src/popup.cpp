@@ -314,8 +314,9 @@ void Popup::paint(HDC dc) {
         SelectObject(dc, font);
         auto ink = item.disabled ? MUTED : TEXT;
         switch (item.kind) {
+        case Option::RemoveCategory:
         case Option::RenameFile:
-            if (i) line(dc, p, top, width - p, top, LINE);
+            if (i && items[i - 1].kind != Option::RemoveCategory) line(dc, p, top, width - p, top, LINE);
             textDraw(dc, item.label, label, ink);
             break;
         case Option::Command:
