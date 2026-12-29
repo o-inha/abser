@@ -207,6 +207,31 @@ void testMultipleWindows(const fs::path& root) {
             "Concurrent tag or label edits lost");
 }
 
+void testSavedLocations(const fs::path& root) {
+    const auto path = root / "saved.txt";
+    MetadataStore first(path), other(path), reopened(path);
+    auto& s = first.settings;
+    s.saved = {L"A", L"B", L"C"};
+    s.recent = {L"New", L"B"};
+    require(first.save(), "Cannot initialize bookmarks");
+    require(s.addSaved(s.recent[0]) && !s.addSaved(L"new") && !s.addSaved(L"") &&
+                s.saved.back() == L"New" && s.recent == std::vector<std::wstring>{L"New", L"B"},
+            "Starring a recent folder duplicated it or changed the history");
+    require(s.moveSaved(L"New", 1) && s.moveSaved(L"A", 3) && !s.moveSaved(L"B", -1) &&
+                !s.moveSaved(L"B", 4) && !s.moveSaved(L"missing", 0) && !s.moveSaved(L"C", 2),
+            "Wrong saved folder move bounds");
+    require(first.save() && other.load() && other.settings.saved == std::vector<std::wstring>{L"New", L"B", L"C", L"A"},
+            "Star and reorder in the same save did not persist");
+    require(s.moveSaved(L"new", 3) && first.save() && other.settings.addSaved(L"D") && other.save(),
+            "Concurrent add and reorder failed");
+    require(reopened.load() && reopened.settings.saved == std::vector<std::wstring>{L"B", L"C", L"A", L"New", L"D"},
+            "A stale window adding a folder overwrote the new order");
+    reopened.settings.saved.erase(reopened.settings.saved.begin() + 1);
+    require(reopened.save() && s.moveSaved(L"New", 0) && first.save() && reopened.load() &&
+                reopened.settings.saved == std::vector<std::wstring>{L"New", L"B", L"A", L"D"},
+            "Reordering lost an external addition or restored a deleted folder");
+}
+
 void testDamagedMetadata(const fs::path& root) {
     fs::path state = root / "damaged.txt";
     const std::wstring file = asWide(root / "valid.wav");
@@ -641,6 +666,7 @@ int main() {
         testEnumerationAndInput(fixture.root);
         testMetadataRoundtrip(fixture.root);
         testMultipleWindows(fixture.root);
+        testSavedLocations(fixture.root);
         testDamagedMetadata(fixture.root);
         testThumbnailQueue();
         testSortingAndFiltering();

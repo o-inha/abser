@@ -1216,7 +1216,7 @@ struct App {
         auto& s = store.settings;
         int index = s.savedIndex(folder);
         if (index < 0)
-            s.saved.push_back(folder);
+            s.addSaved(folder);
         else
             s.saved.erase(s.saved.begin() + index);
         updateBookmark(index < 0);
@@ -1312,32 +1312,36 @@ struct App {
                 items.push_back({Option::Title, tr::saved()});
                 if (s.saved.empty())
                     items.push_back({Option::Hint, tr::noSaved()});
-                for (auto& name : s.saved)
-                    items.push_back({Option::Location, name, 0});
+                for (int i = 0; i < int(s.saved.size()); ++i)
+                    items.push_back({Option::SavedLocation, s.saved[i], i});
                 items.push_back({Option::Title, tr::recent()});
                 for (auto& name : s.recent)
-                    items.push_back({Option::Location, name, 1});
+                    items.push_back({Option::RecentLocation, name, 0, s.savedIndex(name) >= 0});
                 if (s.recent.empty())
                     items.push_back({Option::Hint, tr::noRecent()});
                 return items;
             },
-            [this](const Option& item, int remove) {
-                if (item.id == 2) {
-                    PostMessageW(window, WM_BROWSE, 0, 0);
+            [this](const Option& item, int action) {
+                if (item.kind == Option::Command) {
+                    if (item.id == 2) PostMessageW(window, WM_BROWSE, 0, 0);
+                    else bookmarkClick();
                     return false;
                 }
-                if (item.id == 3 || item.id == 4) {
-                    bookmarkClick();
-                    return false;
-                }
-                if (!remove) {
+                auto& s = store.settings;
+                if (action == Option::OpenLocation) {
                     SetWindowTextW(path, item.label.c_str());
                     load(item.label);
                     return false;
                 }
-                auto& paths = item.id ? store.settings.recent : store.settings.saved;
-                paths.erase(std::remove(paths.begin(), paths.end(), item.label), paths.end());
-                updateBookmark();
+                if (action == Option::SaveLocation) {
+                    if (!s.addSaved(item.label)) return true;
+                } else if (action == Option::MoveLocation) {
+                    if (!s.moveSaved(item.label, item.value)) return true;
+                } else if (action == Option::RemoveLocation) {
+                    auto& paths = item.kind == Option::RecentLocation ? s.recent : s.saved;
+                    paths.erase(std::remove(paths.begin(), paths.end(), item.label), paths.end());
+                    updateBookmark();
+                }
                 dirty();
                 return true;
             }, 0, path);
@@ -4366,6 +4370,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         auto& a = application;
+        // The path retains keyboard focus until Down enters the menu.
+        if (a.popup.attachedTo(a.path) && a.popup.locationKey(msg)) continue;
         if (a.renameEdit && msg.hwnd == a.renameEdit) {
             if (msg.message == WM_KEYDOWN && (msg.wParam == VK_ESCAPE || msg.wParam == VK_RETURN))
                 a.finishRename(msg.wParam == VK_RETURN, true);

@@ -44,12 +44,23 @@ void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
     case Icon::Folder:
         stroke({{2, 19}, {2, 5}, {9, 5}, {12, 8}, {22, 8}, {22, 19}, {2, 19}});
         break;
-    case Icon::Star: {
+    case Icon::Grip: {
+        SolidBrush dot(tint);
+        for (int x : {8, 16})
+            for (int y : {5, 12, 19}) g.FillEllipse(&dot, x - 2, y - 2, 4, 4);
+        break;
+    }
+    case Icon::Star:
+    case Icon::StarFilled: {
         PointF points[11];
         for (int i = 0; i <= 10; ++i) {
             const double angle = (i * .2 - .5) * 3.14159265, r = i % 2 ? 5.1 : 10;
             points[i] =
                 PointF(static_cast<float>(12 + r * std::cos(angle)), static_cast<float>(12 + r * std::sin(angle)));
+        }
+        if (kind == Icon::StarFilled) {
+            SolidBrush brush(tint);
+            g.FillPolygon(&brush, points, 10);
         }
         g.DrawLines(&pen, points, 11);
         break;

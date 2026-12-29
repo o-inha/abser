@@ -454,14 +454,31 @@ bool MetadataStore::save(std::wstring* error) {
     out.windowWidth = settings.windowWidth;
     out.windowHeight = settings.windowHeight;
     if (settings.saved != previous_.saved) {
+        // Merge additions and removals first. A window that only adds a
+        // bookmark must not undo an order saved by another window.
+        std::vector<std::wstring> withoutMoves;
         for (const auto& p : previous_.saved) {
-            const int pos = out.savedIndex(p);
-            if (pos >= 0 && settings.savedIndex(p) < 0)
-                out.saved.erase(out.saved.begin() + pos);
+            if (settings.savedIndex(p) >= 0) withoutMoves.push_back(p);
+            else {
+                const int pos = out.savedIndex(p);
+                if (pos >= 0) out.saved.erase(out.saved.begin() + pos);
+            }
         }
-        for (const auto& p : settings.saved)
-            if (previous_.savedIndex(p) < 0 && out.savedIndex(p) < 0)
-                out.saved.push_back(p);
+        for (const auto& p : settings.saved) {
+            if (previous_.savedIndex(p) >= 0) continue;
+            withoutMoves.push_back(p);
+            out.addSaved(p);
+        }
+        if (withoutMoves != settings.saved) {
+            // Only reorder shared entries. Leave other windows' additions in
+            // place and never restore folders they have since removed.
+            std::vector<std::wstring> ordered;
+            for (const auto& p : settings.saved)
+                if (out.savedIndex(p) >= 0) ordered.push_back(p);
+            size_t i = 0;
+            for (auto& p : out.saved)
+                if (i < ordered.size() && settings.savedIndex(p) >= 0) p = ordered[i++];
+        }
     }
     if (settings.recent != previous_.recent) {
         const auto& recent = settings.recent;
@@ -660,6 +677,21 @@ int Settings::savedIndex(const std::wstring& folder) const {
     for (size_t i=0; i<saved.size(); ++i)
         if (lowercase(saved[i]) == key) return static_cast<int>(i);
     return -1;
+}
+
+bool Settings::addSaved(const std::wstring& folder) {
+    if (folder.empty() || savedIndex(folder) >= 0) return false;
+    saved.push_back(folder);
+    return true;
+}
+
+bool Settings::moveSaved(const std::wstring& folder, int target) {
+    const int from = savedIndex(folder);
+    if (from < 0 || target < 0 || target >= int(saved.size()) || from == target) return false;
+    auto first = saved.begin() + from, last = saved.begin() + target;
+    if (from < target) std::rotate(first, first + 1, last + 1);
+    else std::rotate(last, first, first + 1);
+    return true;
 }
 
 bool isImageFile(const std::wstring& filename) {

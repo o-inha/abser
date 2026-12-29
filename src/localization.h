@@ -75,6 +75,7 @@ inline constexpr Text keyGuide{
         L"D: Sort date  ·  B: Details / Thumbnails  ·  A: Animated thumbnails  ·  "
         L"F5 / Ctrl+R: Refresh  ·  Ctrl+F5 / Shift+F5: Clear cache & refresh  ·  "
         L"Click a color to isolate it  ·  Shift+click to toggle it  ·  "
+        L"Shift+drag to reorder saved folders  ·  "
         L"Drag to Explorer to copy  ·  Shift+drag to move  ·  "
         L"Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  "
         L"Left/right, Home/End, PgUp/PgDn: Thumbnail navigation",
@@ -83,6 +84,7 @@ inline constexpr Text keyGuide{
         L"P 自動一時停止  ·  C カテゴリー  ·  N ファイル名順  ·  D 更新日時順  ·  B 詳細・サムネイル  ·  A アニメーション  ·  "
         L"F5 / Ctrl+R 更新  ·  Ctrl+F5 / Shift+F5 キャッシュを削除して更新  ·  "
         L"色をクリックでその色だけ表示  ·  Shift＋クリックで個別に切り替え  ·  "
+        L"Shift＋ドラッグで保存済みの場所を並べ替え  ·  "
         L"エクスプローラーにドラッグでコピー  ·  Shift＋ドラッグで移動  ·  "
         L"Enter フォルダーの展開・決定  ·  Esc 停止・プレビューを閉じる  ·  "
         L"← →、Home、End、PgUp、PgDn サムネイル間を移動"};

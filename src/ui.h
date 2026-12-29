@@ -8,6 +8,8 @@ namespace abser::ui {
 enum class Icon {
     Folder,
     Star,
+    StarFilled,
+    Grip,
     Trash,
     Done,
     Refresh,

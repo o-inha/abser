@@ -681,6 +681,98 @@ struct Clipboard {
     }
 };
 
+std::vector<std::string> locationsIn(const std::filesystem::path& data, const std::string& kind) {
+    std::istringstream input(readText(data));
+    std::vector<std::string> values;
+    std::string line, prefix = "S " + kind + " ";
+    while (std::getline(input, line)) {
+        if (line.find(prefix) != 0) continue;
+        std::string path;
+        if (std::istringstream(line.substr(prefix.size())) >> std::quoted(path)) values.push_back(path);
+    }
+    return values;
+}
+
+void testLocations(HWND window, HWND menu, UINT dpi, const std::filesystem::path& metadata,
+                   const std::filesystem::path& audio, const std::filesystem::path& empty) {
+    auto px = [dpi](int n) { return MulDiv(n, dpi, 96); };
+    const int row = px(23), section = 2 * px(8) + px(20);
+    const int savedY = px(4) + 2 * row + section + row / 2;
+    const int recentY = savedY + 2 * row + section;
+    auto at = [&](int right, int y) {
+        RECT r{};
+        require(GetWindowRect(menu, &r), "Locations menu closed unexpectedly");
+        return POINT{r.right - px(right), r.top + y};
+    };
+    auto expect = [&](bool reversed, bool bothRecent = true) {
+        std::vector<std::string> saved{audio.u8string(), empty.u8string()}, recent = saved;
+        if (reversed) std::reverse(saved.begin(), saved.end());
+        if (!bothRecent) recent.pop_back();
+        waitFor([&] { return locationsIn(metadata, "saved") == saved && locationsIn(metadata, "recent") == recent; },
+                "Saved order or independent history did not persist");
+        require(IsWindow(menu) && controlText(childControl(window, kPath)) == audio.wstring(),
+                "Managing a location navigated away or dismissed the menu");
+    };
+    captureWindow(menu, L"ui-smoke-locations.bmp");
+    // Initially there is just one saved folder. The last recent folder
+    // should stay put in history even when Shift is held on the star.
+    moveScreen(at(43, recentY));
+    pumpFor(80);
+    captureWindow(menu, L"ui-smoke-recent-star.bmp");
+    {
+        DragShift shift(true);
+        clickScreen(at(43, recentY));
+        pumpFor(80);
+    }
+    expect(false);
+    moveScreen(at(43, recentY + row));
+    pumpFor(80);
+    captureWindow(menu, L"ui-smoke-recent-saved.bmp");
+    clickScreen(at(43, recentY + row)); // already starred
+    pumpFor(80);
+    RECT bounds{};
+    GetClientRect(menu, &bounds);
+    require(bounds.bottom == 2 * px(4) + 6 * row + 2 * section, "Duplicate star or unexpected menu spacing");
+
+    auto drag = [&](int right, int from, int to, bool cancel = false) {
+        moveScreen(at(right, from));
+        pumpFor(60);
+        if (right == 15) captureWindow(menu, L"ui-smoke-saved-trash.bmp");
+        DragShift shift(true);
+        pumpFor(80); // Shift must switch the icon even with the mouse still.
+        if (right == 15) captureWindow(menu, L"ui-smoke-saved-grip.bmp");
+        mouseButton(MOUSEEVENTF_LEFTDOWN);
+        try {
+            waitFor([&] {
+                GUITHREADINFO state{sizeof(state)};
+                return GetGUIThreadInfo(GetWindowThreadProcessId(window, nullptr), &state) && state.hwndCapture == menu;
+            }, "Shift-drag did not capture the saved row");
+            moveScreen(at(90, to));
+            pumpFor(80);
+            if (right == 15) captureWindow(menu, L"ui-smoke-reordering.bmp");
+            if (cancel) inputKey(VK_ESCAPE);
+        } catch (...) { mouseButton(MOUSEEVENTF_LEFTUP); throw; }
+        mouseButton(MOUSEEVENTF_LEFTUP);
+        pumpFor(80);
+        require(IsWindow(menu), "Shift-drag opened a directory or dismissed the menu");
+    };
+    drag(135, savedY, savedY + row);
+    expect(true);
+    drag(15, savedY + row, savedY);
+    expect(false);
+    drag(135, savedY, savedY + row, true);
+    drag(135, savedY, recentY);
+    {
+        DragShift shift(true);
+        clickScreen(at(15, recentY + row));
+        pumpFor(80);
+    }
+    expect(false, false);
+    drag(135, savedY, savedY + row);
+    expect(true, false);
+    clickScreen(at(135, savedY + row));
+}
+
 void testFolderShortcuts(HWND window, HWND path) {
     DWORD pid{};
     const auto thread = GetWindowThreadProcessId(window, &pid);
@@ -1234,11 +1326,8 @@ int run(const std::filesystem::path& executable) {
     GetClientRect(locations, &locationRect);
     GetClientRect(process.window, &client);
     require(locationRect.right == client.right, "Locations popup should span the app");
-    captureWindow(locations, L"ui-smoke-locations.bmp");
-    menuClick(locations, 6, 97);
-    require(IsWindow(locations), "Removing a recent location dismissed the popup");
     const auto oldScan = query(45);
-    menuClick(locations, 3, 25);
+    testLocations(process.window, locations, dpi, metadata, audio, empty);
     waitFor([&] { return !IsWindow(locations) && query(45) > oldScan && !query(14) &&
                          controlText(path) == audio.wstring() && count() == kFixtureCount; },
             "Clicking a saved folder must open the original path");
@@ -2655,6 +2744,8 @@ int run(const std::filesystem::path& executable) {
         EnumWindows(findWindow, reinterpret_cast<LPARAM>(&restarted));
         return restarted.window && SendMessageW(childControl(restarted.window, kList), LVM_GETITEMCOUNT, 0, 0) == 2;
     }, "Video location did not survive restart");
+    require(locationsIn(metadata, "saved") == std::vector<std::string>{empty.u8string(), audio.u8string()},
+            "Restart changed the order of the saved folders");
     HWND nextList = childControl(restarted.window, kList);
     HWND nextSurface = childControl(restarted.window, 113);
     focusControl(restarted.window, nextList);

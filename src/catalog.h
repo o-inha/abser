@@ -141,6 +141,8 @@ struct Settings {
     bool shows(SortColumn column) const { return (columns & (1u << static_cast<int>(column))) != 0; }
     void visit(const std::wstring& folder);
     int savedIndex(const std::wstring& folder) const;
+    bool addSaved(const std::wstring& folder);
+    bool moveSaved(const std::wstring& folder, int target);
     SortColumn sortColumn = SortColumn::Name;
     bool ascending = true;
     uint16_t categoryMask = kAllCategories;
