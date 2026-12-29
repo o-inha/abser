@@ -943,6 +943,58 @@ WaveformSnapshot AudioEngine::waveformSnapshot() const {
     return impl_->waveform;
 }
 
+std::vector<uint8_t> clipboardWave(const std::wstring& path, uint32_t limit) {
+    constexpr uint32_t header = 44;
+    limit = std::min(limit, kMaxClipboardWave);
+    if (limit <= header) return {};
+    DecoderScope scope;
+    auto& decoder = scope.decoder;
+    // Keep the clip's sample rate and channels. Use 16-bit PCM for broad
+    // CF_WAVE compatibility. The original is available separately as a file.
+    if (openDecoder(path, ma_decoder_config_init(ma_format_s16, 0, 0), &decoder) != MA_SUCCESS) return {};
+    scope.open = true;
+    const auto rate = decoder.outputSampleRate;
+    const auto channels = decoder.outputChannels;
+    if (!rate || !channels || channels > MA_MAX_CHANNELS) return {};
+    const uint32_t stride = channels * sizeof(int16_t);
+    if (rate > UINT32_MAX / stride) return {};
+    const auto duration = cheapDecoderDuration(decoder, encoding(path));
+    if (duration > 0 && duration * rate * stride > limit - header + 0.5) return {};
+
+    std::vector<uint8_t> wave(header);
+    if (duration > 0) wave.reserve(header + size_t(duration * rate + 0.5) * stride);
+    std::array<int16_t, 8192> samples;
+    for (;;) {
+        ma_uint64 frames = 0;
+        const auto status = ma_decoder_read_pcm_frames(&decoder, samples.data(), samples.size() / channels, &frames);
+        if (status != MA_SUCCESS && status != MA_AT_END) return {};
+        const auto length = size_t(frames) * stride;
+        // Never publish just the beginning of a long clip, including MP3s
+        // without length metadata or streams that report a short duration.
+        if (length > limit - wave.size()) return {};
+        const auto* bytes = reinterpret_cast<const uint8_t*>(samples.data());
+        wave.insert(wave.end(), bytes, bytes + length);
+        if (status == MA_AT_END || !frames) break;
+    }
+    const auto size = uint32_t(wave.size());
+    if (size == header) return {};
+    auto put16 = [&](size_t offset, uint16_t n) { std::memcpy(wave.data() + offset, &n, sizeof(n)); };
+    auto put32 = [&](size_t offset, uint32_t n) { std::memcpy(wave.data() + offset, &n, sizeof(n)); };
+    std::memcpy(wave.data(), "RIFF", 4);
+    put32(4, size - 8);
+    std::memcpy(wave.data() + 8, "WAVEfmt ", 8);
+    put32(16, 16);
+    put16(20, 1);
+    put16(22, uint16_t(channels));
+    put32(24, rate);
+    put32(28, rate * stride);
+    put16(32, uint16_t(stride));
+    put16(34, 16);
+    std::memcpy(wave.data() + 36, "data", 4);
+    put32(40, size - header);
+    return wave;
+}
+
 double probeDuration(const std::wstring& path) {
     const auto format = encoding(path);
     if (format == ma_encoding_format_unknown && !isAiff(path)) return -1.0;

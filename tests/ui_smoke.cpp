@@ -19,6 +19,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -622,6 +623,64 @@ std::wstring controlText(HWND control) {
     return text;
 }
 
+void controlKey(WORD code) {
+    INPUT keys[4]{};
+    for (int i = 0; i < 4; ++i) {
+        keys[i].type = INPUT_KEYBOARD;
+        keys[i].ki.wVk = (i == 0 || i == 3) ? VK_CONTROL : code;
+        if (i >= 2) keys[i].ki.dwFlags = KEYEVENTF_KEYUP;
+    }
+    require(SendInput(4, keys, sizeof(INPUT)) == 4, "Ctrl shortcut failed");
+}
+
+// Read the real system clipboard in the test process, outside the app.
+struct Clipboard {
+    explicit Clipboard(DWORD before) {
+        waitFor([&] { return GetClipboardSequenceNumber() != before && OpenClipboard(nullptr); },
+                "Clipboard did not receive new data");
+    }
+    ~Clipboard() { CloseClipboard(); }
+    std::wstring text() const {
+        auto handle = GetClipboardData(CF_UNICODETEXT);
+        auto* p = static_cast<const wchar_t*>(GlobalLock(handle));
+        require(p != nullptr && !IsClipboardFormatAvailable(CF_HDROP), "Expected plain text alone");
+        std::wstring value(p);
+        GlobalUnlock(handle);
+        return value;
+    }
+    std::filesystem::path file() const {
+        auto drop = static_cast<HDROP>(GetClipboardData(CF_HDROP));
+        wchar_t value[4096]{};
+        require(drop && DragQueryFileW(drop, 0xffffffffu, nullptr, 0) == 1 && DragQueryFileW(drop, 0, value, 4096),
+                "Missing clipboard file");
+        auto effect = GetClipboardData(RegisterClipboardFormatW(L"Preferred DropEffect"));
+        auto* mode = static_cast<const DWORD*>(GlobalLock(effect));
+        require(mode && *mode == DROPEFFECT_COPY, "File paste did not request a copy");
+        GlobalUnlock(effect);
+        return value;
+    }
+    void checkAudio(const std::filesystem::path& expected) const {
+        require(file() == expected, "Copied a different audio file");
+        auto wave = GetClipboardData(CF_WAVE);
+        const auto data = readText(expected);
+        auto* p = GlobalLock(wave);
+        require(p && GlobalSize(wave) >= data.size() && std::memcmp(p, data.data(), data.size()) == 0,
+                "Clipboard PCM did not match the whole test WAV");
+        GlobalUnlock(wave);
+    }
+    void checkImage() const {
+        auto dib = GetClipboardData(CF_DIBV5);
+        auto* info = static_cast<const BITMAPV5HEADER*>(GlobalLock(dib));
+        require(info && info->bV5Width == 128 && info->bV5Height == 80 && info->bV5BitCount == 32 &&
+                    GlobalSize(dib) >= sizeof(*info) + 128 * 80 * 4, "Clipboard lost the original image size");
+        auto* pixels = reinterpret_cast<const DWORD*>(info + 1);
+        require(((pixels[0] >> 8) & 255) == 60 && ((pixels[100] >> 8) & 255) == 160 &&
+                (pixels[128] >> 16 & 255) == (pixels[0] >> 16 & 255) + 1, "Clipboard image pixels incorrect");
+        GlobalUnlock(dib);
+        require(GetClipboardData(CF_DIB) && GetClipboardData(CF_BITMAP), "Standard bitmap paste is unavailable");
+    }
+};
+
 void testFolderShortcuts(HWND window, HWND path) {
     DWORD pid{};
     const auto thread = GetWindowThreadProcessId(window, &pid);
@@ -667,15 +726,12 @@ void testFolderShortcuts(HWND window, HWND path) {
         }, "Opening the menu interrupted drag selection");
     } catch (...) { mouseButton(MOUSEEVENTF_LEFTUP); throw; }
     mouseButton(MOUSEEVENTF_LEFTUP);
-    INPUT selectAll[4]{};
-    for (int i = 0; i < 4; ++i) {
-        selectAll[i].type = INPUT_KEYBOARD;
-        selectAll[i].ki.wVk = (i == 0 || i == 3) ? VK_CONTROL : 'A';
-        if (i >= 2) selectAll[i].ki.dwFlags = KEYEVENTF_KEYUP;
-    }
-    require(SendInput(4, selectAll, sizeof(INPUT)) == 4, "Ctrl+A input failed");
+    controlKey('A');
     waitFor([&] { return SendMessageW(path, EM_GETSEL, 0, 0) == MAKELONG(0, sample.size()); },
             "Ctrl+A did not select the path");
+    const auto copied = GetClipboardSequenceNumber();
+    controlKey('C');
+    require(Clipboard(copied).text() == sample, "Ctrl+C stole the path selection");
     inputKey('X');
     waitFor([&] { return controlText(path) == L"x" && popup() && focused() == path; },
             "Typing with the locations menu open did not edit the path");
@@ -734,6 +790,10 @@ void testNotepad(HWND window, HWND list, const std::filesystem::path& metadata) 
                 SendMessageW(editor(), EM_GETLINECOUNT, 0, 0) > 4, "Notepad did not wrap by default");
     waitFor([&] { return readText(metadata).find("S note ") != std::string::npos; }, "Note did not autosave");
     captureWindow(window, L"ui-smoke-notepad.bmp");
+    SendMessageW(editor(), EM_SETSEL, 0, 7);
+    const auto copied = GetClipboardSequenceNumber();
+    controlKey('C');
+    require(Clipboard(copied).text() == L"Editing", "Ctrl+C stole the note selection");
     HWND margin = childControl(window, 129);
     HDC dc = GetDC(margin);
     auto stripe = [&](size_t offset) {
@@ -1334,6 +1394,19 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(21, 1) == 0; }, "Remove category did not clear the tag");
     clickScreen(cat);
     waitFor([&] { return query(21, 1) == 1; }, "Removing a tag forgot the last color");
+    for (int i = 0; i < 3; ++i) {
+        const auto rect = remoteRect(process, list, LVM_GETITEMRECT, 1, {LVIR_BOUNDS, 0, 0, 0});
+        SendMessageW(list, WM_RBUTTONUP, 0, MAKELPARAM(MulDiv(65, dpi, 96), (rect.top + rect.bottom) / 2));
+        HWND menu = getPopup();
+        auto before = GetClipboardSequenceNumber();
+        menuClick(menu, 12 + i);
+        Clipboard clip(before);
+        if (!i) clip.checkAudio(audio / L"take2.wav");
+        else require(clip.text() == (i == 1 ? L"take2.wav" : (audio / L"take2.wav").wstring()),
+                     "Copy filename or Copy path did not use the clicked file");
+        require(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == prior && query(21, 1) == 1,
+                "Context copy changed selection or category");
+    }
     auto renameFile = [&](const wchar_t* name, bool cancel, bool collision = false) {
         RECT cell = remoteRect(process, list, LVM_GETITEMRECT, 1, {LVIR_BOUNDS, 0, 0, 0});
         SendMessageW(list, WM_RBUTTONUP, 0, MAKELPARAM(MulDiv(65, dpi, 96), (cell.top + cell.bottom) / 2));
@@ -1657,6 +1730,15 @@ int run(const std::filesystem::path& executable) {
     pumpFor(400);
     require(tileColor(0) == abser::ui::VIDEO_SELECTED, "Playback changed the selection color");
     captureWindow(process.window, L"ui-smoke-video.bmp");
+    {
+        const auto beforeCopy = GetClipboardSequenceNumber();
+        controlKey('C');
+        Clipboard clip(beforeCopy);
+        const auto file = clip.file();
+        require(file.parent_path() == videos && file.extension() == L".mp4" &&
+                    !IsClipboardFormatAvailable(CF_WAVE) && !IsClipboardFormatAvailable(CF_DIBV5),
+                "Ctrl+C should offer the video as a file only");
+    }
     GetWindowRect(surface, &picture);
     GetWindowRect(grid, &viewport);
     require(!query(8) && picture.top >= viewport.top && picture.bottom < viewport.bottom &&
@@ -2420,6 +2502,13 @@ int run(const std::filesystem::path& executable) {
             "Image selection tried to play media");
     pumpFor(100);
     captureWindow(process.window, L"ui-smoke-images.bmp");
+    {
+        const auto beforeCopy = GetClipboardSequenceNumber();
+        controlKey('C');
+        Clipboard clip(beforeCopy);
+        require(clip.file().parent_path() == images, "Ctrl+C did not copy the selected image file");
+        clip.checkImage();
+    }
     clickScreen({gridRect.left + MulDiv(40, dpi, 96), gridRect.top + MulDiv(31, dpi, 96)});
     waitFor([&] { return query(23); }, "Clicking an image did not enlarge it");
     auto enlarged = FindWindowW(L"Static", L"Abser image preview");

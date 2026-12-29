@@ -344,6 +344,13 @@ void Popup::paint(HDC dc) {
             if (i && items[i - 1].kind != Option::RemoveCategory) line(dc, p, top, width - p, top, LINE);
             textDraw(dc, item.label, label, ink);
             break;
+        case Option::CopyMedia:
+        case Option::CopyFilename:
+        case Option::CopyPath:
+            textDraw(dc, item.label, label, ink);
+            if (item.kind == Option::CopyMedia)
+                textDraw(dc, L"Ctrl+C", label, MUTED, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
+            break;
         case Option::Command:
             icon(dc,
                  {p, top, p + scale(16), top + h},
@@ -606,8 +613,15 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         if (w == VK_ESCAPE || w == VK_TAB) {
             if (p->anchorEdit) p->restoreTo(p->anchorEdit);
             p->close(true, w != VK_ESCAPE);
-        }
-        else if (w == VK_UP || w == VK_DOWN)
+        } else if (w == 'C' && GetKeyState(VK_CONTROL) < 0) {
+            for (int i = 0; i < int(p->items.size()); ++i) {
+                if (p->items[i].kind == Option::CopyMedia) {
+                    p->hot = i;
+                    p->choose(0, true);
+                    break;
+                }
+            }
+        } else if (w == VK_UP || w == VK_DOWN)
             p->move(w == VK_UP ? -1 : 1);
         else if (w == VK_RETURN || w == VK_SPACE)
             p->choose(0, true);

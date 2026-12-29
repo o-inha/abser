@@ -49,6 +49,7 @@
 #include "audio.h"
 #include "catalog.h"
 #include "file_drag.h"
+#include "clipboard.h"
 #include "slim_scrollbars.h"
 
 namespace {
@@ -1725,6 +1726,12 @@ struct App {
         rebuild(store.settings.sortColumn == SortColumn::Category);
         dirty();
     }
+    void copyItem(const std::wstring& value, Option::Kind kind = Option::CopyMedia) {
+        const bool ok = kind == Option::CopyFilename ? copyText(window, std::filesystem::path(value).filename().wstring())
+                      : kind == Option::CopyPath ? copyText(window, value)
+                      : copyMedia(window, value);
+        if (!ok) MessageBoxW(window, tr::copyError(), L"Abser", MB_ICONWARNING | MB_OK);
+    }
     void assignCategory(int row, POINT point, bool menu = true) {
         const auto* e = entry(row);
         if (!e || e->directory || (!menu && !store.settings.categories()))
@@ -1750,13 +1757,21 @@ struct App {
                         items.push_back({Option::Color, categoryLabels[i], i, active == i});
                     if (active) items.push_back({Option::RemoveCategory, tr::removeCategory()});
                 }
-                if (menu) items.push_back({Option::RenameFile, tr::rename()});
+                if (menu) {
+                    items.push_back({Option::RenameFile, tr::rename()});
+                    items.push_back({Option::CopyMedia, tr::copyMedia()});
+                    items.push_back({Option::CopyFilename, tr::copyFilename()});
+                    items.push_back({Option::CopyPath, tr::copyPath()});
+                }
                 return items;
             },
             [this, value](const Option& item, int) {
                 if (item.kind == Option::RenameFile) {
                     renamePath = value;
                     PostMessageW(window, WM_RENAME_FILE, 0, 0);
+                } else if (item.kind == Option::CopyMedia || item.kind == Option::CopyFilename ||
+                           item.kind == Option::CopyPath) {
+                    copyItem(value, item.kind);
                 } else setCategory(value, item.id);
                 return false;
             });
@@ -4501,6 +4516,13 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                     if (firstPress && !a.store.settings.audio()) {
                         a.setBrowsing(!a.store.settings.grid);
                         SetFocus(a.browser());
+                    }
+                    continue;
+                }
+                if (ctrl && msg.wParam == 'C') {
+                    if (firstPress) {
+                        const auto* file = a.entry(a.selected());
+                        if (file && !file->directory) a.copyItem(file->path);
                     }
                     continue;
                 }

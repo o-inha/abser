@@ -109,6 +109,9 @@ For two main purposes:
   ## Categories, columns and thumbnails
 
   - Press **C** to show or hide categories. Click a coloured square to clear the tag. Click an unassigned square to apply the last colour, or to open the picker if you have yet to choose a colour. Right-click to choose another colour or **Remove category**.
+  - Right-click a file and choose **Copy**, or press **Ctrl+C** for the selected file. Paste the original file into Explorer or an app that accepts files. **Copy filename** copies the name with its extension. **Copy path** copies the full path, including the filename, as plain text.
+  - Image editors can paste full-resolution pixels for locally available images supported by Windows Imaging Component (up to 64 megapixels). For an animated image, the bitmap is the first frame. Local PNG files up to 64 MiB also offer their original PNG data.
+  - Audio editors that accept Windows WAVE clipboard data can paste small local clips as 16-bit PCM at their original sample rate and channel count. Both the source and decoded WAVE must fit within 32 MiB. Videos, larger clips, online-only files and unsupported formats are copied as file references. Leave the original file in place until you paste it.
   - Right-click a filename and choose **Rename** to edit it in place. The extension stays outside the initial selection. Press **Enter** to save or **Escape** to cancel. The tag follows the renamed file. Renaming a file being previewed stops its playback.
   - Click a colour in the filter bar to show just that colour. Click it again to restore your previous selection. **Shift+click** adds or removes one colour without changing the others.
   - The first checkbox controls all ten colours. Clear it to see only uncategorized files. Check it to show all files. A dash means some colours are selected. Click the dash to select all. Uncategorized files are hidden while the selection is partial.

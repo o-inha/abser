@@ -69,7 +69,7 @@ inline constexpr Text cacheError{L"Could not access some cache files.", L"一部
 inline constexpr Text shortcuts{L"KEYBOARD SHORTCUTS", L"キーボードショートカット"};
 inline constexpr Text keyGuide{
         L"1: Audio  ·  2: Video  ·  3: Image  ·  4: Notepad  ·  Ctrl+O: Open folder  ·  "
-        L"Ctrl+D: Save this location  ·  Space: Play/pause  ·  M: Mute  ·  L: Loop media  ·  "
+        L"Ctrl+D: Save this location  ·  Ctrl+C: Copy media  ·  Space: Play/pause  ·  M: Mute  ·  L: Loop media  ·  "
         L"Up/down: Move in file list  ·  +/-: Toggle large preview  ·  Ctrl+N: New window  ·  "
         L"Ctrl+F: Search  ·  Ctrl+L: Path  ·  P: Auto-pause  ·  C: Categories  ·  N: Sort filename  ·  "
         L"D: Sort date  ·  B: Details / Thumbnails  ·  A: Animated thumbnails  ·  "
@@ -78,7 +78,7 @@ inline constexpr Text keyGuide{
         L"Drag to Explorer to copy  ·  Shift+drag to move  ·  "
         L"Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  "
         L"Left/right, Home/End, PgUp/PgDn: Thumbnail navigation",
-        L"1 音声  ·  2 動画  ·  3 画像  ·  4 メモ帳  ·  Ctrl+O フォルダーを開く  ·  Ctrl+D 場所を保存  ·  Space 再生・一時停止  ·  M ミュート  ·  "
+        L"1 音声  ·  2 動画  ·  3 画像  ·  4 メモ帳  ·  Ctrl+O フォルダーを開く  ·  Ctrl+D 場所を保存  ·  Ctrl+C メディアをコピー  ·  Space 再生・一時停止  ·  M ミュート  ·  "
         L"L リピート  ·  ↑ ↓ ファイル選択  ·  ＋/－ プレビューの拡大・縮小  ·  Ctrl+N 新規ウィンドウ  ·  Ctrl+F 検索  ·  Ctrl+L パス  ·  "
         L"P 自動一時停止  ·  C カテゴリー  ·  N ファイル名順  ·  D 更新日時順  ·  B 詳細・サムネイル  ·  A アニメーション  ·  "
         L"F5 / Ctrl+R 更新  ·  Ctrl+F5 / Shift+F5 キャッシュを削除して更新  ·  "
@@ -144,6 +144,10 @@ inline constexpr Text saved{L"SAVED", L"保存済み"};
 inline constexpr Text noSaved{L"No saved locations", L"保存済みの場所はありません"};
 inline constexpr Text recent{L"RECENT", L"最近開いた場所"};
 inline constexpr Text noRecent{L"No recent locations", L"最近開いた場所はありません"};
+inline constexpr Text copyMedia{L"Copy", L"コピー"};
+inline constexpr Text copyFilename{L"Copy filename", L"ファイル名をコピー"};
+inline constexpr Text copyPath{L"Copy path", L"パスをコピー"};
+inline constexpr Text copyError{L"Could not copy to the clipboard.", L"クリップボードにコピーできませんでした。"};
 inline constexpr Text rename{L"Rename", L"名前の変更"};
 inline constexpr Text openingFolder{L"Opening folder…", L"フォルダーを開いています…"};
 inline constexpr Text emptyStart{
