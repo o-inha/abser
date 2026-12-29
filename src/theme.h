@@ -28,6 +28,7 @@ inline constexpr COLORREF
     MUTED       = hex(0xAEAEAE),
     ACCENT      = hex(0x00CEDA),
     ON_ACCENT   = hex(0x102326),
+    LOCATION_NAME = blend(ACCENT, TEXT, 72),
     VIDEO_SELECTED = blend(ACCENT, PANEL, 75),
     TRACK       = hex(0x555555),
     WAVEFORM    = hex(0x888888),

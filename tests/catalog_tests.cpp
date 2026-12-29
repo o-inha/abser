@@ -614,6 +614,15 @@ void testBrowser(const fs::path& root) {
     auto measure = [](const std::wstring& v) { return static_cast<int>(v.size()); };
     auto name = abbreviate(L"VeryVeryLongName.mp4", 11, measure);
     require(name == L"VeryV\u2026e.mp4", "Middle truncation incorrect");
+    const auto location = locationLabel(L"C:\\Users\\Me\\Edits\\今日 & 夜\\");
+    require(location.name == L"今日 & 夜" && location.parent == L"C:\\Users\\Me\\Edits\\",
+            "Saved folder should precede its parent");
+    const auto network = locationLabel(L"\\\\server\\share\\Music");
+    require(network.name == L"Music" && network.parent == L"\\\\server\\share\\", "UNC location split incorrectly");
+    const auto drive = locationLabel(L"D:\\");
+    require(drive.name == L"D:\\" && drive.parent.empty(), "Drive root needs its own label");
+    require(locationLabel(L"Final").name == L"Final" && locationLabel(L"C:/a/b/").parent == L"C:/a/",
+            "Relative or slash-delimited folder label incorrect");
     auto path = abbreviate(L"C:\\very-long-root-name\\next\\folder\\end", 24, measure, true);
     require(path.size() <= 24 && path.find(L"C:\\very") == 0 && path.substr(path.size() - 10) == L"folder\\end",
             "Path truncation incorrect");

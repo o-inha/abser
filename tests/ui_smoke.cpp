@@ -623,28 +623,88 @@ std::wstring controlText(HWND control) {
 }
 
 void testFolderShortcuts(HWND window, HWND path) {
-    for (HWND target : {path, childControl(window, 107)}) {
-        RECT r{};
-        GetWindowRect(target, &r);
-        const POINT middle{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
-        moveScreen(middle);
-        pumpFor(50);
-        require(WindowFromPoint(middle) == target, "Folder shortcut control is obstructed");
-        clickScreen(middle);
-        pumpFor(60);
-        clickScreen(middle);
+    DWORD pid{};
+    const auto thread = GetWindowThreadProcessId(window, &pid);
+    auto focused = [&] {
+        GUITHREADINFO state{sizeof(state)};
+        return GetGUIThreadInfo(thread, &state) ? state.hwndFocus : nullptr;
+    };
+    auto popup = [&] {
+        PopupMenu menu{pid};
+        EnumWindows(findPopupMenu, reinterpret_cast<LPARAM>(&menu));
+        return menu.window;
+    };
+    auto picker = [&] {
         HWND dialog = nullptr;
         waitFor([&] {
             dialog = GetLastActivePopup(window);
             wchar_t name[32]{};
             GetClassNameW(dialog, name, 32);
             return IsWindowVisible(dialog) && std::wstring(name) == L"#32770" && !IsWindowEnabled(window);
-        }, target == path ? "Path double-click did not open folder picker" :
-                            "Open button double-click did not open folder picker", 6000);
+        }, "Folder picker did not open", 6000);
+        require(!popup(), "Locations menu stayed over the folder picker");
         PostMessageW(dialog, WM_CLOSE, 0, 0);
         waitFor([&] { return !IsWindow(dialog) && IsWindowEnabled(window); }, "Folder picker did not close");
         pumpFor(80);
+    };
+    RECT r{};
+    GetWindowRect(path, &r);
+    const POINT middle{(r.left + r.right) / 2, (r.top + r.bottom) / 2};
+    const auto original = controlText(path);
+    const std::wstring sample = L"C:\\Editing\\Notes";
+    SendMessageW(path, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(sample.c_str()));
+    moveScreen({r.left + 12, middle.y});
+    mouseButton(MOUSEEVENTF_LEFTDOWN);
+    try {
+        waitFor([&] { return popup() && focused() == path; }, "Mouse-down did not open the menu with edit focus");
+        const auto caret = SendMessageW(path, EM_GETSEL, 0, 0);
+        require(LOWORD(caret) == HIWORD(caret) && LOWORD(caret) > 0 && LOWORD(caret) < sample.size(),
+                "The path click did not position the caret");
+        moveScreen({r.left + 56, middle.y});
+        waitFor([&] {
+            const auto sel = SendMessageW(path, EM_GETSEL, 0, 0);
+            return LOWORD(sel) != HIWORD(sel) && popup() && focused() == path;
+        }, "Opening the menu interrupted drag selection");
+    } catch (...) { mouseButton(MOUSEEVENTF_LEFTUP); throw; }
+    mouseButton(MOUSEEVENTF_LEFTUP);
+    INPUT selectAll[4]{};
+    for (int i = 0; i < 4; ++i) {
+        selectAll[i].type = INPUT_KEYBOARD;
+        selectAll[i].ki.wVk = (i == 0 || i == 3) ? VK_CONTROL : 'A';
+        if (i >= 2) selectAll[i].ki.dwFlags = KEYEVENTF_KEYUP;
     }
+    require(SendInput(4, selectAll, sizeof(INPUT)) == 4, "Ctrl+A input failed");
+    waitFor([&] { return SendMessageW(path, EM_GETSEL, 0, 0) == MAKELONG(0, sample.size()); },
+            "Ctrl+A did not select the path");
+    inputKey('X');
+    waitFor([&] { return controlText(path) == L"x" && popup() && focused() == path; },
+            "Typing with the locations menu open did not edit the path");
+    inputKey(VK_ESCAPE);
+    waitFor([&] { return !popup() && focused() == path && controlText(path) == L"x"; },
+            "Escape should dismiss the menu and keep the typed path");
+    inputKey(VK_ESCAPE);
+    waitFor([&] { return controlText(path) == original && focused() != path; }, "Escape did not restore the folder");
+
+    clickScreen(middle);
+    waitFor([&] { return popup() && focused() == path; }, "Path click did not reopen the dropdown");
+    RECT bounds{};
+    GetWindowRect(popup(), &bounds);
+    require(bounds.top >= r.bottom || bounds.bottom <= r.top, "Locations menu covered the path");
+    moveScreen({bounds.left + 18, bounds.top + MulDiv(42, GetDpiForWindow(window), 96)});
+    pumpFor(50);
+    inputKey(VK_DOWN);
+    waitFor([&] { return popup() && focused() == popup(); }, "Down did not focus the menu");
+    inputKey(VK_DOWN);
+    inputKey(VK_UP);
+    inputKey(VK_RETURN);
+    picker();
+
+    // Click a different part of the same field so Windows starts a new gesture.
+    const POINT end{r.right - 10, middle.y};
+    clickScreen(end);
+    pumpFor(60);
+    clickScreen(end);
+    picker();
 }
 
 const std::wstring sampleNote =
@@ -701,9 +761,9 @@ void testNotepad(HWND window, HWND list, const std::filesystem::path& metadata) 
             "Changing wrap lost the text or hard line breaks");
     auto lineHeight = [&] { return short(HIWORD(SendMessageW(editor(), EM_POSFROMCHAR, sampleNote.find(L"Opening"), 0))); };
     const int original = lineHeight();
-    for (int i = 0; i < 4; ++i) SendMessageW(childControl(window, 131), BM_CLICK, 0, 0);
-    require(lineHeight() > original && controlText(editor()) == sampleNote, "Plus did not enlarge the editor text");
-    for (int i = 0; i < 4; ++i) SendMessageW(childControl(window, 130), BM_CLICK, 0, 0);
+    SendMessageW(childControl(window, 131), BM_CLICK, 0, 0);
+    require(lineHeight() >= original + 4 && controlText(editor()) == sampleNote, "Plus made too small a change");
+    SendMessageW(childControl(window, 130), BM_CLICK, 0, 0);
     require(lineHeight() == original, "Minus did not return to the original font size");
     SendMessageW(clear, BM_CLICK, 0, 0);
     require(controlText(editor()).empty() && IsWindowEnabled(clear) && controlText(clear) == L"Undo",
@@ -802,7 +862,7 @@ int testViews(const std::filesystem::path& executable) {
             for (int i = 1; i <= 105; ++i)
                 body += std::to_wstring(i) + L". Music and editing notes\r\n";
             SendMessageW(control(128), EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(body.c_str()));
-            for (int i = 0; i < 3; ++i) button(131);
+            button(131);
             auto rail = control(0x6A21);
             waitFor([&] { return IsWindowVisible(rail); }, "No slim vertical note scrollbar");
             RECT r{};
@@ -821,7 +881,7 @@ int testViews(const std::filesystem::path& executable) {
             captureWindow(process.window, L"ui-smoke-note-narrow.bmp");
         } else {
             expect(50);
-            require(IsWindowVisible(control(128)) && readText(metadata).find("S noteSize 15\n") != std::string::npos,
+            require(IsWindowVisible(control(128)) && readText(metadata).find("S noteSize 17\n") != std::string::npos,
                     "Active notepad or text size lost on restart");
             require(SendMessageW(control(128), EM_GETFIRSTVISIBLELINE, 0, 0) == noteTop,
                     "Notepad scroll position did not survive restart");
@@ -882,13 +942,14 @@ int run(const std::filesystem::path& executable) {
     captureWindow(process.window, L"ui-smoke-default.bmp");
     RECT pathRect{}, playRect{}, volumeRect{};
     GetWindowRect(path, &pathRect);
-    RECT modes{}, gear{}, locationsRect{}, searchRect{}, calendarRect{};
-    GetWindowRect(childControl(process.window, 120), &modes);
+    RECT modes{}, gear{}, searchRect{}, calendarRect{};
+    GetWindowRect(childControl(process.window, 125), &modes);
     GetWindowRect(childControl(process.window, 111), &gear);
-    GetWindowRect(childControl(process.window, 107), &locationsRect);
+    require(!childControl(process.window, 107), "The old Open button is still present");
     GetWindowRect(childControl(process.window, 110), &searchRect);
     GetWindowRect(childControl(process.window, 102), &calendarRect);
-    require(modes.right <= pathRect.left && pathRect.right <= locationsRect.left && locationsRect.right <= gear.left &&
+    require(modes.right <= pathRect.left && pathRect.right <= gear.left &&
+                gear.left - pathRect.right <= MulDiv(14, dpi, 96) &&
                 searchRect.top >= pathRect.bottom && searchRect.right <= calendarRect.left,
             "Unexpected toolbar order");
     require(pathRect.bottom - pathRect.top <= MulDiv(24, dpi, 96), "Address field is not compact");
@@ -1107,7 +1168,7 @@ int run(const std::filesystem::path& executable) {
     require(SendInput(4, saveKeys, sizeof(INPUT)) == 4, "Could not repeat Ctrl+D");
     pumpFor(100);
     require(query(29), "Ctrl+D removed a saved location");
-    button(107);
+    clickScreen({(pathRect.left + pathRect.right) / 2, (pathRect.top + pathRect.bottom) / 2});
     HWND locations = getPopup();
     RECT locationRect{}, client{};
     GetClientRect(locations, &locationRect);
@@ -1116,7 +1177,11 @@ int run(const std::filesystem::path& executable) {
     captureWindow(locations, L"ui-smoke-locations.bmp");
     menuClick(locations, 6, 97);
     require(IsWindow(locations), "Removing a recent location dismissed the popup");
-    dismiss(locations);
+    const auto oldScan = query(45);
+    menuClick(locations, 3, 25);
+    waitFor([&] { return !IsWindow(locations) && query(45) > oldScan && !query(14) &&
+                         controlText(path) == audio.wstring() && count() == kFixtureCount; },
+            "Clicking a saved folder must open the original path");
     const auto cacheDir = metadata.parent_path() / L"Thumbnails";
     std::filesystem::create_directories(cacheDir);
     const auto marker = cacheDir / L"0123456789abcdef0123456789abcdef.duration";

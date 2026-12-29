@@ -71,6 +71,19 @@ inline int gridColumns(int clientWidth, int target, int maximum, int chosen) {
     return std::max(chosen, (clientWidth + maximum - 1) / maximum);
 }
 
+// Split only for display. Keep the original path for opening and removing
+// entries, including UNC shares and folders saved with a trailing slash.
+struct LocationLabel {
+    std::wstring name, parent;
+};
+inline LocationLabel locationLabel(const std::wstring& path) {
+    const auto end = path.find_last_not_of(L"\\/");
+    if (end == path.npos || path[end] == L':') return {path, {}};
+    const auto slash = path.find_last_of(L"\\/", end);
+    if (slash == path.npos) return {path.substr(0, end + 1), {}};
+    return {path.substr(slash + 1, end - slash), path.substr(0, slash + 1)};
+}
+
 // Truncation measures actual rendered pixels. Preserve UTF-16 pairs at cuts.
 inline size_t safeStart(const std::wstring& s, size_t i) {
     return i < s.size() && s[i] >= 0xdc00 && s[i] <= 0xdfff ? i + 1 : i;

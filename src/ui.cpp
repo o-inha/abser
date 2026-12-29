@@ -54,10 +54,6 @@ void icon(HDC dc, RECT target, Icon kind, COLORREF color, int size) {
         g.DrawLines(&pen, points, 11);
         break;
     }
-    case Icon::Locations:
-        stroke({{6, 5}, {6, 3}, {13, 3}, {16, 6}, {22, 6}, {22, 16}});
-        stroke({{2, 20}, {2, 8}, {9, 8}, {12, 11}, {18, 11}, {18, 20}, {2, 20}});
-        break;
     case Icon::Trash:
         stroke({{3, 6}, {21, 6}});
         stroke({{9, 6}, {9, 3}, {15, 3}, {15, 6}});

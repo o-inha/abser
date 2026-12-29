@@ -24,7 +24,9 @@ class Popup {
     using Items = std::vector<Option>;
     using Action = std::function<bool(const Option&, int)>;
     void show(HWND owner, HWND restore, UINT dpi, HFONT font, HFONT captionFont, POINT origin, int width,
-              std::function<Items()> options, Action act, int bottomPadding = 0);
+              std::function<Items()> options, Action act, int bottomPadding = 0, HWND edit = nullptr);
+    bool attachedTo(HWND edit) const { return window && edit && anchorEdit == edit; }
+    void focusFirst();
     void setFonts(HFONT body, HFONT caption) {
         font = body;
         captionFont = caption;
@@ -55,10 +57,10 @@ class Popup {
     int rowTop(int i) const { return rowOffsets[i]; }
     int contentHeight() const { return rowTop(int(items.size())) + padding; }
     int indexAt(int y) const;
-    HWND window{}, previous{};
+    HWND window{}, previous{}, anchorEdit{};
     std::vector<HWND> editors;
     bool dragging = false;
-    HFONT font{}, captionFont{};
+    HFONT font{}, captionFont{}, locationFont{};
     int dpi = 96, width = 0, height = 0, hot = -1, offset = 0, mouseX = -1, pressed = -1;
     POINT anchor{};
     Items items;

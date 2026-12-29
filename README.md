@@ -66,7 +66,7 @@ For two main purposes:
   Audio and video keep playing as you switch tabs, including Notepad. The bottom player stays available until you choose another file. Selecting an image stops playback. A paused or finished player can reset when you switch tabs.
 
   - Click the **Notepad** icon beside Image or press **4** in the browser. The note is shared across folders and saved automatically on this computer. It holds up to 10,000 UTF-16 code units. A line break or some emoji count as two.
-  - **Word wrap** starts on. A colored bar groups the rows of each wrapped line. Use the checkbox to turn wrapping on or off. The **−** and **+** buttons adjust only the note text. Abser remembers the text size, caret and scroll position.
+  - **Word wrap** starts on. A colored bar groups the rows of each wrapped line. Use the checkbox to turn wrapping on or off. The **−** and **+** buttons change the note text size by five pixels per click at 100% display scaling. Abser remembers the text size, caret and scroll position.
   - **Clear** becomes **Undo** until you restore the note, type something new or close the window. Closing the window saves the note as it stands and discards the undo history.
 
   ## Language and appearance
@@ -77,7 +77,9 @@ For two main purposes:
 
   ## Folders and search
 
-  - Double-click the path or the Open button to choose a folder directly. You can also paste a path and press **Enter**, or single-click Open for **Open directory…**, **Save this location**, saved folders and the last ten distinct locations. Hover an entry and click its trash icon to remove it from that list. Your folders stay on disk.
+  - Click the path field or press **Ctrl+L** to edit the path and see the folder menu. Type or paste a path and press **Enter** to open it. Double-click the field or press **Ctrl+O** to open the Windows folder picker.
+  - Press **↓** to focus **Open directory…**. Use **↑** and **↓** to move through the menu and **Enter** to choose. **Esc** dismisses the menu and returns to the field. Press it again to cancel your edit.
+  - Choose **Save this location** to bookmark the current folder. Saved folders and the ten most recent folders show the folder name first, followed by its parent path. Hover an entry and click its trash icon to remove it from that list. Your folders stay on disk.
   - **Separate audio/video/image paths** is on by default. Each mode remembers the last folder you opened in it. Turn it off in Settings to share one folder.
   - Turn on **Show subfolders** to see a full-width row for each folder. Click the row or press **Enter** on it to expand or collapse its contents in place. You can open several folders, including nested ones. A folder heading stays at the top as you scroll through its contents. Click the pinned heading to collapse that section.
   - Abser reads a folder when you expand it and keeps its contents until you change or refresh the root folder. The active Audio, Video or Image button shows a refresh arrow. Click it or press **F5** or **Ctrl+R** to refresh the folder. Abser reopens expanded sections, including nested ones, and keeps the file near the centre of your view in place when possible. Subfolders expand/collapse in place without changing the root.

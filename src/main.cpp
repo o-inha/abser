@@ -56,9 +56,9 @@ using namespace abser;
 using namespace abser::ui;
 constexpr UINT WM_SCAN = WM_APP + 1, WM_DURATION = WM_APP + 2, WM_AUDIO = WM_APP + 3, WM_AUDIO_READY = WM_APP + 4,
                WM_QUERY_AUDIO = WM_APP + 5, WM_BROWSE = WM_APP + 6, WM_REORDER = WM_APP + 7, WM_RENAME_FILE = WM_APP + 8;
-constexpr UINT TIMER_UI = 1, TIMER_SAVE = 2, TIMER_CHECK = 3, TIMER_LOCATIONS = 4;
+constexpr UINT TIMER_UI = 1, TIMER_SAVE = 2, TIMER_CHECK = 3;
 constexpr int ID_PATH = 101, ID_CALENDAR = 102, ID_LIST = 103, ID_VOLUME = 104, ID_PLAY = 105, ID_FILTER = 200;
-constexpr int ID_MUTE = 106, ID_LOCATIONS = 107, ID_AUDIO = 108, ID_VIDEO = 109, ID_SEARCH = 110, ID_SETTINGS = 111,
+constexpr int ID_MUTE = 106, ID_AUDIO = 108, ID_VIDEO = 109, ID_SEARCH = 110, ID_SETTINGS = 111,
               ID_GRID = 112, ID_NAME_SORT = 114, ID_DATE_SORT = 115, ID_IMAGE = 120, ID_RENAME = 121,
               ID_CLEAR_SEARCH = 122, ID_EXTRA_SORT = 123, ID_DATE_CHIP = 124;
 
@@ -313,6 +313,9 @@ struct App {
     DWORD launchedPid = 0;
     std::wstring savedSelection, addressAtScanStart;
     int scale(int value) const { return MulDiv(value, static_cast<int>(dpi), 96); }
+    RECT pathBox(int width) const {
+        return {scale(10) + scale(102), scale(8), width - scale(10) - scale(30), scale(32)};
+    }
     int logical(int value) const { return MulDiv(value, 96, static_cast<int>(dpi)); }
     int selected() const { return ListView_GetNextItem(list, -1, LVNI_SELECTED); }
     const FileEntry* entry(int row) const {
@@ -324,7 +327,7 @@ struct App {
         if (!closing)
             SetTimer(window, TIMER_SAVE, 500, nullptr);
     }
-    HWND search{}, clearSearch{}, dateChip{}, extraSort{}, mute{}, nameSort{}, dateSort{}, locations{}, music{}, movies{}, photos{}, gear{};
+    HWND search{}, clearSearch{}, dateChip{}, extraSort{}, mute{}, nameSort{}, dateSort{}, music{}, movies{}, photos{}, gear{};
     PlayerView videoView{store.settings.videoSize};
     Grid grid;
     Popup popup;
@@ -1170,6 +1173,7 @@ struct App {
             MessageBoxW(window, tr::newWindowError(), L"Abser", MB_ICONERROR | MB_OK);
     }
     void browse() {
+        closeLocations();
         IFileOpenDialog* dialog = nullptr;
         if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog)))) {
             DWORD options = 0;
@@ -1203,7 +1207,7 @@ struct App {
             SetTimer(window, TIMER_CHECK, 2000, nullptr);
         else
             KillTimer(window, TIMER_CHECK);
-        InvalidateRect(locations, nullptr, FALSE);
+        InvalidateRect(path, nullptr, FALSE);
     }
     void bookmarkClick() {
         if (folder.empty() || loading)
@@ -1275,16 +1279,23 @@ struct App {
                 return false;
             });
     }
+    void closeLocations() {
+        if (popup.attachedTo(path)) popup.close(false);
+    }
     void showLocations() {
+        if (popup.attachedTo(path)) return;
+        SendMessageW(tooltip, TTM_POP, 0, 0);
         RECT client{};
         GetClientRect(window, &client);
+        auto origin = below(path, true);
+        origin.y += scale(4);
         popup.show(
             window,
             focusView(),
             dpi,
             font,
             smallFont,
-            below(locations, true),
+            origin,
             client.right,
             [this] {
                 Popup::Items items;
@@ -1328,7 +1339,7 @@ struct App {
                 updateBookmark();
                 dirty();
                 return true;
-            });
+            }, 0, path);
     }
     void toggleCategories() {
         store.settings.columns ^= 1u;
@@ -2351,7 +2362,6 @@ void updateTips(App& a, bool initial) {
         for (int i = 1; i < int(kCategoryCount); ++i)
             tooltip(a.window, a.filters[i], tr::colors[i](), true);
     tooltip(a.window, a.mute, tr::muteTip(), initial);
-    tooltip(a.window, a.locations, tr::locationsTip(), initial);
     a.updateModeButtons(initial);
     tooltip(a.window, a.gear, tr::settings(), initial);
     tooltip(a.window, a.search, tr::searchTip(), initial);
@@ -2361,9 +2371,21 @@ void updateTips(App& a, bool initial) {
 // exact suffix flush with the right edge, even after resize or focus loss.
 LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR) {
     auto& a = *app;
-    if (hwnd == a.path && msg == WM_LBUTTONDBLCLK) {
-        PostMessageW(a.window, WM_BROWSE, 0, 0);
-        return 0;
+    if (hwnd == a.path) {
+        if (msg == WM_LBUTTONDBLCLK) {
+            a.closeLocations();
+            PostMessageW(a.window, WM_BROWSE, 0, 0);
+            return 0;
+        }
+        if (msg == WM_LBUTTONDOWN) {
+            const auto result = DefSubclassProc(hwnd, msg, w, l);
+            if (GetFocus() == hwnd) a.showLocations();
+            return result;
+        }
+        if (msg == WM_KILLFOCUS && w && reinterpret_cast<HWND>(w) != a.popup.handle())
+            a.closeLocations();
+        if (msg == WM_MOUSEWHEEL && a.popup.attachedTo(hwnd))
+            return SendMessageW(a.popup.handle(), msg, w, l);
     }
     if ((msg == WM_PAINT || msg == WM_PRINTCLIENT) && GetFocus() != hwnd) {
         PAINTSTRUCT ps{};
@@ -2374,7 +2396,11 @@ LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWO
         bufferedPaint(dc, r, [&](HDC mem) {
             fill(mem, r, PANEL);
             SelectObject(mem, a.font);
-            bool right = hwnd == a.path && measure(mem, value) > r.right;
+            if (hwnd == a.path && a.checked) {
+                icon(mem, {0, 0, a.scale(16), r.bottom}, Icon::Done, ACCENT, a.scale(15));
+                r.left += a.scale(20);
+            }
+            bool right = hwnd == a.path && measure(mem, value) > r.right - r.left;
             if (value.empty())
                 textDraw(mem, hwnd == a.path ? tr::folderPath() : tr::search(), r, MUTED);
             else
@@ -2400,19 +2426,6 @@ LRESULT CALLBACK ButtonProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         return 1;
     const int id = GetDlgCtrlID(hwnd);
     const auto& mode = app->store.settings;
-    if (id == ID_LOCATIONS) {
-        if (message == WM_LBUTTONDBLCLK) {
-            KillTimer(hwnd, TIMER_LOCATIONS);
-            PostMessageW(app->window, WM_BROWSE, 0, 0);
-            return 0;
-        }
-        if (message == WM_KILLFOCUS || message == WM_CANCELMODE)
-            KillTimer(hwnd, TIMER_LOCATIONS);
-        if (message == WM_TIMER && wParam == TIMER_LOCATIONS) {
-            if (KillTimer(hwnd, TIMER_LOCATIONS)) app->showLocations();
-            return 0;
-        }
-    }
     if (!app->notes.open && ((id == ID_AUDIO && mode.audio()) || (id == ID_VIDEO && mode.video()) ||
                              (id == ID_IMAGE && mode.image()))) {
         if (message == WM_RBUTTONDOWN) return 0;
@@ -2980,10 +2993,11 @@ void layout(App& a) {
     MoveWindow(a.movies, p + bh, a.scale(8), bh, bh, TRUE);
     MoveWindow(a.photos, p + 2 * bh, a.scale(8), bh, bh, TRUE);
     MoveWindow(a.notes.tab, p + 3 * bh, a.scale(8), bh, bh, TRUE);
-    MoveWindow(a.path, p + a.scale(108), a.scale(12), std::max(1, w - 2 * p - a.scale(170)), a.scale(16), TRUE);
+    const auto box = a.pathBox(w);
+    MoveWindow(a.path, box.left + a.scale(6), a.scale(12),
+               std::max<int>(1, box.right - box.left - 2 * a.scale(6)), a.scale(16), TRUE);
     for (HWND control : {a.play, a.volume, a.mute})
         ShowWindow(control, a.transport == Transport::None ? SW_HIDE : SW_SHOWNA);
-    MoveWindow(a.locations, w - p - a.scale(50), a.scale(8), bh, bh, TRUE);
     MoveWindow(a.gear, w - p - bh, a.scale(8), bh, bh, TRUE);
     for (HWND control : {a.calendarButton, a.search}) ShowWindow(control, a.notes.open ? SW_HIDE : SW_SHOWNA);
     if (a.notes.open) {
@@ -3038,7 +3052,6 @@ void changeLanguage(App& a, bool japanese) {
     SetWindowTextW(a.extraSort, tr::reverseSort());
     SetWindowTextW(a.nameSort, tr::sortName());
     SetWindowTextW(a.dateSort, tr::sortDate());
-    SetWindowTextW(a.locations, tr::locations());
     SetWindowTextW(a.notes.tab, tr::notepad());
     SetWindowTextW(a.notes.wrap, tr::wordWrap());
     SetWindowTextW(a.notes.smaller, tr::smallerText());
@@ -3155,7 +3168,7 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
              a.store.settings.muted ? Icon::Muted : Icon::Speaker,
              a.store.settings.muted ? WARNING_INK : MUTED,
              a.scale(17));
-    } else if (d.CtlID == Notepad::Tab || d.CtlID == ID_IMAGE || d.CtlID == ID_CALENDAR || (d.CtlID >= ID_LOCATIONS && d.CtlID <= ID_SETTINGS)) {
+    } else if (d.CtlID == Notepad::Tab || d.CtlID == ID_IMAGE || d.CtlID == ID_CALENDAR || (d.CtlID >= ID_AUDIO && d.CtlID <= ID_SETTINGS)) {
         bool active =
             (d.CtlID == Notepad::Tab && a.notes.open) || (d.CtlID == ID_CALENDAR && a.dates.active()) ||
             (!a.notes.open && ((d.CtlID == ID_IMAGE && a.store.settings.image()) ||
@@ -3169,11 +3182,6 @@ void drawButtonContent(const DRAWITEMSTRUCT& d) {
             break;
         case ID_CALENDAR:
             kind = Icon::Calendar;
-            break;
-        case ID_LOCATIONS:
-            kind = a.checked ? Icon::Done : Icon::Locations;
-            if (a.checked)
-                ink = ACCENT;
             break;
         case ID_AUDIO:
             kind = active ? Icon::Refresh : Icon::Music;
@@ -3265,7 +3273,7 @@ void paint(App& a, HDC dc) {
     fill(dc, r, BG);
     SelectObject(dc, a.smallFont);
     int w = r.right, h = r.bottom, p = a.scale(10);
-    fill(dc, {p + a.scale(102), a.scale(8), w - p - a.scale(56), a.scale(32)}, PANEL);
+    fill(dc, a.pathBox(w), PANEL);
     if (a.notes.open) {
         fill(dc, a.view, PANEL);
         line(dc, 0, a.view.top - 1, w, a.view.top - 1, LINE);
@@ -3337,6 +3345,13 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         POINT pt{};
         GetCursorPos(&pt);
         ScreenToClient(hwnd, &pt);
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        const auto box = a->pathBox(client.right);
+        if (LOWORD(lParam) == HTCLIENT && PtInRect(&box, pt)) {
+            SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+            return TRUE;
+        }
         if (LOWORD(lParam) == HTCLIENT && (a->overFilename(pt) || a->overWave(pt))) {
             SetCursor(LoadCursorW(nullptr, IDC_HAND));
             return TRUE;
@@ -3354,7 +3369,21 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return 0;
         }
         break;
-    case WM_LBUTTONDOWN:
+    case WM_LBUTTONDBLCLK:
+    case WM_LBUTTONDOWN: {
+        // The native one-line edit occupies the middle of the painted field.
+        // Include its padding in the same click and drag target.
+        RECT client{};
+        GetClientRect(hwnd, &client);
+        const auto box = a->pathBox(client.right);
+        POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        if (PtInRect(&box, pt)) {
+            MapWindowPoints(hwnd, a->path, &pt, 1);
+            GetClientRect(a->path, &client);
+            return SendMessageW(a->path, message, wParam,
+                                MAKELPARAM(std::clamp<LONG>(pt.x, 0, client.right - 1), client.bottom / 2));
+        }
+        a->closeLocations();
         if (a->overWave({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)})) {
             SetFocus(a->focusView());
             SetCapture(hwnd);
@@ -3367,6 +3396,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             return 0;
         }
         break;
+    }
     case WM_RENAME_FILE:
         a->startRename();
         return 0;
@@ -3434,7 +3464,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->mute = button(ID_MUTE, tr::mute());
         a->nameSort = button(ID_NAME_SORT, tr::sortName());
         a->dateSort = button(ID_DATE_SORT, tr::sortDate());
-        a->locations = button(ID_LOCATIONS, tr::locations());
         a->music = button(ID_AUDIO, tr::audio());
         a->movies = button(ID_VIDEO, tr::video());
         a->photos = button(ID_IMAGE, tr::image());
@@ -3563,7 +3592,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                            a->mute,
                            a->nameSort,
                            a->dateSort,
-                           a->locations,
                            a->music,
                            a->movies,
                            a->photos,
@@ -3631,6 +3659,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         // An enlarged video can overlap Abser's own settings or calendar.
         // Let those windows appear above it until the browser is active again.
         const HWND next = reinterpret_cast<HWND>(lParam);
+        if (LOWORD(wParam) == WA_INACTIVE && next != a->popup.handle()) a->closeLocations();
         const bool toDialog = LOWORD(wParam) == WA_INACTIVE && next && GetWindow(next, GW_OWNER) == hwnd;
         if (a->ready && !a->closing)
             a->videoView.setAlwaysOnTop(a->store.settings.previewAlwaysOnTop && !toDialog);
@@ -3665,6 +3694,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->grid.endResize();
         break;
     case WM_SIZE:
+        a->closeLocations();
         a->player.setActive(a->appActive && wParam != SIZE_MINIMIZED);
         if (a->list && wParam != SIZE_MINIMIZED) {
             layout(*a);
@@ -3672,6 +3702,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         }
         return 0;
     case WM_MOVE:
+        a->closeLocations();
         if (a->ready && a->videoView.enlarged() && !IsIconic(hwnd))
             a->positionVideo();
         if (a->ready)
@@ -3724,7 +3755,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         case Notepad::Smaller:
         case Notepad::Larger: {
             auto& size = a->store.settings.noteSize;
-            size = std::clamp(size + (id == Notepad::Larger ? 1 : -1), kMinNoteSize, kMaxNoteSize);
+            size = std::clamp(size + (id == Notepad::Larger ? 5 : -5), kMinNoteSize, kMaxNoteSize);
             a->notes.setFont(a->font, size, a->dpi);
             SetFocus(a->notes.edit);
             a->dirty();
@@ -3755,12 +3786,6 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         case ID_DATE_SORT:
             a->sortBy(id == ID_NAME_SORT ? SortColumn::Name : SortColumn::Modified);
             SetFocus(a->focusView());
-            return 0;
-        case ID_LOCATIONS:
-            // Opening a popup immediately can eat the second press. Wait for
-            // Windows to resolve the gesture before activating the menu.
-            if (!SetTimer(a->locations, TIMER_LOCATIONS, GetDoubleClickTime(), nullptr))
-                a->showLocations();
             return 0;
         case ID_SETTINGS:
             a->showSettings();
@@ -4273,7 +4298,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     if (!error.empty())
         application.notice = error;
     WNDCLASSEXW wc{sizeof(wc)};
-    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.style = CS_HREDRAW | CS_VREDRAW | CS_DBLCLKS;
     wc.lpfnWndProc = WindowProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -4388,19 +4413,31 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                     HWND edit = msg.wParam == 'L' ? a.path : a.search;
                     SetFocus(edit);
                     SendMessageW(edit, EM_SETSEL, 0, -1);
+                    if (edit == a.path) a.showLocations();
                 }
                 continue;
             }
             if (focus == a.path || focus == a.search) {
+                if (focus == a.path && msg.wParam == VK_DOWN) {
+                    a.showLocations();
+                    a.popup.focusFirst();
+                    continue;
+                }
                 if (msg.wParam == VK_RETURN) {
-                    if (focus == a.path)
+                    if (focus == a.path) {
+                        a.closeLocations();
                         a.load(contents(a.path));
-                    SetFocus(a.browser());
+                    }
+                    SetFocus(a.focusView());
                     continue;
                 }
                 if (msg.wParam == VK_ESCAPE) {
+                    if (focus == a.path && a.popup.attachedTo(a.path)) {
+                        a.closeLocations();
+                        continue;
+                    }
                     SetWindowTextW(focus, focus == a.path ? a.folder.c_str() : L"");
-                    SetFocus(a.browser());
+                    SetFocus(a.focusView());
                     continue;
                 }
                 if (ctrl && msg.wParam == 'A') {

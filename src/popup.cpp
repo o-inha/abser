@@ -9,9 +9,10 @@
 namespace abser {
 using namespace ui;
 void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT smallFont, POINT origin, int w,
-                 std::function<Items()> options, Action act, int bottomPadding) {
+                 std::function<Items()> options, Action act, int bottomPadding, HWND edit) {
     close(false);
     previous = restore;
+    anchorEdit = edit;
     dpi = scaleDpi;
     padding = scale(bottomPadding);
     font = mainFont;
@@ -48,9 +49,18 @@ void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT 
     // Suppress Windows 11's automatic contrast-colour border.
     const COLORREF none = 0xfffffffe;
     DwmSetWindowAttribute(window, 34, &none, sizeof(none));
+    if (anchorEdit) {
+        LOGFONTW spec{};
+        if (GetObjectW(font, sizeof(spec), &spec)) {
+            spec.lfWeight = FW_BOLD;
+            locationFont = CreateFontIndirectW(&spec);
+        }
+    }
     refresh();
-    ShowWindow(window, SW_SHOW);
-    SetFocus(window);
+    // An editable dropdown must leave both keyboard focus and the native
+    // mouse capture with the edit during text selection and double-clicks.
+    ShowWindow(window, anchorEdit ? SW_SHOWNOACTIVATE : SW_SHOW);
+    if (!anchorEdit) SetFocus(window);
     for (size_t i = 0; i < editors.size(); ++i) {
         if (editors[i] && items[i].kind == Option::Rename) {
             SetFocus(editors[i]);
@@ -59,6 +69,12 @@ void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT 
         }
     }
     UpdateWindow(window);
+}
+void Popup::focusFirst() {
+    if (!window || items.empty()) return;
+    SetFocus(window);
+    hot = -1; // Start at the first command even after mouse hover or scrolling.
+    move(1);
 }
 void Popup::close(bool focus, bool commit) {
     if (!window)
@@ -107,7 +123,16 @@ void Popup::refresh() {
     height = std::min({content, limit, int(work.bottom - work.top) - scale(12)});
     int x = std::clamp<int>(anchor.x, work.left, work.right - width);
     int y = anchor.y;
-    if (y + height > work.bottom && y - height - scale(28) >= work.top)
+    if (anchorEdit) {
+        // Never let a long history cover the field or intercept the next click.
+        RECT field{};
+        GetWindowRect(anchorEdit, &field);
+        const int above = field.top - scale(7) - work.top;
+        const int below = work.bottom - y;
+        const bool flip = height > below && above > below;
+        height = std::min(height, std::max(1, flip ? above : below));
+        if (flip) y = work.top + above - height;
+    } else if (y + height > work.bottom && y - height - scale(28) >= work.top)
         y -= height + scale(28);
     y = std::clamp<int>(y, work.top, work.bottom - height);
     offset = std::clamp(offset, 0, content - height);
@@ -441,9 +466,22 @@ void Popup::paint(HDC dc) {
                 icon(dc, {width - scale(32), top, width, top + h}, Icon::Done, ACCENT, scale(15));
             break;
         case Option::Location: {
-            auto display =
-                abbreviate(item.label, label.right - label.left, [&](const auto& t) { return measure(dc, t); }, true);
-            textDraw(dc, display, label, ink);
+            const auto parts = locationLabel(item.label);
+            label.right = width - scale(34); // Keep the text still when the trash icon appears.
+            const int available = label.right - label.left;
+            const auto pixels = [dc](const auto& s) { return measure(dc, s); };
+            const std::wstring separator = L" - ";
+            const int gap = pixels(separator);
+            const int reserve = parts.parent.empty() ? 0 : gap + std::min(available / 3, pixels(parts.parent));
+            if (locationFont) SelectObject(dc, locationFont);
+            const auto name = abbreviate(parts.name, available - reserve, pixels);
+            textDraw(dc, name, label, LOCATION_NAME);
+            label.left += pixels(name);
+            SelectObject(dc, font);
+            if (!parts.parent.empty()) {
+                const auto parent = abbreviate(parts.parent, label.right - label.left - gap, pixels, true);
+                textDraw(dc, separator + parent, label, MUTED);
+            }
             if (hover) {
                 RECT remove{width - scale(30), top, width, top + h};
                 fill(dc, remove, back);
@@ -470,8 +508,15 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         return DefWindowProcW(hwnd, msg, w, l);
     switch (msg) {
     case WM_NCDESTROY:
+        if (p->locationFont) {
+            DeleteObject(p->locationFont);
+            p->locationFont = nullptr;
+        }
         if (p->window == hwnd)
             p->window = nullptr;
+        break;
+    case WM_MOUSEACTIVATE:
+        if (p->anchorEdit) return MA_NOACTIVATE;
         break;
     case WM_ACTIVATE:
         if (LOWORD(w) == WA_INACTIVE)
@@ -558,8 +603,10 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_KEYDOWN:
-        if (w == VK_ESCAPE || w == VK_TAB)
+        if (w == VK_ESCAPE || w == VK_TAB) {
+            if (p->anchorEdit) p->restoreTo(p->anchorEdit);
             p->close(true, w != VK_ESCAPE);
+        }
         else if (w == VK_UP || w == VK_DOWN)
             p->move(w == VK_UP ? -1 : 1);
         else if (w == VK_RETURN || w == VK_SPACE)

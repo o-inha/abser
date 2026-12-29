@@ -102,7 +102,6 @@ inline constexpr Text reverseSort{L"Reverse current sort", L"並び順を反転"
 inline constexpr Text filterDates{L"Filter by date and time", L"日時で絞り込み"};
 inline constexpr Text sortName{L"Sort by filename", L"ファイル名で並べ替え"};
 inline constexpr Text sortDate{L"Sort by date modified", L"更新日時で並べ替え"};
-inline constexpr Text locations{L"Saved and recent locations", L"保存済みの場所と最近開いた場所"};
 inline constexpr Text previewWindow{L"Abser image preview", L"Abser 画像プレビュー"};
 inline constexpr Text folderHeaders{L"Folder headers", L"フォルダーの見出し"};
 inline constexpr Text mediaFiles{L"Media files", L"メディアファイル"};
@@ -117,12 +116,9 @@ inline constexpr Text undoClear{L"Undo", L"元に戻す"};
 inline constexpr Text noteLimit{L"Notes can contain up to 10,000 characters. Shorten the text before pasting.",
                                 L"メモは最大10,000文字です。貼り付けるテキストを短くしてください。"};
 inline constexpr Text pathTip{
-    L"Double-click to open a folder, or paste a path and press Enter (Ctrl+L).",
-    L"ダブルクリックでフォルダーを選択、またはパスを入力して Enter (Ctrl+L)"};
+    L"Click for saved and recent folders (Ctrl+L). Double-click to browse (Ctrl+O).",
+    L"クリックで保存済みの場所と履歴を表示 (Ctrl+L)。ダブルクリックでフォルダーを選択 (Ctrl+O)"};
 inline constexpr Text muteTip{L"Mute / unmute (M)", L"ミュートの切り替え (M)"};
-inline constexpr Text locationsTip{
-    L"Saved and recent locations. Double-click to open a folder (Ctrl+O).",
-    L"保存した場所と履歴。ダブルクリックでフォルダーを開く (Ctrl+O)"};
 inline constexpr Text searchTip{L"Filter filenames (Ctrl+F)", L"ファイル名で絞り込み (Ctrl+F)"};
 inline constexpr Text mute{L"Mute", L"ミュート"};
 inline constexpr Text unmute{L"Unmute", L"ミュート解除"};
