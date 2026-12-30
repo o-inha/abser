@@ -6,6 +6,7 @@
 #include <mfidl.h>
 #include <mfmediaengine.h>
 #include <shlwapi.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 #include <cmath>
 #include <algorithm>
@@ -275,6 +276,29 @@ AudioSnapshot VideoPlayer::snapshot() {
 }
 double VideoPlayer::aspect() const {
     return impl_->aspect;
+}
+HRESULT VideoPlayer::pausedFrame(IWICBitmap** image) const {
+    if (!image) return E_POINTER;
+    *image = nullptr;
+    auto& p = *impl_;
+    if (!p.engine || !p.frame || !p.paused || !p.engine->IsPaused() || p.engine->IsSeeking() ||
+        p.status.state != AudioState::Paused) return MF_E_INVALIDREQUEST;
+    DWORD width = 0, height = 0;
+    HRESULT hr = p.engine->GetNativeVideoSize(&width, &height);
+    if (FAILED(hr)) return hr;
+    if (!width || !height || uint64_t(width) * height > 64ull * 1024 * 1024) return E_INVALIDARG;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmap> bitmap;
+    hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    if (SUCCEEDED(hr))
+        hr = factory->CreateBitmap(width, height, GUID_WICPixelFormat32bppBGR, WICBitmapCacheOnLoad, &bitmap);
+    if (FAILED(hr)) return hr;
+    const MFVideoNormalizedRect source{0, 0, 1, 1};
+    const RECT destination{0, 0, LONG(width), LONG(height)};
+    const MFARGB black{0, 0, 0, 255};
+    hr = p.engine->TransferVideoFrame(bitmap.Get(), &source, &destination, &black);
+    if (hr == S_OK) *image = bitmap.Detach();
+    return hr;
 }
 bool VideoPlayer::frameReady() const {
     return impl_->frame;
