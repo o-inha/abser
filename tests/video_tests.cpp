@@ -71,7 +71,12 @@ void run(HWND surface, const std::filesystem::path& path) {
     second = player.snapshot();
     if (second.state != AudioState::Paused || std::abs(second.positionSeconds - 2.5) > .15)
         throw std::runtime_error("Paused seek did not keep the requested position");
-    if (pausedPixels(player) == initial) throw std::runtime_error("Captured a stale frame after seeking");
+    const auto sought = pausedPixels(player);
+    if (sought == initial) throw std::runtime_error("Captured a stale frame after seeking");
+    // The marker spans x=64..75 at 2.5 seconds and only the upper part of
+    // the picture. Reject blank, upside-down and incorrectly cropped stills.
+    if (sought[(20 * 160 + 69) * 4 + 2] < 180 || sought[(70 * 160 + 69) * 4 + 2] > 100)
+        throw std::runtime_error("Paused frame marker not at the expected location");
     player.togglePause();
     Microsoft::WRL::ComPtr<IWICBitmap> disallowed;
     if (SUCCEEDED(player.pausedFrame(&disallowed))) throw std::runtime_error("Captured during playback");

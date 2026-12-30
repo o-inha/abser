@@ -6,7 +6,8 @@
 #include <mfidl.h>
 #include <mfmediaengine.h>
 #include <shlwapi.h>
-#include <wincodec.h>
+#include "video_output.h"
+#include <commctrl.h>
 #include <wrl/client.h>
 #include <cmath>
 #include <algorithm>
@@ -49,7 +50,44 @@ class EngineEvents final : public IMFMediaEngineNotify {
 
 struct VideoPlayer::Impl {
     ComPtr<IMFMediaEngine> engine;
-    ComPtr<IMFMediaEngineEx> extended;
+    VideoOutput output;
+    // Run only while frames advance. Paused seeks restart the timer until
+    // the requested frame is ready. Resizes and repaints need just one blit.
+    bool pumping = false;
+    static constexpr UINT_PTR playbackTimer = 0xAB55;
+    void monitor(bool enable) {
+        if (pumping == enable || !surface) return;
+        if (enable) pumping = SetTimer(surface, playbackTimer, 15, nullptr) != 0;
+        else {
+            KillTimer(surface, playbackTimer);
+            pumping = false;
+        }
+    }
+    void render(bool force) {
+        if (!frame || !engine || !surface) return;
+        if (!force && IsIconic(GetAncestor(surface, GA_ROOTOWNER))) return;
+        const bool frozen = paused && engine->IsPaused() && !engine->IsSeeking();
+        output.present(surface, engine.Get(), force || frozen);
+        if (frozen) monitor(false);
+    }
+    static LRESULT CALLBACK display(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) {
+        auto& self = *reinterpret_cast<Impl*>(data);
+        if (msg == WM_NCDESTROY) {
+            self.monitor(false);
+            RemoveWindowSubclass(hwnd, display, id);
+            self.surface = nullptr;
+        } else if (msg == WM_TIMER && w == playbackTimer) {
+            if (self.pumping) self.render(false);
+            return 0;
+        } else if (msg == WM_PAINT && self.frame) {
+            PAINTSTRUCT ps{};
+            BeginPaint(hwnd, &ps);
+            self.render(true);
+            EndPaint(hwnd, &ps);
+            return 0;
+        } else if (msg == WM_ERASEBKGND && self.frame) return 1;
+        return DefSubclassProc(hwnd, msg, w, l);
+    }
     HMODULE platform = nullptr;
     HWND surface{};
     bool started = false, paused = false, frame = false, looping = false;
@@ -68,12 +106,15 @@ struct VideoPlayer::Impl {
             FreeLibrary(platform);
     }
     void close() {
+        monitor(false);
+        if (surface) RemoveWindowSubclass(surface, display, playbackTimer);
+        surface = nullptr;
         if (engine) {
             engine->Pause();
             engine->Shutdown();
         }
-        extended.Reset();
         engine.Reset();
+        output = {};
         status = {};
         frame = false;
         paused = false;
@@ -83,6 +124,7 @@ struct VideoPlayer::Impl {
     HRESULT initialize(HWND hwnd) {
         if (engine)
             return S_OK;
+        output = {};
         surface = hwnd;
         if (!platform)
             platform = LoadLibraryExW(L"mfplat.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -102,18 +144,21 @@ struct VideoPlayer::Impl {
         ComPtr<IMFMediaEngineClassFactory> factory;
         ComPtr<IMFMediaEngineNotify> events;
         events.Attach(new EngineEvents);
-        HRESULT hr = attributes(&attrs, 2);
+        HRESULT hr = attributes(&attrs, 3);
         if (SUCCEEDED(hr))
             hr = attrs->SetUnknown(MF_MEDIA_ENGINE_CALLBACK, events.Get());
         if (SUCCEEDED(hr))
-            hr = attrs->SetUINT64(MF_MEDIA_ENGINE_PLAYBACK_HWND, reinterpret_cast<UINT_PTR>(hwnd));
+            hr = output.initialize(hwnd, platform, attrs.Get());
         if (SUCCEEDED(hr))
             hr = CoCreateInstance(
                 CLSID_MFMediaEngineClassFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
         if (SUCCEEDED(hr))
             hr = factory->CreateInstance(0, attrs.Get(), &engine);
         if (SUCCEEDED(hr)) {
-            engine.As(&extended);
+            if (!SetWindowSubclass(hwnd, display, playbackTimer, reinterpret_cast<DWORD_PTR>(this))) {
+                close();
+                return E_FAIL;
+            }
             engine->SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC);
             engine->SetLoop(looping && active);
         }
@@ -124,6 +169,7 @@ struct VideoPlayer::Impl {
             engine->Pause();
         wchar_t code[24];
         swprintf(code, 24, L" (0x%08X)", static_cast<unsigned>(hr));
+        monitor(false);
         status.state = AudioState::Error;
         status.error = std::wstring(reason) + code;
         frame = false;
@@ -137,6 +183,7 @@ void VideoPlayer::play(HWND surface, const std::wstring& path, float volume) {
     auto& p = *impl_;
     if (p.engine)
         p.engine->Pause();
+    p.monitor(false);
     p.status = {path, L"", AudioState::Loading, -1, 0};
     p.background.reset(GetTickCount64());
     p.replayPending = false;
@@ -171,6 +218,7 @@ void VideoPlayer::pause() {
         return;
     p.paused = true;
     p.engine->Pause();
+    p.render(true);
     p.status.state = AudioState::Paused;
 }
 void VideoPlayer::togglePause() {
@@ -182,6 +230,7 @@ void VideoPlayer::togglePause() {
         return;
     }
     p.paused = false;
+    p.monitor(p.frame);
     const HRESULT hr = p.engine->Play();
     if (FAILED(hr))
         p.error(hr, tr::resumeVideo());
@@ -210,17 +259,11 @@ void VideoPlayer::seek(double seconds) {
     auto& p = *impl_;
     if (!p.engine || !p.frame || p.status.durationSeconds <= 0 || !std::isfinite(seconds))
         return;
-    p.engine->SetCurrentTime(std::clamp(seconds, 0., std::max(0., p.status.durationSeconds - .001)));
+    if (SUCCEEDED(p.engine->SetCurrentTime(std::clamp(seconds, 0., std::max(0., p.status.durationSeconds - .001)))))
+        p.monitor(true);
 }
 void VideoPlayer::resize() {
-    auto& p = *impl_;
-    if (p.extended && p.surface) {
-        RECT size{};
-        GetClientRect(p.surface, &size);
-        MFARGB black{0, 0, 0, 255};
-        if (size.right > 0 && size.bottom > 0)
-            p.extended->UpdateVideoStream(nullptr, &size, &black);
-    }
+    impl_->render(true);
 }
 AudioSnapshot VideoPlayer::snapshot() {
     auto& p = *impl_;
@@ -247,6 +290,7 @@ AudioSnapshot VideoPlayer::snapshot() {
     }
     if (!p.frame && ready >= MF_MEDIA_ENGINE_READY_HAVE_CURRENT_DATA && engine->HasVideo()) {
         p.frame = true;
+        p.monitor(true);
         resize();
     }
     if (engine->IsEnded()) {
@@ -260,13 +304,17 @@ AudioSnapshot VideoPlayer::snapshot() {
                 p.replayPending = true;
                 p.status.positionSeconds = 0;
             }
-        } else p.status.state = AudioState::Finished;
+        } else {
+            p.monitor(false);
+            p.status.state = AudioState::Finished;
+        }
         return p.status;
     }
     p.replayPending = false;
     if (p.paused) {
         if (!engine->IsPaused())
             engine->Pause();
+        if (p.pumping && !engine->IsSeeking()) p.render(true);
         p.status.state = AudioState::Paused;
     } else if (p.frame && !engine->IsPaused())
         p.status.state = AudioState::Playing;
@@ -283,22 +331,7 @@ HRESULT VideoPlayer::pausedFrame(IWICBitmap** image) const {
     auto& p = *impl_;
     if (!p.engine || !p.frame || !p.paused || !p.engine->IsPaused() || p.engine->IsSeeking() ||
         p.status.state != AudioState::Paused) return MF_E_INVALIDREQUEST;
-    DWORD width = 0, height = 0;
-    HRESULT hr = p.engine->GetNativeVideoSize(&width, &height);
-    if (FAILED(hr)) return hr;
-    if (!width || !height || uint64_t(width) * height > 64ull * 1024 * 1024) return E_INVALIDARG;
-    ComPtr<IWICImagingFactory> factory;
-    ComPtr<IWICBitmap> bitmap;
-    hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-    if (SUCCEEDED(hr))
-        hr = factory->CreateBitmap(width, height, GUID_WICPixelFormat32bppBGR, WICBitmapCacheOnLoad, &bitmap);
-    if (FAILED(hr)) return hr;
-    const MFVideoNormalizedRect source{0, 0, 1, 1};
-    const RECT destination{0, 0, LONG(width), LONG(height)};
-    const MFARGB black{0, 0, 0, 255};
-    hr = p.engine->TransferVideoFrame(bitmap.Get(), &source, &destination, &black);
-    if (hr == S_OK) *image = bitmap.Detach();
-    return hr;
+    return p.output.capture(p.engine.Get(), image);
 }
 bool VideoPlayer::frameReady() const {
     return impl_->frame;
