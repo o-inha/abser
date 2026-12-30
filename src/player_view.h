@@ -21,6 +21,7 @@ class PlayerView {
     HWND surface{};
     std::function<void()> sizeChanged;
     std::function<HWND()> browser;
+    std::function<void(POINT)> fileMenu;
     std::function<void(HWND, POINT)> filePress;
     std::function<bool(HWND, UINT, WPARAM, LPARAM)> fileMouse;
 

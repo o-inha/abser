@@ -117,9 +117,6 @@ inline constexpr Text largerText{L"Increase text size", L"文字を大きくす�
 inline constexpr Text undoClear{L"Undo", L"元に戻す"};
 inline constexpr Text noteLimit{L"Notes can contain up to 10,000 characters. Shorten the text before pasting.",
                                 L"メモは最大10,000文字です。貼り付けるテキストを短くしてください。"};
-inline constexpr Text pathTip{
-    L"Click for saved and recent folders (Ctrl+L). Double-click to browse (Ctrl+O).",
-    L"クリックで保存済みの場所と履歴を表示 (Ctrl+L)。ダブルクリックでフォルダーを選択 (Ctrl+O)"};
 inline constexpr Text muteTip{L"Mute / unmute (M)", L"ミュートの切り替え (M)"};
 inline constexpr Text searchTip{L"Filter filenames (Ctrl+F)", L"ファイル名で絞り込み (Ctrl+F)"};
 inline constexpr Text mute{L"Mute", L"ミュート"};
@@ -146,6 +143,14 @@ inline constexpr Text saved{L"SAVED", L"保存済み"};
 inline constexpr Text noSaved{L"No saved locations", L"保存済みの場所はありません"};
 inline constexpr Text recent{L"RECENT", L"最近開いた場所"};
 inline constexpr Text noRecent{L"No recent locations", L"最近開いた場所はありません"};
+inline constexpr Text copyFrame{L"Copy frame", L"フレームをコピー"};
+inline constexpr Text saveFrame{L"Save frame as...", L"フレームに名前を付けて保存..."};
+inline constexpr Text saveFrameTitle{L"Save frame as", L"フレームに名前を付けて保存"};
+inline constexpr Text frameError{L"Could not capture the paused frame. Try again after seeking finishes.",
+                                 L"一時停止中のフレームを取得できませんでした。シークが完了してからもう一度お試しください。"};
+inline constexpr Text saveFrameError{L"Could not save the frame.", L"フレームを保存できませんでした。"};
+inline constexpr Text jpgImage{L"JPEG image (*.jpg, *.jpeg)", L"JPEG 画像 (*.jpg, *.jpeg)"};
+inline constexpr Text pngImage{L"PNG image (*.png)", L"PNG 画像 (*.png)"};
 inline constexpr Text copyMedia{L"Copy", L"コピー"};
 inline constexpr Text copyFilename{L"Copy filename", L"ファイル名をコピー"};
 inline constexpr Text copyPath{L"Copy path", L"パスをコピー"};

@@ -14,6 +14,8 @@
 #include "clip.h"
 #include <commctrl.h>
 #include <ole2.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 #include <shellapi.h>
 #include <algorithm>
 #include <chrono>
@@ -668,6 +670,20 @@ struct Clipboard {
                 "Clipboard PCM did not match the whole test WAV");
         GlobalUnlock(wave);
     }
+    std::vector<DWORD> videoPixels() const {
+        auto dib = GetClipboardData(CF_DIBV5);
+        auto* info = static_cast<const BITMAPV5HEADER*>(GlobalLock(dib));
+        require(info && info->bV5Width == 160 && info->bV5Height == 90 && info->bV5BitCount == 32 &&
+                GlobalSize(dib) >= sizeof(*info) + 160 * 90 * 4 && !IsClipboardFormatAvailable(CF_HDROP),
+                "Copy frame must supply original-size image pixels alone");
+        auto* bits = reinterpret_cast<const DWORD*>(info + 1);
+        std::vector<DWORD> pixels(160 * 90);
+        for (int y = 0; y < 90; ++y)
+            std::copy_n(bits + (89 - y) * 160, 160, pixels.data() + y * 160);
+        GlobalUnlock(dib);
+        require(GetClipboardData(CF_DIB) && GetClipboardData(CF_BITMAP), "Frame is not pasteable as a bitmap");
+        return pixels;
+    }
     void checkImage() const {
         auto dib = GetClipboardData(CF_DIBV5);
         auto* info = static_cast<const BITMAPV5HEADER*>(GlobalLock(dib));
@@ -680,6 +696,65 @@ struct Clipboard {
         require(GetClipboardData(CF_DIB) && GetClipboardData(CF_BITMAP), "Standard bitmap paste is unavailable");
     }
 };
+
+BOOL CALLBACK findFormat(HWND window, LPARAM data) {
+    wchar_t name[64]{};
+    GetClassNameW(window, name, 64);
+    if (std::wstring(name) == L"ComboBox" && IsWindowVisible(window) &&
+        SendMessageW(window, CB_GETCOUNT, 0, 0) == 2) {
+        *reinterpret_cast<HWND*>(data) = window;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+void checkFrameSave(HWND owner, const std::filesystem::path& directory, const std::vector<DWORD>& expected, bool png) {
+    HWND dialog = nullptr, formats = nullptr;
+    waitFor([&] {
+        dialog = GetLastActivePopup(owner);
+        if (!IsWindowVisible(dialog) || IsWindowEnabled(owner)) return false;
+        EnumChildWindows(dialog, findFormat, reinterpret_cast<LPARAM>(&formats));
+        return formats != nullptr;
+    }, "Save frame as did not open a two-format dialog", 6000);
+    require(SendMessageW(formats, CB_GETCURSEL, 0, 0) == 0, "JPEG should be selected by default");
+    if (png) {
+        focusControl(dialog, formats);
+        inputKey(VK_END);
+        waitFor([&] { return SendMessageW(formats, CB_GETCURSEL, 0, 0) == 1; }, "Could not select PNG");
+    }
+    pumpFor(100);
+    PostMessageW(GetDlgItem(dialog, IDOK), BM_CLICK, 0, 0);
+    waitFor([&] { return !IsWindow(dialog) && IsWindowEnabled(owner); }, "Save As did not close");
+    std::filesystem::path output;
+    waitFor([&] {
+        for (const auto& entry : std::filesystem::directory_iterator(directory))
+            if (entry.path().extension() == (png ? L".png" : L".jpg")) output = entry.path();
+        return !output.empty();
+    }, "Frame export did not create an image with the selected extension");
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IWICImagingFactory> factory;
+    ComPtr<IWICBitmapDecoder> decoder;
+    ComPtr<IWICBitmapFrameDecode> frame;
+    ComPtr<IWICBitmapSource> bgra;
+    GUID format{};
+    UINT width = 0, height = 0;
+    std::vector<DWORD> pixels(expected.size());
+    require(SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+            SUCCEEDED(factory->CreateDecoderFromFilename(output.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnLoad, &decoder)) &&
+            SUCCEEDED(decoder->GetContainerFormat(&format)) && format == (png ? GUID_ContainerFormatPng : GUID_ContainerFormatJpeg) &&
+            SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(frame->GetSize(&width, &height)) &&
+            width == 160 && height == 90 && SUCCEEDED(WICConvertBitmapSource(GUID_WICPixelFormat32bppBGRA, frame.Get(), &bgra)) &&
+            SUCCEEDED(bgra->CopyPixels(nullptr, width * 4, UINT(pixels.size() * 4), reinterpret_cast<BYTE*>(pixels.data()))),
+            "Saved frame did not decode at native size in the selected format");
+    if (png) require(pixels == expected, "PNG differs from the copied paused frame");
+    else {
+        long long difference = 0;
+        for (size_t i = 0; i < pixels.size(); ++i)
+            for (int channel : {0, 8, 16})
+                difference += std::abs(int(BYTE(pixels[i] >> channel)) - int(BYTE(expected[i] >> channel)));
+        require(difference < 3LL * 3 * width * height, "JPEG did not match the copied frame");
+    }
+}
 
 std::vector<std::string> locationsIn(const std::filesystem::path& data, const std::string& kind) {
     std::istringstream input(readText(data));
@@ -835,6 +910,17 @@ void testFolderShortcuts(HWND window, HWND path) {
 
     clickScreen(middle);
     waitFor([&] { return popup() && focused() == path; }, "Path click did not reopen the dropdown");
+    clickScreen({middle.x + 22, middle.y});
+    waitFor([&] { return !popup() && focused() == path; }, "Second click should close the menu and keep edit focus");
+    clickScreen({middle.x - 20, middle.y});
+    waitFor([&] { return popup() && focused() == path; }, "Third click did not reopen the menu");
+    controlKey('A');
+    inputKey(VK_DELETE);
+    waitFor([&] { return controlText(path).empty(); }, "Could not clear the path while editing");
+    focusControl(window, GetDlgItem(window, 110));
+    waitFor([&] { return !popup() && controlText(path) == original; }, "Empty path did not revert on blur");
+    clickScreen(middle);
+    waitFor([&] { return popup() && focused() == path; }, "Path menu did not reopen after blur");
     RECT bounds{};
     GetWindowRect(popup(), &bounds);
     require(bounds.top >= r.bottom || bounds.bottom <= r.top, "Locations menu covered the path");
@@ -1189,6 +1275,15 @@ int run(const std::filesystem::path& executable) {
         key(menu, VK_ESCAPE);
         waitFor([&] { return !IsWindow(menu); }, "Popup did not dismiss");
     };
+    auto contextClick = [&](HWND menu, int row, int dividers = 0) {
+        RECT r{};
+        GetWindowRect(menu, &r);
+        const int h = MulDiv(23, dpi, 96);
+        const int y = MulDiv(4, dpi, 96) + row * h + dividers * 2 * MulDiv(8, dpi, 96) + h / 2;
+        require(y < r.bottom - r.top, "Context menu target was out of bounds");
+        clickScreen({(r.left + r.right) / 2, r.top + y});
+        pumpFor(70);
+    };
     auto menuClick = [&](HWND menu, int row, int pct = 50) {
         RECT r{};
         GetWindowRect(menu, &r);
@@ -1339,7 +1434,7 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(childControl(process.window, 108), WM_RBUTTONUP, 0, MAKELPARAM(8, 9));
     HWND refreshMenu = getPopup();
     captureWindow(refreshMenu, L"ui-smoke-clear-folder.bmp");
-    menuClick(refreshMenu, 0);
+    contextClick(refreshMenu, 0);
     waitFor([&] { return query(45) > beforeClear && !query(14) && count() == kFixtureCount; },
             "Folder cache refresh failed");
     require(std::filesystem::exists(marker), "Folder clear deleted an unrelated preview");
@@ -1443,7 +1538,7 @@ int run(const std::filesystem::path& executable) {
     clickScreen(firstCat);
     HWND popup = getPopup();
     captureWindow(popup, L"ui-smoke-menu.bmp");
-    menuClick(popup, 0);
+    contextClick(popup, 0);
     waitFor([&] { return !IsWindow(popup); }, "Category click did not dismiss menu");
     button(kFilter + 1);
     try {
@@ -1479,7 +1574,7 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(21, 1) == 1; }, "Clearing a swatch forgot the last colour");
     SendMessageW(list, WM_RBUTTONUP, 0, MAKELPARAM(MulDiv(65, dpi, 96), (otherRow.top + otherRow.bottom) / 2));
     HWND categoryMenu = getPopup();
-    menuClick(categoryMenu, 10);
+    contextClick(categoryMenu, 10, 1);
     waitFor([&] { return query(21, 1) == 0; }, "Remove category did not clear the tag");
     clickScreen(cat);
     waitFor([&] { return query(21, 1) == 1; }, "Removing a tag forgot the last color");
@@ -1488,7 +1583,7 @@ int run(const std::filesystem::path& executable) {
         SendMessageW(list, WM_RBUTTONUP, 0, MAKELPARAM(MulDiv(65, dpi, 96), (rect.top + rect.bottom) / 2));
         HWND menu = getPopup();
         auto before = GetClipboardSequenceNumber();
-        menuClick(menu, 12 + i);
+        contextClick(menu, 12 + i, 1);
         Clipboard clip(before);
         if (!i) clip.checkAudio(audio / L"take2.wav");
         else require(clip.text() == (i == 1 ? L"take2.wav" : (audio / L"take2.wav").wstring()),
@@ -1501,7 +1596,7 @@ int run(const std::filesystem::path& executable) {
         SendMessageW(list, WM_RBUTTONUP, 0, MAKELPARAM(MulDiv(65, dpi, 96), (cell.top + cell.bottom) / 2));
         HWND menu = getPopup();
         captureWindow(menu, L"ui-smoke-file-menu.bmp");
-        menuClick(menu, 11);
+        contextClick(menu, 11, 1);
         HWND edit = nullptr;
         waitFor([&] { edit = GetDlgItem(process.window, 121); return edit && IsWindowVisible(edit); },
                 "Rename did not open an inline editor");
@@ -1698,10 +1793,10 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(header, WM_RBUTTONUP, 0, MAKELPARAM(18, 9));
     HWND cols = getPopup();
     captureWindow(cols, L"ui-smoke-columns.bmp");
-    menuClick(cols, 0);
+    contextClick(cols, 0);
     require(!IsWindowVisible(allColors) && SendMessageW(header, HDM_GETITEMCOUNT, 0, 0) == 3,
             "Column menu did not hide Cat");
-    menuClick(cols, 0);
+    contextClick(cols, 0);
     dismiss(cols);
     auto videos = root / L"Video files";
     std::filesystem::create_directories(videos);
@@ -1834,6 +1929,20 @@ int run(const std::filesystem::path& executable) {
                 viewport.bottom == full.bottom,
             "Video did not play inside its thumbnail");
     auto bodyPoint = POINT{(picture.left + picture.right) / 2, (picture.top + picture.bottom) / 2};
+    auto videoContext = [&] {
+        moveScreen(bodyPoint);
+        mouseButton(MOUSEEVENTF_RIGHTDOWN);
+        mouseButton(MOUSEEVENTF_RIGHTUP);
+        HWND menu = getPopup();
+        pumpFor(70);
+        return menu;
+    };
+    HWND playingMenu = videoContext();
+    RECT playingBounds{};
+    GetClientRect(playingMenu, &playingBounds);
+    captureWindow(playingMenu, L"ui-smoke-playing-menu.bmp");
+    dismiss(playingMenu);
+    require(audioState(process) == 3, "Right-click interrupted playback");
     const auto clickedPosition = query(9);
     clickScreen(bodyPoint);
     waitFor([&] { return query(13) && audioState(process) == 3 && query(9) > clickedPosition + 80; },
@@ -1874,6 +1983,24 @@ int run(const std::filesystem::path& executable) {
     };
     checkSelection(0, "Inline pause changed the selection highlight");
     const auto pausedPosition = query(9);
+    {
+        HWND menu = videoContext();
+        RECT pausedBounds{};
+        GetClientRect(menu, &pausedBounds);
+        require(pausedBounds.bottom - playingBounds.bottom == 2 * (MulDiv(23, dpi, 96) + MulDiv(8, dpi, 96)),
+                "Paused frame commands or menu spacing are missing");
+        captureWindow(menu, L"ui-smoke-paused-menu.bmp");
+        const auto beforeCopy = GetClipboardSequenceNumber();
+        contextClick(menu, 0);
+        const auto pixels = Clipboard(beforeCopy).videoPixels();
+        for (bool png : {false, true}) {
+            contextClick(videoContext(), 1);
+            checkFrameSave(process.window, videos, pixels, png);
+        }
+        checkSelection(0, "Capture changed the selected video");
+        require(audioState(process) == 4 && std::abs(query(9) - pausedPosition) < 30,
+                "Frame export changed the paused position");
+    }
     clickVideo();
     waitAudioState(process, 3, "Clicking paused thumbnail must resume");
     require(!query(13) && query(9) >= pausedPosition - 120, "Click resume reset time or enlarged video");

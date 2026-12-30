@@ -77,6 +77,37 @@ WICBitmapTransformOptions orientation(IWICBitmapFrameDecode* frame) {
     return WICBitmapTransformRotate0;
 }
 
+bool bitmapBlock(IWICBitmapSource* source, Block& dib) {
+    UINT width = 0, height = 0;
+    if (!source || FAILED(source->GetSize(&width, &height)) || !width || !height ||
+        uint64_t(width) * height > 64ull * 1024 * 1024) return false;
+    ComPtr<IWICBitmapSource> bgra;
+    if (FAILED(WICConvertBitmapSource(GUID_WICPixelFormat32bppBGRA, source, &bgra))) return false;
+    const UINT stride = width * 4, size = stride * height;
+    return dib.prepare(sizeof(BITMAPV5HEADER) + size, [&](BYTE* dest) {
+        auto* info = reinterpret_cast<BITMAPV5HEADER*>(dest);
+        info->bV5Size = sizeof(*info);
+        info->bV5Width = LONG(width);
+        info->bV5Height = LONG(height);
+        info->bV5Planes = 1;
+        info->bV5BitCount = 32;
+        info->bV5Compression = BI_BITFIELDS;
+        info->bV5SizeImage = size;
+        info->bV5RedMask = 0x00ff0000;
+        info->bV5GreenMask = 0x0000ff00;
+        info->bV5BlueMask = 0x000000ff;
+        info->bV5AlphaMask = 0xff000000;
+        info->bV5CSType = LCS_sRGB;
+        info->bV5Intent = LCS_GM_IMAGES;
+        auto* pixels = dest + sizeof(*info);
+        if (FAILED(bgra->CopyPixels(nullptr, stride, size, pixels))) return false;
+        // A positive-height DIB starts with the bottom scanline.
+        for (UINT y = 0; y < height / 2; ++y)
+            std::swap_ranges(pixels + y * stride, pixels + (y + 1) * stride, pixels + (height - 1 - y) * stride);
+        return true;
+    });
+}
+
 void imageBlocks(const std::wstring& path, ULONGLONG bytes, Block& dib, Block& png) {
     // Decode the original frame, never the thumbnail or the scaled preview.
     ComPtr<IWICImagingFactory> factory;
@@ -106,31 +137,7 @@ void imageBlocks(const std::wstring& path, ULONGLONG bytes, Block& dib, Block& p
         source = rotated.Get();
         if (FAILED(source->GetSize(&width, &height))) return;
     }
-    ComPtr<IWICBitmapSource> bgra;
-    if (FAILED(WICConvertBitmapSource(GUID_WICPixelFormat32bppBGRA, source, &bgra))) return;
-    const UINT stride = width * 4, size = stride * height;
-    dib.prepare(sizeof(BITMAPV5HEADER) + size, [&](BYTE* dest) {
-        auto* info = reinterpret_cast<BITMAPV5HEADER*>(dest);
-        info->bV5Size = sizeof(*info);
-        info->bV5Width = LONG(width);
-        info->bV5Height = LONG(height);
-        info->bV5Planes = 1;
-        info->bV5BitCount = 32;
-        info->bV5Compression = BI_BITFIELDS;
-        info->bV5SizeImage = size;
-        info->bV5RedMask = 0x00ff0000;
-        info->bV5GreenMask = 0x0000ff00;
-        info->bV5BlueMask = 0x000000ff;
-        info->bV5AlphaMask = 0xff000000;
-        info->bV5CSType = LCS_sRGB;
-        info->bV5Intent = LCS_GM_IMAGES;
-        auto* pixels = dest + sizeof(*info);
-        if (FAILED(bgra->CopyPixels(nullptr, stride, size, pixels))) return false;
-        // A positive-height DIB starts with the bottom scanline.
-        for (UINT y = 0; y < height / 2; ++y)
-            std::swap_ranges(pixels + y * stride, pixels + (y + 1) * stride, pixels + (height - 1 - y) * stride);
-        return true;
-    });
+    bitmapBlock(source, dib);
 }
 } // namespace
 
@@ -138,6 +145,14 @@ bool copyText(HWND owner, const std::wstring& text) {
     Block unicode;
     if (!unicode.copy(text.c_str(), (text.size() + 1) * sizeof(wchar_t)) || !beginCopy(owner)) return false;
     const bool ok = unicode.publish(CF_UNICODETEXT);
+    CloseClipboard();
+    return ok;
+}
+
+bool copyFrame(HWND owner, IWICBitmapSource* source) {
+    Block dib;
+    if (!bitmapBlock(source, dib) || !beginCopy(owner)) return false;
+    const bool ok = dib.publish(CF_DIBV5);
     CloseClipboard();
     return ok;
 }

@@ -10,12 +10,13 @@ namespace abser {
 using namespace ui;
 constexpr UINT_PTR reorderTimer = 1;
 void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT smallFont, POINT origin, int w,
-                 std::function<Items()> options, Action act, int bottomPadding, HWND edit) {
+                 std::function<Items()> options, Action act, Style style, HWND edit) {
     close(false);
     previous = restore;
     anchorEdit = edit;
     dpi = scaleDpi;
-    padding = scale(anchorEdit ? 4 : bottomPadding);
+    compact = style == Style::Menu;
+    padding = scale(compact ? 4 : style == Style::Settings ? 7 : 0);
     font = mainFont;
     captionFont = smallFont;
     width = w;
@@ -103,12 +104,13 @@ void Popup::refresh() {
     width = std::min(width, static_cast<int>(work.right - work.left));
     // Measure wrapped help in the active font. Painting, navigation and hit
     // testing all use the same offsets, including at fractional DPI scales.
-    rowOffsets.assign(1, anchorEdit ? padding : 0);
+    rowOffsets.assign(1, compact ? padding : 0);
     HDC dc = GetDC(window);
     auto previousFont = SelectObject(dc, captionFont);
     bool paragraphs = false;
     for (const auto& item : items) {
         int h = rowHeight() * item.lines;
+        if (item.kind == Option::Separator) h = 2 * sectionGap();
         if (anchorEdit && item.kind == Option::Title) h = 2 * sectionGap() + scale(20);
         if (item.kind == Option::Hint) {
             RECT bounds{0, 0, width - 2 * scale(11), 0};
@@ -422,11 +424,13 @@ void Popup::paint(HDC dc) {
         SelectObject(dc, font);
         auto ink = item.disabled ? MUTED : TEXT;
         switch (item.kind) {
+        case Option::Separator:
+            line(dc, p, top + sectionGap(), width - p, top + sectionGap(), LINE);
+            break;
         case Option::RemoveCategory:
         case Option::RenameFile:
-            if (i && items[i - 1].kind != Option::RemoveCategory) line(dc, p, top, width - p, top, LINE);
-            textDraw(dc, item.label, label, ink);
-            break;
+        case Option::CopyFrame:
+        case Option::SaveFrame:
         case Option::CopyMedia:
         case Option::CopyFilename:
         case Option::CopyPath:
@@ -522,7 +526,8 @@ void Popup::paint(HDC dc) {
                 fill(dc, {width - scale(79), top + scale(3), width - scale(29), top + scale(25)}, BG);
                 textDraw(dc, tr::seconds(), {width - scale(25), top, width - p, top + h}, MUTED);
             }
-            RECT box{p, top + scale(7), p + scale(14), top + scale(21)};
+            const int boxTop = top + (h - scale(14)) / 2;
+            RECT box{p, boxTop, p + scale(14), boxTop + scale(14)};
             fill(dc, box, checked ? (item.disabled ? MUTED : ACCENT) : OUTLINE);
             if (checked)
                 icon(dc, box, Icon::Done, BG, scale(12));
@@ -552,7 +557,7 @@ void Popup::paint(HDC dc) {
             break;
         case Option::Color:
             label.right -= scale(21);
-            swatch(dc, {p, top + scale(7), p + scale(14), top + scale(21)}, item.id);
+            swatch(dc, {p, top + (h - scale(14)) / 2, p + scale(14), top + (h - scale(14)) / 2 + scale(14)}, item.id);
             label.left += scale(23);
             textDraw(dc, item.label, label, ink);
             if (item.value)

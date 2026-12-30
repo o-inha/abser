@@ -12,6 +12,9 @@
 #include <windowsx.h>
 #include <commctrl.h>
 #include <shobjidl.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include "frame_export.h"
 #include <shellapi.h>
 #include <uxtheme.h>
 #include <dwmapi.h>
@@ -1278,7 +1281,7 @@ struct App {
                     refreshLabels();
                 dirty();
                 return false;
-            });
+            }, Popup::Style::Editor);
     }
     void closeLocations() {
         if (popup.attachedTo(path)) popup.close(false);
@@ -1344,7 +1347,7 @@ struct App {
                 }
                 dirty();
                 return true;
-            }, 0, path);
+            }, Popup::Style::Menu, path);
     }
     void toggleCategories() {
         store.settings.columns ^= 1u;
@@ -1581,7 +1584,7 @@ struct App {
                 dirty();
                 return true;
             },
-            7);
+            Popup::Style::Settings);
     }
     void columnMenu(POINT point) {
         popup.show(
@@ -1736,7 +1739,33 @@ struct App {
                       : copyMedia(window, value);
         if (!ok) MessageBoxW(window, tr::copyError(), L"Abser", MB_ICONWARNING | MB_OK);
     }
-    void assignCategory(int row, POINT point, bool menu = true) {
+    bool pausedVideo(const std::wstring& value) const {
+        return transport == Transport::Video && frame && playback.state == AudioState::Paused &&
+               playback.path == value && awaiting.empty();
+    }
+    void frameAction(const std::wstring& value, bool save) {
+        popup.close();
+        Microsoft::WRL::ComPtr<IWICBitmap> image;
+        if (!pausedVideo(value) || player.pausedFrame(&image) != S_OK || !image) {
+            MessageBoxW(window, tr::frameError(), L"Abser", MB_ICONWARNING | MB_OK);
+            return;
+        }
+        if (save) {
+            if (!saveFrameAs(window, value, playback.positionSeconds, image.Get()))
+                MessageBoxW(window, tr::saveFrameError(), L"Abser", MB_ICONWARNING | MB_OK);
+        } else if (!copyFrame(window, image.Get()))
+            MessageBoxW(window, tr::copyError(), L"Abser", MB_ICONWARNING | MB_OK);
+    }
+    void videoMenu(POINT point) {
+        updateAudio();
+        if (transport != Transport::Video || !frame) return;
+        // A tab switch, a filter or sorting may change the selected row. Resolve
+        // the player by path and never apply file commands to an unrelated row.
+        const auto file = fileIndex.find(playback.path);
+        if (file != fileIndex.end() && sections.positions[file->second] >= 0)
+            assignCategory(sections.positions[file->second], point, true, true);
+    }
+    void assignCategory(int row, POINT point, bool menu = true, bool picture = false) {
         const auto* e = entry(row);
         if (!e || e->directory || (!menu && !store.settings.categories()))
             return;
@@ -1746,6 +1775,7 @@ struct App {
             return;
         }
         const int active = e->category;
+        const bool withFrame = picture && row == selected() && pausedVideo(value);
         popup.show(
             window,
             focusView(),
@@ -1754,11 +1784,20 @@ struct App {
             smallFont,
             point,
             scale(214),
-            [this, active, menu] {
+            [this, active, menu, withFrame] {
                 Popup::Items items;
+                auto separate = [&] {
+                    items.push_back({Option::Separator, L"", 0, 0, {}, true});
+                };
+                if (withFrame) {
+                    items.push_back({Option::CopyFrame, tr::copyFrame()});
+                    items.push_back({Option::SaveFrame, tr::saveFrame()});
+                    separate();
+                }
                 if (store.settings.categories()) {
                     for (int i = 1; i < int(kCategoryCount); ++i)
                         items.push_back({Option::Color, categoryLabels[i], i, active == i});
+                    if (menu || active) separate();
                     if (active) items.push_back({Option::RemoveCategory, tr::removeCategory()});
                 }
                 if (menu) {
@@ -1770,7 +1809,9 @@ struct App {
                 return items;
             },
             [this, value](const Option& item, int) {
-                if (item.kind == Option::RenameFile) {
+                if (item.kind == Option::CopyFrame || item.kind == Option::SaveFrame) {
+                    frameAction(value, item.kind == Option::SaveFrame);
+                } else if (item.kind == Option::RenameFile) {
                     renamePath = value;
                     PostMessageW(window, WM_RENAME_FILE, 0, 0);
                 } else if (item.kind == Option::CopyMedia || item.kind == Option::CopyFilename ||
@@ -1862,7 +1903,15 @@ struct App {
             return;
         }
         if (hit == Grid::Hit::Category || hit == Grid::Hit::Menu) {
-            assignCategory(row, screen, hit == Grid::Hit::Menu);
+            bool picture = false;
+            if (hit == Grid::Hit::Menu && thumbnails() && store.settings.video()) {
+                POINT point = screen;
+                ScreenToClient(grid.window, &point);
+                const auto tile = grid.tile(row);
+                picture = PtInRect(&tile.image, point) != FALSE;
+                if (picture) updateAudio();
+            }
+            assignCategory(row, screen, hit == Grid::Hit::Menu, picture);
             return;
         }
         const auto selectedPath = file->path;
@@ -2372,7 +2421,6 @@ void tooltip(HWND owner, HWND control, const wchar_t* text, bool initial) {
 void updateTips(App& a, bool initial) {
     tooltip(a.window, a.calendarButton, tr::filterDates(), initial);
     tooltip(a.window, a.play, tr::playTip(), initial);
-    tooltip(a.window, a.path, tr::pathTip(), initial);
     tooltip(a.window, a.notes.tab, tr::notepad(), initial);
     tooltip(a.window, a.notes.smaller, tr::smallerText(), initial);
     tooltip(a.window, a.notes.larger, tr::largerText(), initial);
@@ -2397,12 +2445,17 @@ LRESULT CALLBACK EditProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWO
             return 0;
         }
         if (msg == WM_LBUTTONDOWN) {
+            const bool wasOpen = a.popup.attachedTo(hwnd);
+            if (wasOpen) a.closeLocations();
             const auto result = DefSubclassProc(hwnd, msg, w, l);
-            if (GetFocus() == hwnd) a.showLocations();
+            if (!wasOpen && GetFocus() == hwnd) a.showLocations();
             return result;
         }
-        if (msg == WM_KILLFOCUS && w && reinterpret_cast<HWND>(w) != a.popup.handle())
-            a.closeLocations();
+        if (msg == WM_KILLFOCUS) {
+            if (!GetWindowTextLengthW(hwnd) && !a.folder.empty())
+                SetWindowTextW(hwnd, a.folder.c_str());
+            if (w && reinterpret_cast<HWND>(w) != a.popup.handle()) a.closeLocations();
+        }
         if (msg == WM_MOUSEWHEEL && a.popup.attachedTo(hwnd))
             return SendMessageW(a.popup.handle(), msg, w, l);
     }
@@ -3403,6 +3456,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
                                 MAKELPARAM(std::clamp<LONG>(pt.x, 0, client.right - 1), client.bottom / 2));
         }
         a->closeLocations();
+        if (GetFocus() == a->path) SetFocus(a->focusView());
         if (a->overWave({GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)})) {
             SetFocus(a->focusView());
             SetCapture(hwnd);
@@ -3505,6 +3559,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             a->dirty();
         };
         a->videoView.browser = [a] { return a->focusView(); };
+        a->videoView.fileMenu = [a](POINT point) { a->videoMenu(point); };
         a->videoView.filePress = [a](HWND owner, POINT point) {
             a->updateAudio();
             if (!a->playback.path.empty()) a->startFilePress(owner, point, a->playback.path, true);

@@ -77,7 +77,7 @@ For two main purposes:
 
   ## Folders and search
 
-  - Click the path field or press **Ctrl+L** to edit the path and see the folder menu. Type or paste a path and press **Enter** to open it. Double-click the field or press **Ctrl+O** to open the Windows folder picker.
+  - Click the path field to toggle its folder menu, or press **Ctrl+L** to open the menu and select the path. Leaving the field empty restores the current folder when the field loses focus. Type or paste a path and press **Enter** to open it. Double-click the field or press **Ctrl+O** to open the Windows folder picker.
   - Press **↓** to focus **Open directory…**. Use **↑** and **↓** to move through the menu and **Enter** to choose. **Esc** dismisses the menu and returns to the field. Press it again to cancel your edit.
   - Choose **Save this location** to bookmark the current folder. Saved folders and the ten most recent folders show the folder name first, followed by its parent path. Hover an entry and click its trash icon to remove it from that list. Your folders stay on disk.
   - In **Recent**, click the star to add the folder to the end of **Saved** without opening it. A filled star means it is already saved.
@@ -111,6 +111,7 @@ For two main purposes:
   ## Categories, columns and thumbnails
 
   - Press **C** to show or hide categories. Click a coloured square to clear the tag. Click an unassigned square to apply the last colour, or to open the picker if you have yet to choose a colour. Right-click to choose another colour or **Remove category**.
+  - Right-click a video while it plays to open the normal file menu. Pause it and right-click the selected picture to see **Copy frame** and **Save frame as...** above the categories. The clipboard receives an image. Save As suggests the video name and timestamp in the same folder and offers JPG (default) or lossless PNG. The player's controls are excluded.
   - Right-click a file and choose **Copy**, or press **Ctrl+C** for the selected file. Paste the original file into Explorer or an app that accepts files. **Copy filename** copies the name with its extension. **Copy path** copies the full path, including the filename, as plain text.
   - Image editors can paste full-resolution pixels for locally available images supported by Windows Imaging Component (up to 64 megapixels). For an animated image, the bitmap is the first frame. Local PNG files up to 64 MiB also offer their original PNG data.
   - Audio editors that accept Windows WAVE clipboard data can paste small local clips as 16-bit PCM at their original sample rate and channel count. Both the source and decoded WAVE must fit within 32 MiB. Videos, larger clips, online-only files and unsupported formats are copied as file references. Leave the original file in place until you paste it.

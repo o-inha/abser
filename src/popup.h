@@ -7,7 +7,8 @@
 namespace abser {
 struct Option {
     enum Kind { Toggle, Title, Choice, Color, SavedLocation, RecentLocation, Hint, Height, Rename, Command,
-                RemoveCategory, RenameFile, CopyMedia, CopyFilename, CopyPath, Dropdown, Pair, Delay, Cache };
+                RemoveCategory, RenameFile, CopyMedia, CopyFilename, CopyPath, CopyFrame, SaveFrame,
+                Separator, Dropdown, Pair, Delay, Cache };
     enum LocationAction { OpenLocation, RemoveLocation, SaveLocation, MoveLocation };
     bool location() const { return kind == SavedLocation || kind == RecentLocation; }
     Kind kind;
@@ -24,10 +25,11 @@ struct Option {
 // settings. An action can rebuild the items in place without closing it.
 class Popup {
   public:
+    enum class Style { Menu, Settings, Editor };
     using Items = std::vector<Option>;
     using Action = std::function<bool(const Option&, int)>;
     void show(HWND owner, HWND restore, UINT dpi, HFONT font, HFONT captionFont, POINT origin, int width,
-              std::function<Items()> options, Action act, int bottomPadding = 0, HWND edit = nullptr);
+              std::function<Items()> options, Action act, Style style = Style::Menu, HWND edit = nullptr);
     bool attachedTo(HWND edit) const { return window && edit && anchorEdit == edit; }
     void focusFirst();
     bool locationKey(const MSG& msg);
@@ -55,7 +57,8 @@ class Popup {
     void choose(int x, bool keyboard = false, int direction = 0);
     void move(int direction);
     int scale(int n) const { return MulDiv(n, dpi, 96); }
-    int rowHeight() const { return scale(anchorEdit ? 23 : 28); }
+    bool compact = true;
+    int rowHeight() const { return scale(compact ? 23 : 28); }
     int sectionGap() const { return scale(8); }
     int trashLeft() const { return width - scale(30); }
     int starLeft() const { return trashLeft() - scale(26); }
