@@ -4460,6 +4460,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                 if (focus == a.notes.edit && !(ctrl && (msg.wParam == 'O' || msg.wParam == 'L'))) {
                     if (msg.wParam == VK_ESCAPE) SetFocus(a.notes.tab);
                     else if (ctrl && msg.wParam == 'A') SendMessageW(focus, EM_SETSEL, 0, -1);
+                    // The native EDIT can handle keyboard paste internally, bypassing WM_PASTE.
+                    else if ((ctrl && msg.wParam == 'V' && GetKeyState(VK_MENU) >= 0) ||
+                             (msg.wParam == VK_INSERT && GetKeyState(VK_SHIFT) < 0 && !ctrl))
+                        SendMessageW(focus, WM_PASTE, 0, 0);
                     else {
                         TranslateMessage(&msg);
                         DispatchMessageW(&msg);

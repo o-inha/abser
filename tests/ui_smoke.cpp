@@ -1041,8 +1041,14 @@ void pasteNote(HWND window, HWND editor, const std::wstring& value, bool reject 
     if (reject) {
         HWND dialog = nullptr;
         waitFor([&] {
+            if (IsWindowEnabled(window)) return false;
             dialog = GetLastActivePopup(window);
-            return !IsWindowEnabled(window) && dialog != window && IsWindowVisible(dialog) && GetDlgItem(dialog, IDOK);
+            if (!dialog || dialog == window || !IsWindowVisible(dialog)) {
+                GUITHREADINFO state{sizeof(state)};
+                if (GetGUIThreadInfo(GetWindowThreadProcessId(window, nullptr), &state))
+                    dialog = state.hwndActive;
+            }
+            return dialog && dialog != window && IsWindowVisible(dialog) && GetDlgItem(dialog, IDOK);
         }, "Oversize paste did not warn");
         PostMessageW(GetDlgItem(dialog, IDOK), BM_CLICK, 0, 0);
         waitFor([&] { return IsWindowEnabled(window); }, "Note warning did not close");
