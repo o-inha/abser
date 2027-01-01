@@ -34,7 +34,9 @@ class Notepad {
     RECT viewport{};
     UINT currentDpi = 96;
     void restoreView(const NoteView& view);
-    std::wstring backup;
+    // Also used for margin painting, so scrolling never copies the whole note.
+    std::wstring accepted, backup;
+    bool canInsert(std::wstring_view replacement) const;
     DWORD savedStart{}, savedEnd{};
     bool changing = false, wrapping = true;
     std::vector<COLORREF> colors;

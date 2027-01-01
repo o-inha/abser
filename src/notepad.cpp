@@ -10,29 +10,40 @@ namespace abser {
 namespace {
 HMENU controlId(int value) { return reinterpret_cast<HMENU>(static_cast<INT_PTR>(value)); }
 
-// Reject an oversized paste as a whole. ES_MULTILINE counts CRLF as two
-// UTF-16 code units. The native limit still applies to typing and IME input.
-bool pasteTooLarge(HWND edit) {
-    if (!OpenClipboard(edit)) return false;
-    bool tooLarge = false;
+// Bound the clipboard read before allocating anything. Normalize LF/CRLF/CR
+// to the same line endings used by the editor and the saved note.
+bool readPaste(HWND edit, std::wstring& result) {
+    if (!OpenClipboard(edit)) return true;
+    bool valid = true;
     if (HANDLE data = GetClipboardData(CF_UNICODETEXT)) {
         if (const auto* p = static_cast<const wchar_t*>(GlobalLock(data))) {
-            DWORD start = 0, end = 0;
-            SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
-            int left = kMaxNoteLength - GetWindowTextLengthW(edit) + int(end - start);
-            const size_t count = GlobalSize(data) / sizeof(wchar_t);
-            for (size_t i = 0; i < count && p[i] && left >= 0; ++i) {
-                if (p[i] == L'\n' && (!i || p[i - 1] != L'\r')) --left;
-                --left;
+            const size_t bound = std::min<size_t>(GlobalSize(data) / sizeof(wchar_t), kMaxNoteUnits + 1);
+            size_t i = 0;
+            while (i < bound && p[i] && result.size() <= kMaxNoteUnits) {
+                const auto c = p[i++];
+                if (c == L'\r' || c == L'\n') {
+                    if (c == L'\r' && i < bound && p[i] == L'\n') ++i;
+                    result += L"\r\n";
+                } else result += c;
             }
-            tooLarge = left < 0;
+            valid = i < bound && result.size() <= kMaxNoteUnits;
             GlobalUnlock(data);
         }
     }
     CloseClipboard();
-    return tooLarge;
+    return valid;
 }
 } // namespace
+
+bool Notepad::canInsert(std::wstring_view replacement) const {
+    DWORD start{}, end{};
+    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    const std::wstring_view body(accepted);
+    if (start > end || end > body.size()) return false;
+    if (body.size() - (end - start) + replacement.size() <= kMaxNoteLength) return true;
+    return noteLength(body.substr(0, start)) + noteLength(replacement) +
+           noteLength(body.substr(end)) <= kMaxNoteLength;
+}
 
 std::wstring Notepad::text() const {
     std::wstring s(GetWindowTextLengthW(edit) + 1, 0);
@@ -82,6 +93,7 @@ void Notepad::create(HWND parent, HFONT font, const Settings& settings, UINT dpi
     owner = parent;
     wrapping = settings.wordWrap;
     pendingView = settings.noteView;
+    accepted = settings.note;
     margin = CreateWindowW(L"STATIC", L"", WS_CHILD | SS_OWNERDRAW, 0, 0, 0, 0,
                            parent, controlId(Margin), nullptr, nullptr);
     setFont(font, settings.noteSize, dpi);
@@ -90,12 +102,19 @@ void Notepad::create(HWND parent, HFONT font, const Settings& settings, UINT dpi
     // Pick a stable color per logical line for this session. Skip nearby
     // hues on the category wheel, even when two wrapped paragraphs touch.
     std::mt19937 rng(GetTickCount() ^ GetCurrentProcessId());
-    unsigned hue = rng() % 9;
-    colors.reserve(kMaxNoteLength / 2 + 1);
-    for (int i = 0; i <= kMaxNoteLength / 2; ++i) {
+    const unsigned first = rng() % 9;
+    unsigned hue = first;
+    // Keep a small repeating palette independent of the maximum note length.
+    // End the cycle on a hue that also contrasts with its first entry.
+    colors.reserve(256);
+    int cycle = 0;
+    for (int i = 1; i <= 256; ++i) {
         colors.push_back(ui::COLORS[1 + hue]);
+        const unsigned gap = (hue + 9 - first) % 9;
+        if (gap >= 3 && gap <= 6) cycle = i;
         hue = (hue + 3 + rng() % 4) % 9;
     }
+    colors.resize(cycle);
 }
 
 void Notepad::createEdit(HFONT font, const std::wstring& body) {
@@ -103,7 +122,7 @@ void Notepad::createEdit(HFONT font, const std::wstring& body) {
                         ES_AUTOVSCROLL | (wrapping ? 0 : WS_HSCROLL | ES_AUTOHSCROLL);
     edit = CreateWindowW(L"EDIT", body.c_str(), style, 0, 0, 0, 0, owner, controlId(Editor), nullptr, nullptr);
     SetWindowTheme(edit, L"DarkMode_Explorer", nullptr);
-    SendMessageW(edit, EM_SETLIMITTEXT, kMaxNoteLength, 0);
+    SendMessageW(edit, EM_SETLIMITTEXT, kMaxNoteUnits, 0);
     SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
     SetWindowSubclass(edit, editorProc, 1, reinterpret_cast<DWORD_PTR>(this));
     bars.attachEditor(edit, owner);
@@ -160,6 +179,23 @@ bool Notepad::notify(HWND source, int event) {
     if (source != edit || changing) return false;
     if (event == EN_VSCROLL || event == EN_CHANGE) InvalidateRect(margin, nullptr, FALSE);
     if (event != EN_CHANGE) return false;
+    // Catch typing and IME commits as well as native edit commands. A paste
+    // is checked before insertion to avoid a partially inserted selection.
+    auto current = text();
+    if (!noteFits(current)) {
+        DWORD caret = 0;
+        SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&caret), 0);
+        const auto excess = current.size() > accepted.size() ? current.size() - accepted.size() : 0;
+        const int position = caret > excess ? int(caret - excess) : 0;
+        changing = true;
+        SetWindowTextW(edit, accepted.c_str());
+        SendMessageW(edit, EM_SETSEL, position, position);
+        SendMessageW(edit, EM_SCROLLCARET, 0, 0);
+        changing = false;
+        MessageBeep(MB_OK);
+        return false;
+    }
+    accepted = std::move(current);
     // Once new typing starts, Undo must never overwrite that new text.
     if (undoable()) {
         backup.clear();
@@ -188,13 +224,23 @@ void Notepad::clearOrUndo() {
 
 LRESULT CALLBACK Notepad::editorProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, DWORD_PTR data) {
     auto& pad = *reinterpret_cast<Notepad*>(data);
-    if (msg == WM_PASTE && pasteTooLarge(hwnd)) {
-        MessageBoxW(pad.owner, tr::noteLimit(), tr::notepad(), MB_OK | MB_ICONINFORMATION);
+    if (msg == WM_PASTE) {
+        std::wstring insertion;
+        if (!readPaste(hwnd, insertion) || !pad.canInsert(insertion))
+            MessageBoxW(pad.owner, tr::noteLimit(), tr::notepad(), MB_OK | MB_ICONINFORMATION);
+        else if (!insertion.empty())
+            SendMessageW(hwnd, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(insertion.c_str()));
         return 0;
     }
-    if (msg == WM_SETTEXT && l && wcsnlen(reinterpret_cast<const wchar_t*>(l), kMaxNoteLength + 1) > kMaxNoteLength)
-        return FALSE;
+    if ((msg == WM_SETTEXT || msg == EM_REPLACESEL) && l) {
+        const auto* p = reinterpret_cast<const wchar_t*>(l);
+        std::wstring_view value(p, wcsnlen(p, kMaxNoteUnits + 1));
+        if (value.size() > kMaxNoteUnits || !(msg == WM_SETTEXT ? noteFits(value) : pad.canInsert(value)))
+            return FALSE;
+    }
     const auto result = DefSubclassProc(hwnd, msg, w, l);
+    // Multiline EDIT does not send EN_CHANGE for WM_SETTEXT (including Clear/Undo).
+    if (msg == WM_SETTEXT && result && hwnd == pad.edit) pad.accepted = pad.text();
     if (msg == WM_PAINT || msg == WM_SETFONT || msg == WM_VSCROLL || msg == WM_MOUSEWHEEL)
         InvalidateRect(pad.margin, nullptr, FALSE);
     return result;
@@ -203,7 +249,7 @@ LRESULT CALLBACK Notepad::editorProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UI
 void Notepad::drawMargin(HDC dc, RECT bounds) {
     ui::fill(dc, bounds, ui::PANEL);
     if (!wrapping || colors.empty()) return;
-    const auto body = text();
+    const auto& body = accepted;
     if (body.empty()) return;
     const int first = int(SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0));
     const int count = int(SendMessageW(edit, EM_GETLINECOUNT, 0, 0));

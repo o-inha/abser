@@ -28,6 +28,18 @@
 #endif
 
 namespace abser {
+size_t noteLength(std::wstring_view text) {
+    size_t count = 0;
+    wchar_t previous = 0;
+    for (wchar_t c : text) {
+        const bool crlf = previous == L'\r' && c == L'\n';
+        const bool pair = previous >= 0xd800 && previous <= 0xdbff && c >= 0xdc00 && c <= 0xdfff;
+        if (!crlf && !pair) ++count;
+        previous = c;
+    }
+    return count;
+}
+
 namespace {
 
 std::string utf8(const std::wstring& value) {
@@ -221,8 +233,8 @@ void readSetting(std::istringstream& line, Settings& settings) {
     } else if (name == "noteView") {
         NoteView v;
         if ((line >> v.firstChar >> v.left >> v.start >> v.end) && onlyWhitespace(line) &&
-            v.firstChar >= 0 && v.firstChar <= kMaxNoteLength && v.left >= 0 && v.left <= 10000000 &&
-            v.start >= 0 && v.start <= v.end && v.end <= kMaxNoteLength)
+            v.firstChar >= 0 && v.firstChar <= kMaxNoteUnits && v.left >= 0 && v.left <= 10000000 &&
+            v.start >= 0 && v.start <= v.end && v.end <= kMaxNoteUnits)
             settings.noteView = v;
     } else if (name == "note") {
         // One quoted value per hard line. Note text cannot introduce metadata records.
@@ -233,9 +245,9 @@ void readSetting(std::istringstream& line, Settings& settings) {
             if (!first) note += L"\r\n";
             first = false;
             note += wide(part);
-            if (note.size() > kMaxNoteLength) return;
+            if (note.size() > kMaxNoteUnits) return;
         }
-        if (line.eof() && note.find(L'\0') == note.npos) settings.note = std::move(note);
+        if (line.eof() && noteFits(note) && note.find(L'\0') == note.npos) settings.note = std::move(note);
     } else if (name == "saved" || name == "recent") {
         std::string p;
         if ((line >> std::quoted(p)) && onlyWhitespace(line) && !p.empty()) {

@@ -115,8 +115,8 @@ inline constexpr Text wordWrap{L"Word wrap", L"右端で折り返す"};
 inline constexpr Text smallerText{L"Decrease text size", L"文字を小さくする"};
 inline constexpr Text largerText{L"Increase text size", L"文字を大きくする"};
 inline constexpr Text undoClear{L"Undo", L"元に戻す"};
-inline constexpr Text noteLimit{L"Notes can contain up to 10,000 characters. Shorten the text before pasting.",
-                                L"メモは最大10,000文字です。貼り付けるテキストを短くしてください。"};
+inline constexpr Text noteLimit{L"This paste would exceed the 100,000-character limit. Nothing was pasted.",
+                                L"メモの上限（100,000文字）を超えるため、貼り付けませんでした。"};
 inline constexpr Text muteTip{L"Mute / unmute (M)", L"ミュートの切り替え (M)"};
 inline constexpr Text searchTip{L"Filter filenames (Ctrl+F)", L"ファイル名で絞り込み (Ctrl+F)"};
 inline constexpr Text mute{L"Mute", L"ミュート"};

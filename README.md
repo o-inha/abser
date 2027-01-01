@@ -65,7 +65,7 @@ For two main purposes:
 
   Audio and video keep playing as you switch tabs, including Notepad. The bottom player stays available until you choose another file. Selecting an image stops playback. A paused or finished player can reset when you switch tabs.
 
-  - Click the **Notepad** icon beside Image or press **4** in the browser. The note is shared across folders and saved automatically on this computer. It holds up to 10,000 UTF-16 code units. A line break or some emoji count as two.
+  - Click the **Notepad** icon beside Image or press **4** in the browser. The note is shared across folders and saved automatically on this computer. It holds up to 100,000 Unicode characters. Each line break counts once. Pasting replaces the selection, and if the result would exceed the limit, the entire paste is declined.
   - **Word wrap** starts on. A colored bar groups the rows of each wrapped line. Use the checkbox to turn wrapping on or off. The **−** and **+** buttons change the note text size by five pixels per click at 100% display scaling. Abser remembers the text size, caret and scroll position.
   - **Clear** becomes **Undo** until you restore the note, type something new or close the window. Closing the window saves the note as it stands and discards the undo history.
 

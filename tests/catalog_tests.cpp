@@ -165,6 +165,31 @@ void testMetadataRoundtrip(const fs::path& root) {
 #endif
 }
 
+void testNoteLimit(const fs::path& root) {
+    std::wstring sample;
+    for (int i = 0; i < 462; ++i) sample += std::wstring(20, L'x') + L"\r\n";
+    sample += std::wstring(18, L'y');
+    require(sample.size() == 10182 && noteLength(sample) == 9720 && noteFits(sample),
+            "Windows line breaks inflated the 463-line note");
+    require(noteLength(L"a\nb\rc\r\nd😀") == 8, "Unexpected Unicode note length");
+    const wchar_t pair[] = {wchar_t(0xd83d), wchar_t(0xde00), 0};
+    require(noteLength(pair) == 1, "A UTF-16 pair counted twice");
+    MetadataStore store(root / "large-note.txt");
+    auto& note = store.settings.note;
+    for (int i = 0; i < 1000; ++i) note += std::wstring(98, L'文') + L"😀\r\n";
+    require(noteLength(note) == 100000 && noteFits(note) && !noteFits(note + L"x"),
+            "Note limit did not use logical characters");
+    const int end = int(note.size());
+    store.settings.noteView = {end - 102, 0, end - 2, end};
+    require(store.save(), "Large note did not save");
+    MetadataStore restored(root / "large-note.txt");
+    require(restored.load() && restored.settings.note == note &&
+            !(restored.settings.noteView != store.settings.noteView), "Large note or selection lost on restart");
+    writeText(root / "oversize-note.txt", "ABSER 1\nS note \"" + std::string(100001, 'x') + "\"\n");
+    MetadataStore oversized(root / "oversize-note.txt");
+    require(oversized.load() && oversized.settings.note.empty(), "Oversize metadata was accepted");
+}
+
 void testMultipleWindows(const fs::path& root) {
     const auto path = root / "shared.txt";
     MetadataStore first(path), second(path), verify(path);
@@ -665,6 +690,7 @@ int main() {
         Fixture fixture;
         testEnumerationAndInput(fixture.root);
         testMetadataRoundtrip(fixture.root);
+        testNoteLimit(fixture.root);
         testMultipleWindows(fixture.root);
         testSavedLocations(fixture.root);
         testDamagedMetadata(fixture.root);

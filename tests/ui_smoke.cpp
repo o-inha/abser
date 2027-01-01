@@ -718,8 +718,19 @@ void checkFrameSave(HWND owner, const std::filesystem::path& directory, const st
     }, "Save frame as did not open a two-format dialog", 6000);
     require(SendMessageW(formats, CB_GETCURSEL, 0, 0) == 0, "JPEG should be selected by default");
     if (png) {
-        focusControl(dialog, formats);
-        inputKey(VK_END);
+        // The shell can return keyboard focus to the filename as the dialog
+        // finishes opening. Open the list and choose the actual second row.
+        pumpFor(200);
+        SendMessageW(formats, CB_SHOWDROPDOWN, TRUE, 0);
+        COMBOBOXINFO info{sizeof(info)};
+        waitFor([&] { return GetComboBoxInfo(formats, &info) && IsWindowVisible(info.hwndList); },
+                "File format list did not open");
+        RECT row{};
+        require(SendMessageW(info.hwndList, LB_GETITEMRECT, 1, reinterpret_cast<LPARAM>(&row)) != LB_ERR,
+                "PNG format row missing");
+        POINT point{(row.left + row.right) / 2, (row.top + row.bottom) / 2};
+        ClientToScreen(info.hwndList, &point);
+        clickScreen(point);
         waitFor([&] { return SendMessageW(formats, CB_GETCURSEL, 0, 0) == 1; }, "Could not select PNG");
     }
     pumpFor(100);
@@ -956,8 +967,8 @@ void testNotepad(HWND window, HWND list, const std::filesystem::path& metadata) 
     waitFor([&] { return IsWindowVisible(editor()); }, "4 did not open Notepad");
     require(!IsWindowVisible(list) && !IsWindowVisible(childControl(window, 110)) &&
                 !IsWindowEnabled(clear) && IsWindowVisible(wrap), "Empty Notepad toolbar is incorrect");
-    require(SendMessageW(editor(), EM_GETLIMITTEXT, 0, 0) == 10000, "Note length limit missing");
-    const std::wstring excess(10001, L'x');
+    require(SendMessageW(editor(), EM_GETLIMITTEXT, 0, 0) == 200000, "Insufficient UTF-16 storage for notes");
+    const std::wstring excess(100001, L'x');
     require(!SendMessageW(editor(), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(excess.c_str())) &&
             controlText(editor()).empty(), "Oversize text was accepted");
     key(editor(), 'W');
@@ -1014,6 +1025,30 @@ void testNotepad(HWND window, HWND list, const std::filesystem::path& metadata) 
     require(IsWindowVisible(list) && !IsWindowVisible(editor()), "Notepad covered the audio browser");
 }
 
+void pasteNote(HWND window, HWND editor, const std::wstring& value, bool reject = false) {
+    const auto bytes = (value.size() + 1) * sizeof(wchar_t);
+    auto block = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    auto data = GlobalLock(block);
+    require(data != nullptr, "Could not allocate note clipboard");
+    std::memcpy(data, value.c_str(), bytes);
+    GlobalUnlock(block);
+    waitFor([&] { return OpenClipboard(window); }, "Cannot open clipboard to paste note");
+    const bool ready = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, block);
+    CloseClipboard();
+    require(ready, "Cannot set clipboard for note test");
+    focusControl(window, editor);
+    controlKey('V');
+    if (reject) {
+        HWND dialog = nullptr;
+        waitFor([&] {
+            dialog = GetLastActivePopup(window);
+            return !IsWindowEnabled(window) && dialog != window && IsWindowVisible(dialog) && GetDlgItem(dialog, IDOK);
+        }, "Oversize paste did not warn");
+        PostMessageW(GetDlgItem(dialog, IDOK), BM_CLICK, 0, 0);
+        waitFor([&] { return IsWindowEnabled(window); }, "Note warning did not close");
+    }
+}
+
 int testViews(const std::filesystem::path& executable) {
     namespace fs = std::filesystem;
     const auto root = fs::temp_directory_path() / (L"Abser views " + std::to_wstring(GetCurrentProcessId()) +
@@ -1037,6 +1072,8 @@ int testViews(const std::filesystem::path& executable) {
         image.write("BM", 2);
         for (auto v : {58, 0, 54, 40, 1, 1, 0x180001, 0, 4, 0, 0, 0, 0, 0x553322}) put32(image, v);
     }
+    std::wstring fullNote;
+    for (int i = 0; i < 1000; ++i) fullNote += std::wstring(98, L'a') + L"😀\r\n";
     int top = 0, left = 0, videoY = 0, imageY = 0, noteTop = 0;
     for (int pass = 0; pass < 2; ++pass) {
         Process process;
@@ -1096,10 +1133,29 @@ int testViews(const std::filesystem::path& executable) {
             imageY = query(32, 2);
             require(imageY < 0, "Image grid did not scroll");
             button(125);
-            std::wstring body;
-            for (int i = 1; i <= 105; ++i)
-                body += std::to_wstring(i) + L". Music and editing notes\r\n";
-            SendMessageW(control(128), EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(body.c_str()));
+            std::wstring sample;
+            for (int i = 0; i < 462; ++i) sample += std::wstring(20, L'x') + L"\r\n";
+            sample += std::wstring(18, L'y');
+            pasteNote(process.window, control(128), sample);
+            waitFor([&] { return controlText(control(128)) == sample; }, "9,720-character paste was rejected");
+            SendMessageW(control(128), EM_SETSEL, 0, -1);
+            pasteNote(process.window, control(128), fullNote);
+            waitFor([&] { return controlText(control(128)) == fullNote; }, "100,000-character paste was truncated");
+            const auto replace = fullNote.size() - 5;
+            SendMessageW(control(128), EM_SETSEL, replace, replace + 1);
+            pasteNote(process.window, control(128), L"xx", true);
+            require(controlText(control(128)) == fullNote, "Oversize paste changed the note");
+            SendMessageW(control(128), EM_SETSEL, replace, replace + 1);
+            pasteNote(process.window, control(128), L"文");
+            fullNote[replace] = L'文';
+            waitFor([&] { return controlText(control(128)) == fullNote; }, "Selection did not free space at limit");
+            button(127);
+            require(controlText(control(128)).empty(), "Could not clear a full note");
+            button(127);
+            require(controlText(control(128)) == fullNote, "Undo lost a full note");
+            button(126);
+            button(126);
+            require(controlText(control(128)) == fullNote, "Word wrap truncated a full note");
             button(131);
             auto rail = control(0x6A21);
             waitFor([&] { return IsWindowVisible(rail); }, "No slim vertical note scrollbar");
@@ -1115,12 +1171,13 @@ int testViews(const std::filesystem::path& executable) {
             SendMessageW(rail, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(2, r.bottom / 3));
             SendMessageW(rail, WM_LBUTTONUP, 0, MAKELPARAM(2, r.bottom / 3));
             noteTop = first();
-            require(noteTop > 5 && noteTop < 80, "Thumb drag did not scroll the note");
+            require(noteTop > 5 && noteTop < SendMessageW(editor, EM_GETLINECOUNT, 0, 0) / 2, "Thumb drag did not scroll the note");
             captureWindow(process.window, L"ui-smoke-note-narrow.bmp");
         } else {
             expect(50);
             require(IsWindowVisible(control(128)) && readText(metadata).find("S noteSize 17\n") != std::string::npos,
                     "Active notepad or text size lost on restart");
+            require(controlText(control(128)) == fullNote, "Full note lost on restart");
             require(SendMessageW(control(128), EM_GETFIRSTVISIBLELINE, 0, 0) == noteTop,
                     "Notepad scroll position did not survive restart");
             button(120); expect(50);

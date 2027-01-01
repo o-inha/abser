@@ -8,6 +8,7 @@
 #include <map>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -24,7 +25,14 @@ constexpr bool categoryVisible(int category, uint16_t mask) {
     return category > 0 && category < int(kCategoryCount) && (mask & (1u << category));
 }
 constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
-constexpr int kMaxNoteLength = 10000, kMinNoteSize = 9, kMaxNoteSize = 36;
+constexpr int kMaxNoteLength = 100000, kMinNoteSize = 9, kMaxNoteSize = 36;
+// Selection and scroll offsets in a Windows EDIT are UTF-16 offsets. A
+// character can take two units (a surrogate pair or a Windows line break).
+constexpr int kMaxNoteUnits = 2 * kMaxNoteLength;
+size_t noteLength(std::wstring_view text);
+inline bool noteFits(std::wstring_view text) {
+    return text.size() <= kMaxNoteLength || (text.size() <= kMaxNoteUnits && noteLength(text) <= kMaxNoteLength);
+}
 constexpr int kMaxThumbnailDelay = 9999;
 using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
