@@ -1163,8 +1163,9 @@ int testViews(const std::filesystem::path& executable) {
             button(127);
             require(controlText(control(128)) == fullNote, "Undo lost a full note");
             button(126);
+            require(controlText(control(128)) == fullNote, "Disabling wrap truncated a full note");
             button(126);
-            require(controlText(control(128)) == fullNote, "Word wrap truncated a full note");
+            require(controlText(control(128)) == fullNote, "Enabling wrap truncated a full note");
             button(131);
             auto rail = control(0x6A21);
             waitFor([&] { return IsWindowVisible(rail); }, "No slim vertical note scrollbar");

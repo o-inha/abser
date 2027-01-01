@@ -120,10 +120,13 @@ void Notepad::create(HWND parent, HFONT font, const Settings& settings, UINT dpi
 void Notepad::createEdit(HFONT font, const std::wstring& body) {
     const DWORD style = WS_CHILD | WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_WANTRETURN |
                         ES_AUTOVSCROLL | (wrapping ? 0 : WS_HSCROLL | ES_AUTOHSCROLL);
-    edit = CreateWindowW(L"EDIT", body.c_str(), style, 0, 0, 0, 0, owner, controlId(Editor), nullptr, nullptr);
+    // CreateWindow receives its initial text before we can raise the native
+    // length limit. Load the note afterwards, both on startup and on rewrap.
+    edit = CreateWindowW(L"EDIT", L"", style, 0, 0, 0, 0, owner, controlId(Editor), nullptr, nullptr);
     SetWindowTheme(edit, L"DarkMode_Explorer", nullptr);
     SendMessageW(edit, EM_SETLIMITTEXT, kMaxNoteUnits, 0);
     SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), FALSE);
+    if (!body.empty()) SetWindowTextW(edit, body.c_str());
     SetWindowSubclass(edit, editorProc, 1, reinterpret_cast<DWORD_PTR>(this));
     bars.attachEditor(edit, owner);
     ShowWindow(edit, SW_SHOWNA);
