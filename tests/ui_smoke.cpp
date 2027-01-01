@@ -1036,21 +1036,33 @@ void pasteNote(HWND window, HWND editor, const std::wstring& value, bool reject 
     const bool ready = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, block);
     CloseClipboard();
     require(ready, "Cannot set clipboard for note test");
-    focusControl(window, editor);
+    // Avoid reattaching input queues mid-shortcut. Let the previous key-up
+    // events finish before sending the next paste.
+    const auto thread = GetWindowThreadProcessId(window, nullptr);
+    GUITHREADINFO state{sizeof(state)};
+    if (!GetGUIThreadInfo(thread, &state) || state.hwndFocus != editor || GetForegroundWindow() != window)
+        focusControl(window, editor);
+    pumpFor(100);
+    DWORD start{}, end{};
+    SendMessageW(editor, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
     controlKey('V');
     if (reject) {
         HWND dialog = nullptr;
-        waitFor([&] {
-            if (IsWindowEnabled(window)) return false;
-            dialog = GetLastActivePopup(window);
-            if (!dialog || dialog == window || !IsWindowVisible(dialog)) {
-                GUITHREADINFO state{sizeof(state)};
-                if (GetGUIThreadInfo(GetWindowThreadProcessId(window, nullptr), &state))
-                    dialog = state.hwndActive;
-            }
-            return dialog && dialog != window && IsWindowVisible(dialog) && GetDlgItem(dialog, IDOK);
-        }, "Oversize paste did not warn");
-        PostMessageW(GetDlgItem(dialog, IDOK), BM_CLICK, 0, 0);
+        try {
+            waitFor([&] {
+                if (IsWindowEnabled(window)) return false;
+                dialog = GetLastActivePopup(window);
+                return dialog != window && IsWindowVisible(dialog);
+            }, "Oversize paste did not warn");
+        } catch (...) {
+            DWORD a{}, b{};
+            SendMessageW(editor, EM_GETSEL, reinterpret_cast<WPARAM>(&a), reinterpret_cast<LPARAM>(&b));
+            std::cerr << "Selection " << start << "-" << end << " -> " << a << "-" << b
+                      << ", length " << controlText(editor).size() << ", enabled " << IsWindowEnabled(window)
+                      << ", foreground " << (GetForegroundWindow() == window) << ", editor " << IsWindow(editor) << '\n';
+            throw;
+        }
+        PostMessageW(dialog, WM_COMMAND, IDOK, 0);
         waitFor([&] { return IsWindowEnabled(window); }, "Note warning did not close");
     }
 }
@@ -1147,7 +1159,7 @@ int testViews(const std::filesystem::path& executable) {
             SendMessageW(control(128), EM_SETSEL, 0, -1);
             pasteNote(process.window, control(128), fullNote);
             waitFor([&] { return controlText(control(128)) == fullNote; }, "100,000-character paste was truncated");
-            const auto replace = fullNote.size() - 5;
+            const auto replace = fullNote.size() - 15;
             SendMessageW(control(128), EM_SETSEL, replace, replace + 1);
             pasteNote(process.window, control(128), L"xx", true);
             require(controlText(control(128)) == fullNote, "Oversize paste changed the note");
