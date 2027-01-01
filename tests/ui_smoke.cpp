@@ -1043,27 +1043,18 @@ void pasteNote(HWND window, HWND editor, const std::wstring& value, bool reject 
     if (!GetGUIThreadInfo(thread, &state) || state.hwndFocus != editor || GetForegroundWindow() != window)
         focusControl(window, editor);
     pumpFor(100);
-    DWORD start{}, end{};
-    SendMessageW(editor, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
     controlKey('V');
     if (reject) {
         HWND dialog = nullptr;
-        try {
-            waitFor([&] {
-                if (IsWindowEnabled(window)) return false;
-                dialog = GetLastActivePopup(window);
-                return dialog != window && IsWindowVisible(dialog);
-            }, "Oversize paste did not warn");
-        } catch (...) {
-            DWORD a{}, b{};
-            SendMessageW(editor, EM_GETSEL, reinterpret_cast<WPARAM>(&a), reinterpret_cast<LPARAM>(&b));
-            std::cerr << "Selection " << start << "-" << end << " -> " << a << "-" << b
-                      << ", length " << controlText(editor).size() << ", enabled " << IsWindowEnabled(window)
-                      << ", foreground " << (GetForegroundWindow() == window) << ", editor " << IsWindow(editor) << '\n';
-            throw;
-        }
-        PostMessageW(dialog, WM_COMMAND, IDOK, 0);
-        waitFor([&] { return IsWindowEnabled(window); }, "Note warning did not close");
+        waitFor([&] {
+            dialog = GetLastActivePopup(window);
+            wchar_t name[32]{};
+            GetClassNameW(dialog, name, 32);
+            return !IsWindowEnabled(window) && IsWindowVisible(dialog) && std::wstring(name) == L"#32770";
+        }, "Oversize paste did not warn");
+        // A one-button Windows message box need not expose an IDOK control.
+        PostMessageW(dialog, WM_CLOSE, 0, 0);
+        waitFor([&] { return !IsWindow(dialog) && IsWindowEnabled(window); }, "Note warning did not close");
     }
 }
 
@@ -1159,7 +1150,7 @@ int testViews(const std::filesystem::path& executable) {
             SendMessageW(control(128), EM_SETSEL, 0, -1);
             pasteNote(process.window, control(128), fullNote);
             waitFor([&] { return controlText(control(128)) == fullNote; }, "100,000-character paste was truncated");
-            const auto replace = fullNote.size() - 15;
+            const auto replace = fullNote.size() - 5;
             SendMessageW(control(128), EM_SETSEL, replace, replace + 1);
             pasteNote(process.window, control(128), L"xx", true);
             require(controlText(control(128)) == fullNote, "Oversize paste changed the note");
