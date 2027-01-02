@@ -234,6 +234,13 @@ int main() {
         check(abser::probeDuration(broken.wstring()) < 0, "Broken file must have unknown duration");
         check(abser::probeDuration(brokenOgg.wstring()) < 0, "Malformed OGG probing must close its handle exactly once");
 
+        const auto pcm = abser::clipboardWave(shortFile.wstring());
+        check(pcm.size() == std::filesystem::file_size(shortFile) &&
+              abser::clipboardWave(shortFile.wstring(), uint32_t(pcm.size())) == pcm &&
+              abser::clipboardWave(shortFile.wstring(), uint32_t(pcm.size() - 1)).empty(),
+              "Clipboard WAVE must contain the whole clip or nothing");
+        check(abser::clipboardWave(broken.wstring()).empty(), "Invalid audio returned partial clipboard data");
+
         abser::AudioEngine audio;
         check(audio.initialize(true), "Silent test output must initialize");
         audio.setLoop(true);
@@ -337,6 +344,7 @@ int main() {
             const auto aiff = dir / ("sample" + std::to_string(spec.first) + spec.second + (spec.second.empty() ? ".aiff" : ".aifc"));
             makeAiff(aiff, spec.first, spec.second, spec.first == 24);
             check(std::abs(abser::probeDuration(aiff.wstring()) - .1) < .001, "AIFF/AIFC header duration must be accurate");
+            check(abser::clipboardWave(aiff.wstring()).size() > 44, "AIFF clipboard conversion failed");
             audio.play(aiff.wstring());
             check(eventually([&] { return audio.snapshot().state == AudioState::Finished || audio.snapshot().state == AudioState::Error; }), "AIFF playback must finish");
             check(audio.snapshot().state == AudioState::Finished, "AIFF PCM, sowt, and float forms must decode");
@@ -354,6 +362,12 @@ int main() {
         for (const auto& compressed : {std::pair<const char*, const char*>{"sample.flac", kFlacFixture}, {"sample.mp3", kMp3Fixture}, {"sample.ogg", kOggFixture}}) {
             const auto file = dir / compressed.first;
             writeBase64(file, compressed.second);
+            const auto wav = abser::clipboardWave(file.wstring());
+            check(wav.size() > 44 && abser::clipboardWave(file.wstring(), 64).empty(),
+                  "Compressed clipboard audio was missing or truncated");
+            const auto converted = dir / "clipboard.wav";
+            std::ofstream(converted, std::ios::binary).write(reinterpret_cast<const char*>(wav.data()), wav.size());
+            check(abser::probeDuration(converted.wstring()) > 0, "Converted clipboard audio was not a valid WAV");
             if (file.extension() == ".mp3") check(abser::probeDuration(file.wstring()) < 0, "Untagged MP3 metadata probe must not scan all frames");
             audio.play(file.wstring());
             check(eventually([&] { auto w = audio.waveformSnapshot(); return w.path == file.wstring() && !w.loading && !w.peaks.empty(); }), "FLAC/MP3/OGG must produce waveforms without external codecs");
@@ -401,6 +415,7 @@ int main() {
 
         const auto longFile = dir / "long-silence.wav";
         makePeakWav(longFile, 32 * 1024 * 1024, 1, {{32 * 1024 * 1024 - 1, 32767}});
+        check(abser::clipboardWave(longFile.wstring()).empty(), "Oversize clipboard audio must stay file-only");
         audio.play(longFile.wstring());
         check(eventually([&] { return audio.snapshot().positionSeconds > .14; }), "Long file must play while waveform work is scheduled");
         const auto switchStart = std::chrono::steady_clock::now();
@@ -413,6 +428,7 @@ int main() {
         audio.play(broken.wstring());
         check(eventually([&] { auto w = audio.waveformSnapshot(); return w.path == broken.wstring() && !w.loading; }), "Invalid audio must clear waveform loading state");
         check(audio.waveformSnapshot().peaks.empty(), "Invalid audio must not show a previous waveform");
+        check(abser::clipboardWave(longFile.wstring()).empty(), "Oversize clipboard audio must stay file-only");
         audio.play(longFile.wstring());
         audio.stop();
         check(!audio.waveformSnapshot().loading && audio.waveformSnapshot().path.empty(), "Stop must cancel and clear pending waveform work");
@@ -428,6 +444,7 @@ int main() {
         check(eventually([&] { return audio.snapshot().positionSeconds > movedAt + .02; }), "Playback must continue through a file move");
         check(MoveFileExW(moved.c_str(), first.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE, "Playing file can be renamed back");
 #endif
+        check(abser::clipboardWave(longFile.wstring()).empty(), "Oversize clipboard audio must stay file-only");
         audio.play(longFile.wstring());
         const auto shutdownStart = std::chrono::steady_clock::now();
         audio.shutdown();

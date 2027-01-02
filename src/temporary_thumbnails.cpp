@@ -214,16 +214,32 @@ std::optional<double> readDuration(const Path& file) {
         !std::isfinite(seconds) || seconds < -1 || seconds > 1e12) return {};
     return seconds;
 }
-bool saveDuration(const Path& file, double seconds) {
-    if (file.empty() || !std::isfinite(seconds) || seconds < -1 || seconds > 1e12) return false;
+PixelSize readPixels(const Path& file) {
+    if (file.empty()) return {};
     auto sidecar = file;
-    sidecar.replace_extension(L".duration");
+    sidecar.replace_extension(L".pixels");
+    std::ifstream in(sidecar, std::ios::binary);
+    PixelSize size;
+    if (!in.read(reinterpret_cast<char*>(&size), sizeof(size)) || in.peek() != EOF ||
+        !size || size.width > 1000000 || size.height > 1000000) return {};
+    return size;
+}
+namespace {
+template<class T>
+bool saveSidecar(const Path& file, const wchar_t* extension, const T& value) {
+    auto sidecar = file;
+    sidecar.replace_extension(extension);
     std::error_code ec;
     std::filesystem::create_directories(sidecar.parent_path(), ec);
     const auto temp = stagingFile(sidecar);
     {
         std::ofstream out(std::filesystem::path(temp), std::ios::binary | std::ios::trunc);
-        if (!out.write(reinterpret_cast<const char*>(&seconds), sizeof(seconds))) return false;
+        out.write(reinterpret_cast<const char*>(&value), sizeof(value));
+        out.close();
+        if (!out) {
+            DeleteFileW(temp.c_str());
+            return false;
+        }
     }
     std::lock_guard<std::mutex> lock(publish);
     if (MoveFileExW(temp.c_str(), sidecar.c_str(), MOVEFILE_REPLACE_EXISTING)) {
@@ -233,9 +249,18 @@ bool saveDuration(const Path& file, double seconds) {
     DeleteFileW(temp.c_str());
     return false;
 }
+} // namespace
+bool saveDuration(const Path& file, double seconds) {
+    if (file.empty() || !std::isfinite(seconds) || seconds < -1 || seconds > 1e12) return false;
+    return saveSidecar(file, L".duration", seconds);
+}
+bool savePixels(const Path& file, PixelSize size) {
+    return !file.empty() && size && saveSidecar(file, L".pixels", size);
+}
 namespace {
 bool owned(const Path& file) {
-    if (file.extension() != L".jpg" && file.extension() != L".duration") return false;
+    if (file.extension() != L".jpg" && file.extension() != L".duration" && file.extension() != L".pixels" &&
+        file.extension() != L".frames") return false;
     auto stem = file.stem().wstring();
     if (stem.size() == 65 && stem[32] == L'-') stem.erase(32, 1);
     else if (stem.size() != 32) return false;
@@ -300,16 +325,20 @@ CacheInfo clearCache(const Path& folder, const Path& scope) {
     });
 }
 void trim(const Path& folder, uintmax_t limit) {
-    // Evict each preview and its duration together, so trimming never
+    // Evict each preview and its metadata together, so trimming never
     // causes a fresh cloud transfer just to replace a lost sidecar.
     struct Entry {
         ULONGLONG time = 0;
         uintmax_t bytes = 0;
+        bool animation = false;
         std::vector<Path> files;
     };
     std::unordered_map<std::wstring, Entry> groups;
     auto info = scanCache(folder, [&](const Path& path, uintmax_t bytes, ULONGLONG time, CacheInfo&) {
-        auto& item = groups[path.stem().wstring()];
+        // Discard replaceable animation sheets before cloud stills and metadata.
+        const bool animation = path.extension() == L".frames";
+        auto& item = groups[animation ? path.filename().wstring() : path.stem().wstring()];
+        item.animation = animation;
         item.time = std::max(item.time, time);
         item.bytes += bytes;
         item.files.push_back(path);
@@ -317,7 +346,9 @@ void trim(const Path& folder, uintmax_t limit) {
     if (info.bytes <= limit) return;
     std::vector<Entry*> order;
     for (auto& pair : groups) order.push_back(&pair.second);
-    std::sort(order.begin(), order.end(), [](auto a, auto b) { return a->time < b->time; });
+    std::sort(order.begin(), order.end(), [](auto a, auto b) {
+        return a->animation != b->animation ? a->animation : a->time < b->time;
+    });
     for (const auto* item : order) {
         if (info.bytes <= limit) break;
         for (const auto& file : item->files) DeleteFileW(file.c_str());
@@ -327,7 +358,8 @@ void trim(const Path& folder, uintmax_t limit) {
 Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
                 const std::atomic<bool>& keep, const std::function<Bitmap()>& extract,
                 const std::function<Bitmap()>& cached, const std::function<void()>& onFetch,
-                const std::function<double()>& probeDuration, bool canExtract) {
+                const std::function<double()>& probeDuration, bool canExtract,
+                const std::function<PixelSize()>& probePixels) {
     Result result;
     if (cancel || keep || folder.empty()) return result;
     // Serialize across Abser windows too. Never queue a backlog behind a busy instance.
@@ -347,9 +379,16 @@ Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<
     // Save Shell cache hits too. Windows may discard them on "Make online-only".
     result.image = loadPreview(file, path, cached);
     if (probeDuration) result.duration = readDuration(file);
+    if (probePixels) result.pixels = readPixels(file);
+    // A missing resolution alone never justifies downloading an old preview again.
     if (result.image && (!probeDuration || result.duration.has_value())) return result;
     if (cancel || keep || (!canExtract && !result.image)) return result;
     auto extractMissing = [&] {
+        if (probePixels && !result.pixels) {
+            result.pixels = probePixels();
+            if (result.pixels && cacheFile(folder, path) == file)
+                savePixels(file, result.pixels);
+        }
         if (probeDuration && !result.duration.has_value()) {
             const double seconds = probeDuration();
             result.duration = std::isfinite(seconds) && seconds >= 0 ? seconds : -1;

@@ -51,6 +51,13 @@ void PlayerView::hide() {
     duration = 0;
     fraction = 0;
 }
+void PlayerView::setAlwaysOnTop(bool enabled) {
+    // The popup is independent of the owner. Never raise the browser or
+    // change focus, size, playback, or the parent of the rendering surface.
+    if (!overflow || bool(GetWindowLongPtrW(overflow, GWL_EXSTYLE) & WS_EX_TOPMOST) == enabled) return;
+    SetWindowPos(overflow, enabled ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
 void PlayerView::toggle() {
     preference.enlarged = !preference.enlarged;
     if (!preference.enlarged)
@@ -207,6 +214,15 @@ LRESULT CALLBACK PlayerView::proc(HWND window, UINT msg, WPARAM w, LPARAM l, UIN
     // clicks. Each press needs its own capture, even for pause then resume.
     if (msg == WM_LBUTTONDBLCLK) msg = WM_LBUTTONDOWN;
     if (a.fileMouse && a.fileMouse(window, msg, w, l)) return 0;
+    // The live video and its controls cover the grid's normal right-click target.
+    if (msg == WM_RBUTTONDOWN || msg == WM_RBUTTONDBLCLK) return 0;
+    if (msg == WM_RBUTTONUP || msg == WM_CONTEXTMENU) {
+        POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        if (msg == WM_RBUTTONUP) ClientToScreen(window, &point);
+        else if (point.x == -1 && point.y == -1) GetCursorPos(&point);
+        if (a.fileMenu) a.fileMenu(point);
+        return 0;
+    }
     if (msg == WM_MOUSEACTIVATE)
         return MA_NOACTIVATE;
     if (msg == WM_MOUSEWHEEL && a.browser)

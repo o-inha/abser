@@ -47,7 +47,8 @@ static void basics(const Path& root) {
     check(!key.empty() && !read(key), "empty cache");
     auto image = smallBitmap();
     check(save(key, image.get()), "create JPEG");
-    check(!readDuration(key), "empty metadata cache");
+    check(!readDuration(key) && !readPixels(key), "empty metadata cache");
+    check(savePixels(key, {2160,3840}) && readPixels(key).exact() == L"2160 × 3840", "persistent source dimensions");
     check(saveDuration(key, 123.45) && readDuration(key).value_or(0) == 123.45, "persistent duration cache");
     check(saveDuration(key, -1) && readDuration(key).value_or(0) == -1, "negative probe result cache");
     check(saveDuration(key, 123.45), "restore duration");
@@ -64,11 +65,12 @@ static void basics(const Path& root) {
     check(cacheFile(cache, source.wstring()) == key && read(key) && readDuration(key) == 123.45 &&
           !fs::exists(legacy) && !fs::exists(oldDuration), "older preview and duration were not adopted");
     std::ofstream(source, std::ios::app) << " more";
-    check(key != cacheFile(cache, source.wstring()) && !readDuration(cacheFile(cache, source.wstring())),
+    check(key != cacheFile(cache, source.wstring()) && !readDuration(cacheFile(cache, source.wstring())) &&
+          !readPixels(cacheFile(cache, source.wstring())),
           "stale thumbnail or metadata key for changed file");
     std::ofstream(cache / "unrelated.jpg") << "keep";
     trim(cache, 0);
-    check(fs::exists(cache / "unrelated.jpg") && !fs::exists(key) && !readDuration(key),
+    check(fs::exists(cache / "unrelated.jpg") && !fs::exists(key) && !readDuration(key) && !readPixels(key),
           "trim must touch only cache entries");
     std::atomic<bool> cancel{false}, keep{false};
     bool extracted = false;
@@ -85,13 +87,13 @@ static void basics(const Path& root) {
     fs::copy_file(source, child);
     const auto directKey = cacheFile(cache, source.wstring());
     const auto childKey = cacheFile(cache, child.wstring());
-    check(save(directKey, image.get()) && saveDuration(directKey, 7) && save(childKey, image.get()) &&
+    check(save(directKey, image.get()) && saveDuration(directKey, 7) && savePixels(directKey, {1920,1080}) && save(childKey, image.get()) &&
           saveDuration(childKey, 8), "seed folder cache");
     auto size = cacheSize(cache);
-    check(size.ok && size.bytes == fs::file_size(directKey) + fs::file_size(childKey) + 2 * sizeof(double),
+    check(size.ok && size.bytes == fs::file_size(directKey) + fs::file_size(childKey) + 2 * sizeof(double) + sizeof(abser::PixelSize),
           "cache size must count only Abser entries");
     auto remaining = clearCache(cache, root);
-    check(remaining.ok && !read(directKey) && !readDuration(directKey) && read(childKey) &&
+    check(remaining.ok && !read(directKey) && !readDuration(directKey) && !readPixels(directKey) && read(childKey) &&
           readDuration(childKey) == 8 && remaining.bytes == fs::file_size(childKey) + sizeof(double),
           "folder clear crossed into a subfolder");
     remaining = clearCache(cache);
@@ -133,7 +135,7 @@ static void downloadQueue(const Path& dir) {
     const int before = requests;
     allowedRequests = before;
     std::vector<abser::DownloadResult> results;
-    std::vector<abser::DurationResult> durations;
+    std::vector<abser::PreviewMetadata> durations;
     auto waitFor = [&](auto ready, const char* message) {
         const auto deadline = GetTickCount64() + 5000;
         do {

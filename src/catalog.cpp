@@ -28,6 +28,18 @@
 #endif
 
 namespace abser {
+size_t noteLength(std::wstring_view text) {
+    size_t count = 0;
+    wchar_t previous = 0;
+    for (wchar_t c : text) {
+        const bool crlf = previous == L'\r' && c == L'\n';
+        const bool pair = previous >= 0xd800 && previous <= 0xdbff && c >= 0xdc00 && c <= 0xdfff;
+        if (!crlf && !pair) ++count;
+        previous = c;
+    }
+    return count;
+}
+
 namespace {
 
 std::string utf8(const std::wstring& value) {
@@ -178,6 +190,7 @@ template<class T> bool readNumber(std::istringstream& line, T& value) {
 
 constexpr std::pair<const char*, bool Settings::*> toggles[] = {
                                                                 {"japanese", &Settings::japanese},
+                                                                {"wordWrap", &Settings::wordWrap},
                                                                 {"showFolders", &Settings::showFolders},
                                                                 {"separatePaths", &Settings::separatePaths},
                                                                 {"muted", &Settings::muted},
@@ -189,17 +202,54 @@ constexpr std::pair<const char*, bool Settings::*> toggles[] = {
                                                                 {"retrieveThumbnails", &Settings::retrieveThumbnails},
                                                                 {"animatedThumbnails", &Settings::animatedThumbnails},
                                                                 {"pauseThumbnails", &Settings::pauseThumbnails},
+                                                                {"previewAlwaysOnTop", &Settings::previewAlwaysOnTop},
                                                                 {"videoAtBottom", &Settings::videoAtBottom},
                                                                 {"clickToPause", &Settings::clickToPause},
                                                                 {"loopMedia", &Settings::loopMedia},
                                                                 {"showDate", &Settings::showDate},
+                                                                {"showResolution", &Settings::showResolution},
                                                                 {"truncate", &Settings::truncate}};
 
 void readSetting(std::istringstream& line, Settings& settings) {
     std::string name;
     if (!(line >> name)) return;
     int n = 0;
-    if (name == "saved" || name == "recent") {
+    if (name == "browserView") {
+        std::string folder, selected, anchor;
+        int index, offset, tiles, horizontal;
+        if ((line >> n >> std::quoted(folder) >> std::quoted(selected) >> std::quoted(anchor) >>
+             index >> offset >> tiles >> horizontal) && onlyWhitespace(line) && n >= 0 &&
+            n < int(settings.views.size()) && !folder.empty() && index >= -1 && offset >= -100000 &&
+            offset <= 100000 && (tiles == 0 || tiles == 1) && horizontal >= 0 && horizontal <= 1000000)
+            settings.views[n] = {wide(folder), wide(selected), {wide(anchor), index, offset, tiles != 0, horizontal}, {}};
+    } else if (name == "expanded") {
+        std::string path;
+        if ((line >> n >> std::quoted(path)) && onlyWhitespace(line) && n >= 0 &&
+            n < int(settings.views.size()) && !settings.views[n].folder.empty() && !path.empty())
+            settings.views[n].expanded.insert(wide(path));
+    } else if (name == "notepadOpen") {
+        if (readNumber(line, n) && (n == 0 || n == 1)) settings.notepadOpen = n != 0;
+    } else if (name == "noteSize") {
+        if (readNumber(line, n)) settings.noteSize = std::clamp(n, kMinNoteSize, kMaxNoteSize);
+    } else if (name == "noteView") {
+        NoteView v;
+        if ((line >> v.firstChar >> v.left >> v.start >> v.end) && onlyWhitespace(line) &&
+            v.firstChar >= 0 && v.firstChar <= kMaxNoteUnits && v.left >= 0 && v.left <= 10000000 &&
+            v.start >= 0 && v.start <= v.end && v.end <= kMaxNoteUnits)
+            settings.noteView = v;
+    } else if (name == "note") {
+        // One quoted value per hard line. Note text cannot introduce metadata records.
+        std::string part;
+        std::wstring note;
+        bool first = true;
+        while (line >> std::quoted(part)) {
+            if (!first) note += L"\r\n";
+            first = false;
+            note += wide(part);
+            if (note.size() > kMaxNoteUnits) return;
+        }
+        if (line.eof() && noteFits(note) && note.find(L'\0') == note.npos) settings.note = std::move(note);
+    } else if (name == "saved" || name == "recent") {
         std::string p;
         if ((line >> std::quoted(p)) && onlyWhitespace(line) && !p.empty()) {
             auto& paths = name == "saved" ? settings.saved : settings.recent;
@@ -262,7 +312,9 @@ void readSetting(std::istringstream& line, Settings& settings) {
     } else if (name == "ascending") {
         if (readNumber(line, n) && (n == 0 || n == 1)) settings.ascending = n != 0;
     } else if (name == "mask") {
-        if (readNumber(line, n) && n >= 0 && n <= kAllCategories) settings.categoryMask = static_cast<uint16_t>(n);
+        // Old masks also stored an independent "unassigned" bit at position zero.
+        if (readNumber(line, n) && n >= 0 && n <= (kAllCategories | 1))
+            settings.categoryMask = static_cast<uint16_t>(n & kAllCategories);
     } else if (name.size() == 4 && name.compare(0, 3, "col") == 0 && name[3] >= '0' && name[3] <= '5') {
         if (readNumber(line, n) && n >= 16 && n <= 16384) settings.columnWidths[name[3] - '0'] = n;
     } else {
@@ -310,7 +362,7 @@ bool MetadataStore::load(std::wstring* error) {
                 unsigned category;
                 std::string path, label;
                 if ((line >> category >> std::quoted(path) >> std::quoted(label)) && onlyWhitespace(line) &&
-                    category < kCategoryCount && !path.empty() && !label.empty()) {
+                    category > 0 && category < kCategoryCount && !path.empty() && !label.empty()) {
                     const auto key = categoryKey(wide(path));
                     auto name = trim(wide(label));
                     if (!key.empty() && !name.empty() && name.size() <= 128 && name.find_first_of(L"\r\n") == name.npos)
@@ -383,6 +435,14 @@ bool MetadataStore::save(std::wstring* error) {
     };
     for (const auto& item : toggles)
         update(item.second);
+    // A window that did not touch a tab must not overwrite another window's view.
+    for (size_t i = 0; i < settings.views.size(); ++i)
+        if (settings.views[i] != previous_.views[i]) out.views[i] = settings.views[i];
+    out.notepadOpen = settings.notepadOpen;
+    update(&Settings::noteSize);
+    if (settings.note != previous_.note || (settings.note == out.note && settings.noteView != previous_.noteView))
+        out.noteView = settings.noteView;
+    update(&Settings::note);
     update(&Settings::volume);
     update(&Settings::columnWidths);
     update(&Settings::columnOrder);
@@ -407,14 +467,31 @@ bool MetadataStore::save(std::wstring* error) {
     out.windowWidth = settings.windowWidth;
     out.windowHeight = settings.windowHeight;
     if (settings.saved != previous_.saved) {
+        // Merge additions and removals first. A window that only adds a
+        // bookmark must not undo an order saved by another window.
+        std::vector<std::wstring> withoutMoves;
         for (const auto& p : previous_.saved) {
-            const int pos = out.savedIndex(p);
-            if (pos >= 0 && settings.savedIndex(p) < 0)
-                out.saved.erase(out.saved.begin() + pos);
+            if (settings.savedIndex(p) >= 0) withoutMoves.push_back(p);
+            else {
+                const int pos = out.savedIndex(p);
+                if (pos >= 0) out.saved.erase(out.saved.begin() + pos);
+            }
         }
-        for (const auto& p : settings.saved)
-            if (previous_.savedIndex(p) < 0 && out.savedIndex(p) < 0)
-                out.saved.push_back(p);
+        for (const auto& p : settings.saved) {
+            if (previous_.savedIndex(p) >= 0) continue;
+            withoutMoves.push_back(p);
+            out.addSaved(p);
+        }
+        if (withoutMoves != settings.saved) {
+            // Only reorder shared entries. Leave other windows' additions in
+            // place and never restore folders they have since removed.
+            std::vector<std::wstring> ordered;
+            for (const auto& p : settings.saved)
+                if (out.savedIndex(p) >= 0) ordered.push_back(p);
+            size_t i = 0;
+            for (auto& p : out.saved)
+                if (i < ordered.size() && settings.savedIndex(p) >= 0) p = ordered[i++];
+        }
     }
     if (settings.recent != previous_.recent) {
         const auto& recent = settings.recent;
@@ -484,6 +561,33 @@ bool MetadataStore::writeFile(std::wstring* error) const {
             << "S videoSize " << settings.videoSize.enlarged << ' ' << settings.videoSize.height << '\n'
             << "S lastColor " << settings.lastColor << '\n';
         for (auto [key, field] : toggles) out << "S " << key << ' ' << settings.*field << '\n';
+        for (size_t i = 0; i < settings.views.size(); ++i) {
+            const auto& view = settings.views[i];
+            if (view.folder.empty()) continue;
+            const auto& a = view.anchor;
+            out << "S browserView " << i << ' ' << std::quoted(utf8(view.folder)) << ' '
+                << std::quoted(utf8(view.selected)) << ' ' << std::quoted(utf8(a.path)) << ' '
+                << a.index << ' ' << a.offset << ' ' << a.tiles << ' ' << a.horizontal << '\n';
+            for (const auto& path : view.expanded)
+                out << "S expanded " << i << ' ' << std::quoted(utf8(path)) << '\n';
+        }
+        const auto& v = settings.noteView;
+        out << "S notepadOpen " << settings.notepadOpen << '\n'
+            << "S noteSize " << settings.noteSize << '\n'
+            << "S noteView " << v.firstChar << ' ' << v.left << ' ' << v.start << ' ' << v.end << '\n';
+        if (!settings.note.empty()) {
+            out << "S note";
+            const auto body = utf8(settings.note);
+            size_t start = 0;
+            for (;;) {
+                const auto end = body.find_first_of("\r\n", start);
+                out << ' ' << std::quoted(body.substr(start, end - start));
+                if (end == body.npos) break;
+                start = end + 1;
+                if (body[end] == '\r' && start < body.size() && body[start] == '\n') ++start;
+            }
+            out << '\n';
+        }
         for (const auto& path : settings.saved) out << "S saved " << std::quoted(utf8(path)) << '\n';
         for (const auto& path : settings.recent) out << "S recent " << std::quoted(utf8(path)) << '\n';
         for (const auto& [folder, labels] : labels_)
@@ -534,7 +638,7 @@ CategoryLabels MetadataStore::labelsFor(const std::wstring& folder) const {
 }
 
 void MetadataStore::setLabel(const std::wstring& folder, int category, const std::wstring& name) {
-    if (category < 0 || category >= int(kCategoryCount)) return;
+    if (category <= 0 || category >= int(kCategoryCount)) return;
     auto key = categoryKey(folder);
     if (key.empty()) return;
     std::wstring value = trim(name);
@@ -586,6 +690,21 @@ int Settings::savedIndex(const std::wstring& folder) const {
     for (size_t i=0; i<saved.size(); ++i)
         if (lowercase(saved[i]) == key) return static_cast<int>(i);
     return -1;
+}
+
+bool Settings::addSaved(const std::wstring& folder) {
+    if (folder.empty() || savedIndex(folder) >= 0) return false;
+    saved.push_back(folder);
+    return true;
+}
+
+bool Settings::moveSaved(const std::wstring& folder, int target) {
+    const int from = savedIndex(folder);
+    if (from < 0 || target < 0 || target >= int(saved.size()) || from == target) return false;
+    auto first = saved.begin() + from, last = saved.begin() + target;
+    if (from < target) std::rotate(first, first + 1, last + 1);
+    else std::rotate(last, first, first + 1);
+    return true;
 }
 
 bool isImageFile(const std::wstring& filename) {
@@ -827,8 +946,7 @@ std::vector<FileEntry> filterFiles(const std::vector<FileEntry>& files, uint16_t
     std::vector<FileEntry> filtered;
     filtered.reserve(files.size());
     for (const auto& file : files)
-        if (file.category >= 0 && file.category < static_cast<int>(kCategoryCount) &&
-            (categoryMask & (1u << file.category))) filtered.push_back(file);
+        if (file.directory || categoryVisible(file.category, categoryMask)) filtered.push_back(file);
     return filtered;
 }
 

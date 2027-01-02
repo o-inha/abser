@@ -31,6 +31,10 @@ public:
     SlimScrollbars& operator=(const SlimScrollbars&) = delete;
 
     bool attach(HWND list, HWND originalParent);
+    // The multiline editor uses the same clipped native bars and draggable
+    // thumbs, but Windows remains responsible for caret and line scrolling.
+    bool attachEditor(HWND edit, HWND parent);
+    void scrollEditorTo(int firstLine, int left);
     void layout(const RECT& area, unsigned dpi = 96);
     void refresh();
     void detach();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -59,5 +60,9 @@ private:
 // Reads header/seek metadata, never decodes or scans an entire MP3. Returns -1
 // for invalid files and formats whose duration is not cheaply available.
 double probeDuration(const std::wstring& path);
+
+// Complete PCM WAVE, or empty on failure or overflow. Independent of playback.
+inline constexpr uint32_t kMaxClipboardWave = 32u * 1024 * 1024;
+std::vector<uint8_t> clipboardWave(const std::wstring& path, uint32_t limit = kMaxClipboardWave);
 
 } // namespace abser

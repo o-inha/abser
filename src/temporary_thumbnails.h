@@ -1,5 +1,6 @@
 #pragma once
 #include "localization.h"
+#include "resolution.h"
 #include <atomic>
 #include <filesystem>
 #include <functional>
@@ -40,8 +41,10 @@ Bitmap loadPreview(const Path& file, const std::wstring& path, const std::functi
 // attempted but unavailable duration; absence means not yet attempted.
 std::optional<double> readDuration(const Path& file);
 bool saveDuration(const Path& file, double seconds);
+PixelSize readPixels(const Path& file);
+bool savePixels(const Path& file, PixelSize size);
 bool save(const Path& file, HBITMAP image);
-void trim(const Path& folder, uintmax_t limit = 256ull << 20);
+void trim(const Path& folder, uintmax_t limit = 2ull << 30);
 struct CacheInfo {
     uintmax_t bytes = 0;
     bool ok = true;
@@ -52,6 +55,7 @@ CacheInfo clearCache(const Path& folder, const Path& scope = {});
 struct Result {
     Bitmap image;
     std::optional<double> duration;
+    PixelSize pixels;
     std::wstring warning;
     bool retry = false;
     const tr::Text* skipped = nullptr;
@@ -59,5 +63,6 @@ struct Result {
 Result retrieve(const Path& folder, const std::wstring& path, const std::atomic<bool>& cancel,
                 const std::atomic<bool>& keep, const std::function<Bitmap()>& extract,
                 const std::function<Bitmap()>& cached = {}, const std::function<void()>& onFetch = {},
-                const std::function<double()>& probeDuration = {}, bool canExtract = true);
+                const std::function<double()>& probeDuration = {}, bool canExtract = true,
+                const std::function<PixelSize()>& probePixels = {});
 } // namespace abser::thumb

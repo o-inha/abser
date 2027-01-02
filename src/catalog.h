@@ -1,4 +1,5 @@
 #pragma once
+#include "resolution.h"
 
 #include <array>
 #include <algorithm>
@@ -8,15 +9,31 @@
 #include <map>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace abser {
 
-// Category zero is unassigned; the ten named colour categories are 1..10.
+// Keep the stored colour IDs 1..10. Zero means no tag and has no filter bit.
 constexpr unsigned kCategoryCount = 11;
-constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 1u;
+constexpr uint16_t kAllCategories = (1u << kCategoryCount) - 2u;
+
+constexpr bool categoryVisible(int category, uint16_t mask) {
+    mask &= kAllCategories;
+    if (category == 0) return mask == 0 || mask == kAllCategories;
+    return category > 0 && category < int(kCategoryCount) && (mask & (1u << category));
+}
 constexpr int kMinVideoHeight = 96, kMaxVideoHeight = 1080;
+constexpr int kMaxNoteLength = 100000, kMinNoteSize = 9, kMaxNoteSize = 36;
+// Selection and scroll offsets in a Windows EDIT are UTF-16 offsets. A
+// character can take two units (a surrogate pair or a Windows line break).
+constexpr int kMaxNoteUnits = 2 * kMaxNoteLength;
+size_t noteLength(std::wstring_view text);
+inline bool noteFits(std::wstring_view text) {
+    return text.size() <= kMaxNoteLength || (text.size() <= kMaxNoteUnits && noteLength(text) <= kMaxNoteLength);
+}
 constexpr int kMaxThumbnailDelay = 9999;
 using CategoryLabels = std::array<std::wstring, kCategoryCount>;
 
@@ -47,6 +64,7 @@ struct FileEntry {
     int64_t created = 0;
     uint64_t sizeBytes = 0;
     std::wstring searchName; // folded once, never rebuilt on each keystroke
+    PixelSize pixels; // Original dimensions, independent of preview size.
 };
 
 // A manual choice, independent of whether the current frame is visible.
@@ -54,6 +72,32 @@ struct VideoSize {
     bool enlarged = false;
     int height = 0; // logical pixels at 96 DPI, zero follows the configured maximum
     bool operator!=(const VideoSize& other) const { return enlarged != other.enlarged || height != other.height; }
+};
+
+struct ScrollAnchor {
+    std::wstring path;
+    int index = -1, offset = 0;
+    bool tiles = false;
+    int horizontal = 0;
+};
+
+struct BrowserView {
+    std::wstring folder, selected;
+    ScrollAnchor anchor;
+    std::unordered_set<std::wstring> expanded;
+    bool operator!=(const BrowserView& other) const {
+        return folder != other.folder || selected != other.selected || expanded != other.expanded ||
+               anchor.path != other.anchor.path || anchor.index != other.anchor.index ||
+               anchor.offset != other.anchor.offset || anchor.tiles != other.anchor.tiles ||
+               anchor.horizontal != other.anchor.horizontal;
+    }
+};
+
+struct NoteView {
+    int firstChar = 0, left = 0, start = 0, end = 0;
+    bool operator!=(const NoteView& other) const {
+        return firstChar != other.firstChar || left != other.left || start != other.start || end != other.end;
+    }
 };
 
 struct Settings {
@@ -67,6 +111,11 @@ struct Settings {
                                           SortColumn::Status, SortColumn::Duration, SortColumn::Modified}};
     unsigned columns = 63; // Stable SortColumn IDs, independent of visible order.
     bool japanese = false;
+    bool wordWrap = true, notepadOpen = false;
+    int noteSize = 12;
+    NoteView noteView;
+    std::array<BrowserView, 3> views;
+    std::wstring note;
     bool showFolders = false, separatePaths = true, muted = false;
     MediaMode mode = MediaMode::Audio;
     bool audio() const { return mode == MediaMode::Audio; }
@@ -91,8 +140,9 @@ struct Settings {
     bool animatedThumbnails = true;
     bool pauseThumbnails = true, videoAtBottom = false, clickToPause = false, loopMedia = false;
     int thumbnailDelay = 0; // Seconds after losing activation.
-    bool showDate = false, truncate = true;
+    bool showDate = true, showResolution = true, truncate = true;
     int perRow = 0, lastColor = -1;
+    bool previewAlwaysOnTop = false;
     int previewMaxSize = 320; // logical pixels at 96 DPI
     PreviewLimit previewLimit = PreviewLimit::LongestSide;
     VideoSize videoSize;
@@ -101,6 +151,8 @@ struct Settings {
     bool shows(SortColumn column) const { return (columns & (1u << static_cast<int>(column))) != 0; }
     void visit(const std::wstring& folder);
     int savedIndex(const std::wstring& folder) const;
+    bool addSaved(const std::wstring& folder);
+    bool moveSaved(const std::wstring& folder, int target);
     SortColumn sortColumn = SortColumn::Name;
     bool ascending = true;
     uint16_t categoryMask = kAllCategories;

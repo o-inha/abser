@@ -31,6 +31,8 @@ inline constexpr Text thumbnails{L"Thumbnails", L"サムネイル"};
 inline constexpr Text automatic{L"Auto", L"自動"};
 inline constexpr Text twoAcross{L"2 per row", L"2列"};
 inline constexpr Text threeAcross{L"3 per row", L"3列"};
+inline constexpr Text alwaysOnTop{L"Always on top", L"常に手前に表示"};
+inline constexpr Text dateChip{L"DATE", L"日付"};
 inline constexpr Text maxPreview{L"Large preview max", L"拡大プレビューの上限"};
 inline constexpr Text longestSide{L"longest side", L"長辺"};
 inline constexpr Text height{L"height", L"高さ"};
@@ -38,7 +40,8 @@ inline constexpr Text width{L"width", L"幅"};
 inline constexpr Text thumbnailView{L"THUMBNAIL VIEW", L"サムネイル表示"};
 inline constexpr Text truncate{L"Truncate filename", L"ファイル名を省略"};
 inline constexpr Text dateModified{L"Date modified", L"更新日時"};
-inline constexpr Text animate{L"Animated thumbnails [A]", L"サムネイルをアニメーション表示 [A]"};
+inline constexpr Text resolution{L"Resolution", L"解像度"};
+inline constexpr Text animate{L"Animated thumbnails [A]", L"サムネイルのアニメ表示 [A]"};
 inline constexpr Text pauseAfter{L"Pause animations when inactive for", L"非アクティブ時の自動停止まで"};
 inline constexpr Text seconds{L"s", L"秒"};
 inline constexpr Text playback{L"PLAYBACK", L"再生"};
@@ -66,17 +69,25 @@ inline constexpr Text clearRefresh{L"Clear cache & refresh", L"キャッシュ�
 inline constexpr Text cacheError{L"Could not access some cache files.", L"一部のキャッシュファイルにアクセスできませんでした。"};
 inline constexpr Text shortcuts{L"KEYBOARD SHORTCUTS", L"キーボードショートカット"};
 inline constexpr Text keyGuide{
-        L"1: Audio  ·  2: Video  ·  3: Image  ·  Ctrl+O: Open folder  ·  "
-        L"Ctrl+D: Save this location  ·  Space: Play/pause  ·  M: Mute  ·  L: Loop media  ·  "
+        L"1: Audio  ·  2: Video  ·  3: Image  ·  4: Notepad  ·  Ctrl+O: Open folder  ·  "
+        L"Ctrl+D: Save this location  ·  Ctrl+C: Copy media  ·  Space: Play/pause  ·  M: Mute  ·  L: Loop media  ·  "
         L"Up/down: Move in file list  ·  +/-: Toggle large preview  ·  Ctrl+N: New window  ·  "
         L"Ctrl+F: Search  ·  Ctrl+L: Path  ·  P: Auto-pause  ·  C: Categories  ·  N: Sort filename  ·  "
         L"D: Sort date  ·  B: Details / Thumbnails  ·  A: Animated thumbnails  ·  "
-        L"F5 / Ctrl+R: Refresh  ·  Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  "
+        L"F5 / Ctrl+R: Refresh  ·  Ctrl+F5 / Shift+F5: Clear cache & refresh  ·  "
+        L"Click a color to isolate it  ·  Shift+click to toggle it  ·  "
+        L"Shift+drag to reorder saved folders  ·  "
+        L"Drag to Explorer to copy  ·  Shift+drag to move  ·  "
+        L"Enter: Expand folder / confirm  ·  Esc: Stop / close preview  ·  "
         L"Left/right, Home/End, PgUp/PgDn: Thumbnail navigation",
-        L"1 音声  ·  2 動画  ·  3 画像  ·  Ctrl+O フォルダーを開く  ·  Ctrl+D 場所を保存  ·  Space 再生・一時停止  ·  M ミュート  ·  "
+        L"1 音声  ·  2 動画  ·  3 画像  ·  4 メモ帳  ·  Ctrl+O フォルダーを開く  ·  Ctrl+D 場所を保存  ·  Ctrl+C メディアをコピー  ·  Space 再生・一時停止  ·  M ミュート  ·  "
         L"L リピート  ·  ↑ ↓ ファイル選択  ·  ＋/－ プレビューの拡大・縮小  ·  Ctrl+N 新規ウィンドウ  ·  Ctrl+F 検索  ·  Ctrl+L パス  ·  "
         L"P 自動一時停止  ·  C カテゴリー  ·  N ファイル名順  ·  D 更新日時順  ·  B 詳細・サムネイル  ·  A アニメーション  ·  "
-        L"F5 / Ctrl+R 更新  ·  Enter フォルダーの展開・決定  ·  Esc 停止・プレビューを閉じる  ·  "
+        L"F5 / Ctrl+R 更新  ·  Ctrl+F5 / Shift+F5 キャッシュを削除して更新  ·  "
+        L"色をクリックでその色だけ表示  ·  Shift＋クリックで個別に切り替え  ·  "
+        L"Shift＋ドラッグで保存済みの場所を並べ替え  ·  "
+        L"エクスプローラーにドラッグでコピー  ·  Shift＋ドラッグで移動  ·  "
+        L"Enter フォルダーの展開・決定  ·  Esc 停止・プレビューを閉じる  ·  "
         L"← →、Home、End、PgUp、PgDn サムネイル間を移動"};
 
 // Navigation, tooltips and accessibility
@@ -94,20 +105,20 @@ inline constexpr Text reverseSort{L"Reverse current sort", L"並び順を反転"
 inline constexpr Text filterDates{L"Filter by date and time", L"日時で絞り込み"};
 inline constexpr Text sortName{L"Sort by filename", L"ファイル名で並べ替え"};
 inline constexpr Text sortDate{L"Sort by date modified", L"更新日時で並べ替え"};
-inline constexpr Text locations{L"Saved and recent locations", L"保存済みの場所と最近開いた場所"};
 inline constexpr Text previewWindow{L"Abser image preview", L"Abser 画像プレビュー"};
 inline constexpr Text folderHeaders{L"Folder headers", L"フォルダーの見出し"};
 inline constexpr Text mediaFiles{L"Media files", L"メディアファイル"};
 inline constexpr Text playPause{L"Play / pause", L"再生・一時停止"};
 inline constexpr Text volume{L"Volume", L"音量"};
 inline constexpr Text playTip{L"Play / pause (Space)", L"再生・一時停止 (Space)"};
-inline constexpr Text pathTip{
-    L"Paste a folder path and press Enter. Ctrl+L to focus.",
-    L"フォルダーのパスを貼り付けて Enter で開く (Ctrl+L で入力欄に移動)"};
+inline constexpr Text notepad{L"Notepad (4)", L"メモ帳 (4)"};
+inline constexpr Text wordWrap{L"Word wrap", L"右端で折り返す"};
+inline constexpr Text smallerText{L"Decrease text size", L"文字を小さくする"};
+inline constexpr Text largerText{L"Increase text size", L"文字を大きくする"};
+inline constexpr Text undoClear{L"Undo", L"元に戻す"};
+inline constexpr Text noteLimit{L"This paste would exceed the 100,000-character limit. Nothing was pasted.",
+                                L"メモの上限（100,000文字）を超えるため、貼り付けませんでした。"};
 inline constexpr Text muteTip{L"Mute / unmute (M)", L"ミュートの切り替え (M)"};
-inline constexpr Text locationsTip{
-    L"Open folder (Ctrl+O), save and recent locations",
-    L"フォルダーを開く (Ctrl+O)・場所の保存・履歴"};
 inline constexpr Text searchTip{L"Filter filenames (Ctrl+F)", L"ファイル名で絞り込み (Ctrl+F)"};
 inline constexpr Text mute{L"Mute", L"ミュート"};
 inline constexpr Text unmute{L"Unmute", L"ミュート解除"};
@@ -133,6 +144,18 @@ inline constexpr Text saved{L"SAVED", L"保存済み"};
 inline constexpr Text noSaved{L"No saved locations", L"保存済みの場所はありません"};
 inline constexpr Text recent{L"RECENT", L"最近開いた場所"};
 inline constexpr Text noRecent{L"No recent locations", L"最近開いた場所はありません"};
+inline constexpr Text copyFrame{L"Copy frame", L"フレームをコピー"};
+inline constexpr Text saveFrame{L"Save frame as...", L"フレームに名前を付けて保存..."};
+inline constexpr Text saveFrameTitle{L"Save frame as", L"フレームに名前を付けて保存"};
+inline constexpr Text frameError{L"Could not capture the paused frame. Try again after seeking finishes.",
+                                 L"一時停止中のフレームを取得できませんでした。シークが完了してからもう一度お試しください。"};
+inline constexpr Text saveFrameError{L"Could not save the frame.", L"フレームを保存できませんでした。"};
+inline constexpr Text jpgImage{L"JPEG image (*.jpg, *.jpeg)", L"JPEG 画像 (*.jpg, *.jpeg)"};
+inline constexpr Text pngImage{L"PNG image (*.png)", L"PNG 画像 (*.png)"};
+inline constexpr Text copyMedia{L"Copy", L"コピー"};
+inline constexpr Text copyFilename{L"Copy filename", L"ファイル名をコピー"};
+inline constexpr Text copyPath{L"Copy path", L"パスをコピー"};
+inline constexpr Text copyError{L"Could not copy to the clipboard.", L"クリップボードにコピーできませんでした。"};
 inline constexpr Text rename{L"Rename", L"名前の変更"};
 inline constexpr Text openingFolder{L"Opening folder…", L"フォルダーを開いています…"};
 inline constexpr Text emptyStart{
@@ -236,8 +259,13 @@ inline constexpr Text noImages{L"No image files in this folder", L"このフォ�
 inline constexpr Text noVideos{L"No video files in this folder", L"このフォルダーには動画がありません"};
 inline constexpr Text noAudio{L"No audio files in this folder", L"このフォルダーには音声ファイルがありません"};
 inline constexpr Text columns[] = {cat, filename, duration, dateModified, preview, status};
+inline constexpr Text toggleAllCategories{L"Toggle all categories", L"すべてのカテゴリーの選択と解除"};
+inline constexpr Text allCategoriesTip{
+    L"Select or clear all colors. Clear all to show only uncategorized files.",
+    L"すべての色を選択または解除します。すべて解除すると未分類のファイルだけが表示されます。"};
+inline constexpr Text removeCategory{L"Remove category", L"カテゴリーを解除"};
 inline constexpr Text colors[] = {
-    {L"Unassigned", L"未分類"}, {L"Red", L"赤"}, {L"Orange", L"オレンジ"}, {L"Yellow", L"黄"},
+    {L"", L""}, {L"Red", L"赤"}, {L"Orange", L"オレンジ"}, {L"Yellow", L"黄"},
     {L"Lime", L"黄緑"}, {L"Green", L"緑"}, {L"Cyan", L"水色"}, {L"Blue", L"青"},
     {L"Violet", L"紫"}, {L"Pink", L"ピンク"}, {L"Sand", L"ベージュ"}
 };

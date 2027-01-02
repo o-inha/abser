@@ -69,6 +69,7 @@ struct SlimScrollbars::Impl {
     Rail vertical{}, horizontal{};
     unsigned dpi = 96;
     int width = 0, height = 0, bodyTop = 0;
+    bool editor = false;
     bool refreshing = false, refreshPosted = false, scrolling = false;
     std::function<void()> changed;
     using Clock = std::chrono::steady_clock;
@@ -95,25 +96,26 @@ struct SlimScrollbars::Impl {
         };
         return registerOne(HostClass,HostProc)&&registerOne(ThumbClass,RailProc)&&registerOne(AnimationClass,OverlayProc);
     }
-    bool attach(HWND nativeList,HWND originalParent) {
+    bool attach(HWND nativeList,HWND originalParent,bool isEditor = false) {
         detach();if(!IsWindow(nativeList)||!IsWindow(originalParent)||!registerClasses())return false;
-        list=nativeList;parent=originalParent;
+        list=nativeList;parent=originalParent;editor=isEditor;
+        const int idOffset = editor ? 0x10 : 0;
         GetWindowRect(list,&originalRect);MapWindowPoints(HWND_DESKTOP,parent,reinterpret_cast<POINT*>(&originalRect),2);
-        clip=CreateWindowExW(WS_EX_CONTROLPARENT,HostClass,tr::listViewport(),WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,
+        clip=CreateWindowExW(WS_EX_CONTROLPARENT,HostClass,editor ? tr::notepad() : tr::listViewport(),WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,
             originalRect.left,originalRect.top,std::max(1,static_cast<int>(originalRect.right-originalRect.left)),
             std::max(1,static_cast<int>(originalRect.bottom-originalRect.top)),parent,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(HostId)),GetModuleHandleW(nullptr),this);
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(HostId + idOffset)),GetModuleHandleW(nullptr),this);
         if(!clip){list=nullptr;parent=nullptr;return false;}
         SetParent(list,clip);
         SetWindowLongPtrW(list,GWL_STYLE,GetWindowLongPtrW(list,GWL_STYLE)|WS_CLIPSIBLINGS);
         if(!SetWindowSubclass(list,ListProc,kSubclassId,reinterpret_cast<DWORD_PTR>(this))){detach();return false;}
-        overlay=CreateWindowExW(WS_EX_NOACTIVATE,AnimationClass,tr::smoothScroll(),WS_CHILD|WS_CLIPSIBLINGS,
+        if (!editor) overlay=CreateWindowExW(WS_EX_NOACTIVATE,AnimationClass,tr::smoothScroll(),WS_CHILD|WS_CLIPSIBLINGS,
             0,0,0,0,clip,reinterpret_cast<HMENU>(static_cast<INT_PTR>(AnimationId)),GetModuleHandleW(nullptr),this);
         vertical.owner=this;vertical.vertical=true;
         horizontal.owner=this;horizontal.vertical=false;
-        vertical.window=createRail(vertical,VerticalId,tr::verticalScroll());
-        horizontal.window=createRail(horizontal,HorizontalId,tr::horizontalScroll());
-        if(!overlay||!vertical.window||!horizontal.window){detach();return false;}
+        vertical.window=createRail(vertical,VerticalId + idOffset,tr::verticalScroll());
+        horizontal.window=createRail(horizontal,HorizontalId + idOffset,tr::horizontalScroll());
+        if((!editor && !overlay)||!vertical.window||!horizontal.window){detach();return false;}
         area=originalRect;refresh();return true;
     }
     HWND createRail(Rail& rail,int id,const wchar_t* name) {
@@ -151,6 +153,24 @@ struct SlimScrollbars::Impl {
         const int bar=rail.vertical?SB_VERT:SB_HORZ;
         const LONG_PTR style=GetWindowLongPtrW(list,GWL_STYLE);
         const bool nativeVisible=(style&(rail.vertical?WS_VSCROLL:WS_HSCROLL))!=0;
+        if (editor && rail.vertical) {
+            // Native EDIT scroll info can be expressed in percentages. Use
+            // actual display lines so wrapped text and font changes match.
+            RECT text{};
+            SendMessageW(list, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&text));
+            const auto dc = GetDC(list);
+            const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(list, WM_GETFONT, 0, 0)));
+            TEXTMETRICW tm{};
+            GetTextMetricsW(dc, &tm);
+            SelectObject(dc, old);
+            ReleaseDC(list, dc);
+            rail.minimum = 0;
+            rail.page = std::max(1, int(text.bottom - text.top) / std::max(1, int(tm.tmHeight)));
+            rail.maximum = std::max(0, int(SendMessageW(list, EM_GETLINECOUNT, 0, 0)) - rail.page);
+            rail.position = int(SendMessageW(list, EM_GETFIRSTVISIBLELINE, 0, 0));
+            rail.visible = rail.maximum > 0;
+            return;
+        }
         const bool hasInfo=GetScrollInfo(list,bar,&info)!=FALSE;
         rail.minimum=hasInfo?info.nMin:0;
         rail.maximum=hasInfo?std::max(info.nMin,boundedInt(static_cast<int64_t>(info.nMax)-std::max<UINT>(info.nPage,1)+1)):0;
@@ -187,12 +207,22 @@ struct SlimScrollbars::Impl {
                 RECT outer{},inside{};GetWindowRect(list,&outer);GetClientRect(list,&inside);
                 const int extraW=std::max(0,static_cast<int>((outer.right-outer.left)-inside.right));
                 const int extraH=std::max(0,static_cast<int>((outer.bottom-outer.top)-inside.bottom));
-                const int desiredW=width+extraW,desiredH=height+extraH;
+                // Leave room for the editor caret at the end of a full line.
+                const bool noWrap = editor && (GetWindowLongPtrW(list, GWL_STYLE) & ES_AUTOHSCROLL);
+                const int desiredW=std::max(1,width-(editor?railSize():0))+extraW;
+                const int desiredH=std::max(1,height-(noWrap?railSize():0))+extraH;
                 POINT origin{0,0};ClientToScreen(clip,&origin);
                 if(outer.left==origin.x&&outer.top==origin.y&&outer.right-outer.left==desiredW&&outer.bottom-outer.top==desiredH)break;
                 SetWindowPos(list,HWND_BOTTOM,0,0,desiredW,desiredH,SWP_NOACTIVATE);
+                if (editor) {
+                    // Mask the native border even when our rail is hidden.
+                    RECT text{};
+                    GetClientRect(list, &text);
+                    HRGN region = CreateRectRgn(0, 0, text.right, text.bottom);
+                    if (region && !SetWindowRgn(list, region, TRUE)) DeleteObject(region);
+                }
             }
-            RECT header{};const HWND headerWindow=ListView_GetHeader(list);
+            RECT header{};const HWND headerWindow=editor ? nullptr : ListView_GetHeader(list);
             if(IsWindow(headerWindow)&&IsWindowVisible(headerWindow)){
                 GetWindowRect(headerWindow,&header);MapWindowPoints(HWND_DESKTOP,list,reinterpret_cast<POINT*>(&header),2);
                 bodyTop=std::clamp(static_cast<int>(header.bottom),0,height);
@@ -206,7 +236,10 @@ struct SlimScrollbars::Impl {
         if(!IsWindow(list))return;
         queryRail(rail);const int target=std::clamp(requested,rail.minimum,rail.maximum);
         scrolling=true;
-        if(rail.vertical){
+        if (editor) {
+            if (rail.vertical) SendMessageW(list, EM_LINESCROLL, 0, target - rail.position);
+            else SendMessageW(list, WM_HSCROLL, MAKEWPARAM(SB_THUMBPOSITION, target), 0);
+        } else if(rail.vertical){
             const int current=ListView_GetTopIndex(list);
             const int64_t pixels=(static_cast<int64_t>(target)-current)*rowHeight();
             ListView_Scroll(list,0,boundedInt(pixels));
@@ -276,6 +309,13 @@ struct SlimScrollbars::Impl {
         if (!SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0)) lines = 3;
         if (!lines) return;
         const int delta = GET_WHEEL_DELTA_WPARAM(value);
+        if (editor) {
+            auto& rail = (GET_KEYSTATE_WPARAM(value) & MK_SHIFT) ? horizontal : vertical;
+            queryRail(rail);
+            const int step = !rail.vertical ? scale(48) : lines == WHEEL_PAGESCROLL ? rail.page : boundedInt(lines);
+            scrollTo(rail, rail.position - MulDiv(delta, step, WHEEL_DELTA));
+            return;
+        }
         if (GET_KEYSTATE_WPARAM(value) & MK_SHIFT) {
             settleVisualPosition();
             ListView_Scroll(list, -MulDiv(delta, scale(48), WHEEL_DELTA), 0);
@@ -329,7 +369,7 @@ struct SlimScrollbars::Impl {
         }else{
             const int direction=coordinate<rail.thumbStart?-1:1;
             const int target=boundedInt(static_cast<int64_t>(rail.position)+direction*std::max(rail.page,1));
-            if(rail.vertical)smoothTo(target);else scrollTo(rail,target);
+            if(rail.vertical && !editor)smoothTo(target);else scrollTo(rail,target);
         }
     }
     void railMove(Rail& rail,int coordinate) {
@@ -344,6 +384,21 @@ struct SlimScrollbars::Impl {
     static LRESULT CALLBACK ListProc(HWND hwnd,UINT message,WPARAM wParam,LPARAM lParam,UINT_PTR,DWORD_PTR data) {
         auto* self=reinterpret_cast<Impl*>(data);
         if(message==WM_NCDESTROY){RemoveWindowSubclass(hwnd,ListProc,kSubclassId);if(self->list==hwnd)self->list=nullptr;return DefSubclassProc(hwnd,message,wParam,lParam);}
+        if (self->editor) {
+            if (message == WM_MOUSEWHEEL && (GET_KEYSTATE_WPARAM(wParam) & MK_SHIFT)) {
+                self->wheel(wParam);
+                return 0;
+            }
+            const auto result = DefSubclassProc(hwnd,message,wParam,lParam);
+            switch (message) {
+            case WM_SIZE: case WM_SETFONT: case WM_SETTEXT: case WM_CHAR: case WM_KEYDOWN:
+            case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: case WM_VSCROLL: case WM_HSCROLL:
+            case EM_LINESCROLL: case EM_SCROLL: case EM_SCROLLCARET: case EM_REPLACESEL:
+            case WM_CUT: case WM_PASTE: case WM_UNDO: case WM_CLEAR:
+                self->scheduleRefresh();
+            }
+            return result;
+        }
         if(message==WM_MOUSEWHEEL){self->wheel(wParam);return 0;}
         if(!self->scrolling){
             switch(message){
@@ -371,14 +426,18 @@ struct SlimScrollbars::Impl {
         if(message==WM_NCCREATE){self=static_cast<Impl*>(reinterpret_cast<CREATESTRUCTW*>(lParam)->lpCreateParams);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(self));}
         if(!self)return DefWindowProcW(hwnd,message,wParam,lParam);
         switch(message){
-        case WM_NOTIFY:case WM_COMMAND:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:
+        case WM_COMMAND:
+            if (self->editor && (HIWORD(wParam) == EN_CHANGE || HIWORD(wParam) == EN_VSCROLL ||
+                                 HIWORD(wParam) == EN_HSCROLL)) self->scheduleRefresh();
+            [[fallthrough]];
+        case WM_NOTIFY:case WM_CTLCOLOREDIT:case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:
             return IsWindow(self->parent)?SendMessageW(self->parent,message,wParam,lParam):0;
         case kRefreshMessage:self->refreshPosted=false;self->refresh();return 0;
         case WM_TIMER:if(wParam==kAnimationTimer){self->animationTick();return 0;}break;
         case WM_SIZE:self->scheduleRefresh();return 0;
         case WM_SETFOCUS:if(IsWindow(self->list))SetFocus(self->list);return 0;
         case WM_MOUSEWHEEL:self->wheel(wParam);return 0;
-        case WM_MOUSEHWHEEL:return SendMessageW(self->list,message,wParam,lParam);
+        case WM_MOUSEHWHEEL:if (self->editor) return 0; return SendMessageW(self->list,message,wParam,lParam);
         case WM_ERASEBKGND:return 1;
         case WM_PAINT:{PAINTSTRUCT ps{};HDC dc=BeginPaint(hwnd,&ps);RECT rect{};GetClientRect(hwnd,&rect);fill(dc,rect,ui::PANEL);EndPaint(hwnd,&ps);return 0;}
         case WM_DESTROY:self->cancelAnimation();return 0;
@@ -402,7 +461,7 @@ struct SlimScrollbars::Impl {
         case WM_CAPTURECHANGED:rail->dragging=false;InvalidateRect(hwnd,nullptr,FALSE);return 0;
         case WM_MOUSELEAVE:rail->hot=false;InvalidateRect(hwnd,nullptr,FALSE);return 0;
         case WM_MOUSEWHEEL:self->wheel(wParam);return 0;
-        case WM_MOUSEHWHEEL:return SendMessageW(self->list,message,wParam,lParam);
+        case WM_MOUSEHWHEEL:if (self->editor) return 0; return SendMessageW(self->list,message,wParam,lParam);
         case WM_NCDESTROY:rail->window=nullptr;break;
         default:break;
         }
@@ -427,6 +486,12 @@ struct SlimScrollbars::Impl {
 SlimScrollbars::SlimScrollbars():impl_(std::make_unique<Impl>()){}
 SlimScrollbars::~SlimScrollbars(){impl_->detach();}
 bool SlimScrollbars::attach(HWND list,HWND parent){return impl_->attach(list,parent);}
+bool SlimScrollbars::attachEditor(HWND edit,HWND parent){return impl_->attach(edit,parent,true);}
+void SlimScrollbars::scrollEditorTo(int firstLine, int left) {
+    if (!impl_->editor) return;
+    impl_->scrollTo(impl_->vertical,firstLine);
+    if (impl_->horizontal.visible) impl_->scrollTo(impl_->horizontal,left);
+}
 void SlimScrollbars::layout(const RECT& area,unsigned dpi){impl_->layout(area,dpi);}
 void SlimScrollbars::refresh(){impl_->refresh();}
 void SlimScrollbars::detach(){impl_->detach();}

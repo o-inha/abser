@@ -14,12 +14,14 @@ class PlayerView {
     void create(HWND owner, VideoPlayer& player);
     void hide();
     void toggle();
+    void setAlwaysOnTop(bool enabled);
     void place(RECT box, RECT clip, RECT picture, bool docked, bool synced, int maxHeight, UINT dpi);
     void tick(const AudioSnapshot& state);
     bool enlarged() const { return expanded; }
     HWND surface{};
     std::function<void()> sizeChanged;
     std::function<HWND()> browser;
+    std::function<void(POINT)> fileMenu;
     std::function<void(HWND, POINT)> filePress;
     std::function<bool(HWND, UINT, WPARAM, LPARAM)> fileMouse;
 

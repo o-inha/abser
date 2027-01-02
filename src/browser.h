@@ -8,18 +8,26 @@ namespace abser {
 struct CategoryFilter {
     int solo = -1;
     uint16_t previous = kAllCategories;
-    void click(Settings& settings, int category, bool modified) {
-        const auto bit = static_cast<uint16_t>(1u << category);
-        if (!modified) {
-            settings.categoryMask ^= bit;
+    void click(Settings& settings, int category, bool shift) {
+        if (category < 0 || category >= int(kCategoryCount)) return;
+        auto& mask = settings.categoryMask;
+        if (category == 0) {
+            mask = mask == kAllCategories ? 0 : kAllCategories;
             solo = -1;
-        } else if (solo == category) {
-            settings.categoryMask = previous;
+            return;
+        }
+        const auto bit = static_cast<uint16_t>(1u << category);
+        if (shift) {
+            mask ^= bit;
+            solo = -1;
+        } else if (mask == bit) {
+            // A single colour can also come from Shift-clicks or an older
+            // saved filter. In that case there is no previous solo to undo.
+            mask = solo == category && previous != bit ? previous : kAllCategories;
             solo = -1;
         } else {
-            if (solo < 0)
-                previous = settings.categoryMask;
-            settings.categoryMask = bit;
+            if (solo < 0) previous = mask;
+            mask = bit;
             solo = category;
         }
     }
@@ -52,7 +60,7 @@ inline void moveColumn(Settings& s, const std::vector<SortColumn>& visible, int 
 }
 
 inline bool matches(const FileEntry& file, const Settings& settings, const std::wstring& foldedQuery) {
-    return (file.directory || !settings.categories() || (settings.categoryMask & (1u << file.category))) &&
+    return (file.directory || !settings.categories() || categoryVisible(file.category, settings.categoryMask)) &&
            (foldedQuery.size() < 2 || file.searchName.find(foldedQuery) != std::wstring::npos);
 }
 
@@ -61,6 +69,19 @@ inline int gridColumns(int clientWidth, int target, int maximum, int chosen) {
     if (chosen <= 1)
         return automatic;
     return std::max(chosen, (clientWidth + maximum - 1) / maximum);
+}
+
+// Split only for display. Keep the original path for opening and removing
+// entries, including UNC shares and folders saved with a trailing slash.
+struct LocationLabel {
+    std::wstring name, parent;
+};
+inline LocationLabel locationLabel(const std::wstring& path) {
+    const auto end = path.find_last_not_of(L"\\/");
+    if (end == path.npos || path[end] == L':') return {path, {}};
+    const auto slash = path.find_last_of(L"\\/", end);
+    if (slash == path.npos) return {path.substr(0, end + 1), {}};
+    return {path.substr(slash + 1, end - slash), path.substr(0, slash + 1)};
 }
 
 // Truncation measures actual rendered pixels. Preserve UTF-16 pairs at cuts.

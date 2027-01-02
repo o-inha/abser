@@ -3,6 +3,9 @@
 #include <cmath>
 #include <iostream>
 #include <objbase.h>
+#include <wincodec.h>
+#include <wrl/client.h>
+#include <vector>
 
 using namespace abser;
 namespace {
@@ -34,6 +37,21 @@ void waitPlayback(VideoPlayer& player) {
     }
     throw std::runtime_error("Windows did not start video");
 }
+std::vector<BYTE> pausedPixels(VideoPlayer& player) {
+    Microsoft::WRL::ComPtr<IWICBitmap> bitmap;
+    const HRESULT hr = player.pausedFrame(&bitmap);
+    if (hr != S_OK || !bitmap) {
+        std::cerr << "Paused frame HRESULT 0x" << std::hex << unsigned(hr) << std::endl;
+        throw std::runtime_error("Paused frame was unavailable");
+    }
+    UINT width = 0, height = 0;
+    if (FAILED(bitmap->GetSize(&width, &height)) || width != 160 || height != 90)
+        throw std::runtime_error("Captured frame did not have the source dimensions");
+    std::vector<BYTE> pixels(width * height * 4);
+    if (FAILED(bitmap->CopyPixels(nullptr, width * 4, UINT(pixels.size()), pixels.data())))
+        throw std::runtime_error("Could not read the paused frame");
+    return pixels;
+}
 void run(HWND surface, const std::filesystem::path& path) {
     VideoPlayer player;
     player.play(surface, path.wstring(), .45f);
@@ -46,12 +64,22 @@ void run(HWND surface, const std::filesystem::path& path) {
     auto second = player.snapshot();
     if (second.state != AudioState::Paused || std::abs(second.positionSeconds - first.positionSeconds) > .1)
         throw std::runtime_error("Paused video advanced");
+    const auto initial = pausedPixels(player);
+    if (pausedPixels(player) != initial) throw std::runtime_error("Repeat capture changed the frame");
     player.seek(2.5);
     pump(320);
     second = player.snapshot();
     if (second.state != AudioState::Paused || std::abs(second.positionSeconds - 2.5) > .15)
         throw std::runtime_error("Paused seek did not keep the requested position");
+    const auto sought = pausedPixels(player);
+    if (sought == initial) throw std::runtime_error("Captured a stale frame after seeking");
+    // The marker spans x=64..75 at 2.5 seconds and only the upper part of
+    // the picture. Reject blank, upside-down and incorrectly cropped stills.
+    if (sought[(20 * 160 + 69) * 4 + 2] < 180 || sought[(70 * 160 + 69) * 4 + 2] > 100)
+        throw std::runtime_error("Paused frame marker not at the expected location");
     player.togglePause();
+    Microsoft::WRL::ComPtr<IWICBitmap> disallowed;
+    if (SUCCEEDED(player.pausedFrame(&disallowed))) throw std::runtime_error("Captured during playback");
     player.setVolume(.2f);
     pump(250);
     if (player.snapshot().positionSeconds <= second.positionSeconds)

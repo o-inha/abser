@@ -2,6 +2,8 @@
 #include "audio.h"
 #include <windows.h>
 
+struct IWICBitmap;
+
 namespace abser {
 // A single asynchronous Windows playback engine, separate from the audio
 // audition device. No media libraries are loaded until video is requested.
@@ -21,6 +23,7 @@ class VideoPlayer {
     AudioSnapshot snapshot();
     double aspect() const;
     bool frameReady() const;
+    HRESULT pausedFrame(IWICBitmap** image) const;
 
   private:
     struct Impl;

@@ -1,6 +1,7 @@
 #pragma once
 #include <windows.h>
 #include <cstdint>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,13 +24,17 @@ class AnimatedThumbnails {
     ~AnimatedThumbnails();
     AnimatedThumbnails(const AnimatedThumbnails&) = delete;
     AnimatedThumbnails& operator=(const AnimatedThumbnails&) = delete;
+    void setCacheFolder(std::filesystem::path folder);
     void cancel();
+    bool setScrolling(bool moving);
+    bool hasResults() const;
     bool extracting() const;
     void setPaused(bool paused, ULONGLONG now);
     bool paused() const;
-    void clear();
+    void clear(const std::filesystem::path& scope = {});
     // Return the visible paths whose displayed frame changed.
-    std::vector<std::wstring> update(const std::vector<AnimationRequest>& visible, bool allowExtraction, ULONGLONG now);
+    std::vector<std::wstring> update(const std::vector<AnimationRequest>& visible, bool allowExtraction,
+                                     ULONGLONG now, bool startNew = true);
     HBITMAP image(const AnimationRequest& request) const;
   private:
     struct Impl;

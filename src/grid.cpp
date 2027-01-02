@@ -7,10 +7,11 @@
 namespace abser {
 using namespace ui;
 ThumbnailCaption thumbnailCaption(HDC dc, const FileEntry& file, const Settings& s,
-                                  int width, UINT dpi, HFONT font, HFONT smallFont) {
+                                  RECT label, UINT dpi, HFONT font, HFONT smallFont) {
     auto scale = [dpi](int n) { return MulDiv(n, dpi, 96); };
     ThumbnailCaption result;
-    result.nameHeight = scale(17);
+    SelectObject(dc, smallFont);
+    if (s.showResolution) result.resolution = file.pixels.label();
     if (s.video() && file.duration >= 0 && std::isfinite(file.duration)) {
         auto seconds = static_cast<long long>(std::round(file.duration));
         wchar_t value[64]{};
@@ -19,18 +20,37 @@ ThumbnailCaption thumbnailCaption(HDC dc, const FileEntry& file, const Settings&
         else
             swprintf(value, 64, L"%lld:%02lld", seconds / 60, seconds % 60);
         result.duration = value;
-        SelectObject(dc, smallFont);
-        result.durationWidth = measure(dc, result.duration);
     }
+    const int durationWidth = measure(dc, result.duration);
+    const int resolutionWidth = measure(dc, result.resolution);
     SelectObject(dc, font);
-    result.durationSecond = !result.duration.empty() &&
-        measure(dc, file.name) + result.durationWidth + scale(8) > width;
-    if (!s.truncate) {
-        RECT bounds{0, 0, std::max(1, width), 0};
+    // Keep duration above resolution. With resolution switched off the date
+    // row remains available for a long filename's duration, as before.
+    const bool durationBelow = s.showDate && !s.showResolution && durationWidth &&
+                               measure(dc, file.name) + durationWidth + scale(8) > label.right - label.left;
+    auto reserve = [&](RECT& row, int width, int gap) {
+        if (!width) return RECT{};
+        RECT box{std::max(row.left, row.right - width), row.top, row.right, row.bottom};
+        row.right = std::max(row.left, box.left - scale(gap));
+        return box;
+    };
+    result.name = {label.left, label.top, label.right, label.top + scale(17)};
+    if (!durationBelow)
+        result.durationBox = reserve(result.name, durationWidth, !s.showDate && resolutionWidth ? 5 : 8);
+    if (!s.showDate)
+        result.resolutionBox = reserve(result.name, resolutionWidth, 8);
+    if (!s.truncate && result.name.right > result.name.left) {
+        RECT bounds = result.name;
         DrawTextW(dc, file.name.c_str(), -1, &bounds, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
-        result.nameHeight = std::max(result.nameHeight, int(bounds.bottom));
+        result.name.bottom = std::max(result.name.bottom, bounds.bottom);
     }
-    result.height = result.nameHeight + ((s.showDate || result.durationSecond) ? scale(16) : 0);
+    result.height = result.name.bottom - label.top;
+    if (s.showDate) {
+        result.date = {label.left, result.name.bottom, label.right, result.name.bottom + scale(16)};
+        result.height += scale(16);
+        if (durationBelow) result.durationBox = reserve(result.date, durationWidth, 8);
+        else result.resolutionBox = reserve(result.date, resolutionWidth, 8);
+    }
     return result;
 }
 void Grid::create(HWND owner, int id) {
@@ -157,7 +177,7 @@ void Grid::layout(RECT area, int scaleDpi, HFONT font, HFONT smallFont, const Se
     tops.clear();
     // The common single-line case is constant-time even for large folders.
     // With wrapping, every cell in a row shares its tallest caption.
-    const bool measureCaptions = !s.truncate || s.video();
+    const bool measureCaptions = !s.truncate;
     if ((!starts.empty() || measureCaptions) && rows) {
         HDC dc = measureCaptions ? GetDC(window) : nullptr;
         HGDIOBJ old = dc ? SelectObject(dc, font) : nullptr;
@@ -174,8 +194,8 @@ void Grid::layout(RECT area, int scaleDpi, HFONT font, HFONT smallFont, const Se
                     const auto* f = entry(i);
                     if (!f) continue;
                     const int col = i - firstIn(row), content = width - 2 * scale(5) - (f->parent ? scale(6) : 0);
-                    const int cellWidth = (col + 1) * content / across - col * content / across - 2 * scale(7);
-                    auto cap = thumbnailCaption(dc, *f, s, std::max(1, cellWidth - (categories ? scale(19) : 0)),
+                    const int cellWidth = (col + 1) * content / across - col * content / across - 2 * (scale(5) + scale(2));
+                    auto cap = thumbnailCaption(dc, *f, s, {0, 0, std::max(1, cellWidth - (categories ? scale(19) : 0)), 0},
                                                 dpi, font, smallFont);
                     tallest = std::max(tallest, previewHeight + cap.height + scale(17));
                 }
@@ -208,6 +228,7 @@ void Grid::setViewportHeight(int pixels) {
 void Grid::scroll(int to, bool animate, bool notify) {
     goal = std::clamp(to, 0, maxOffset());
     if (animate && goal != offset) {
+        if (motionStarted) motionStarted();
         started = GetTickCount64();
         from = offset;
         SetTimer(window, 1, 15, nullptr);
@@ -308,6 +329,7 @@ LRESULT CALLBACK Grid::proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             auto bar = g->thumb();
             if (point.y >= bar.top && point.y < bar.bottom) {
                 g->drag = point.y - bar.top;
+                if (g->motionStarted) g->motionStarted();
                 SetCapture(hwnd);
             } else
                 g->scroll(g->offset + (point.y < bar.top ? -g->height : g->height), true);

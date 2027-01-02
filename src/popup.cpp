@@ -8,12 +8,15 @@
 
 namespace abser {
 using namespace ui;
+constexpr UINT_PTR reorderTimer = 1;
 void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT smallFont, POINT origin, int w,
-                 std::function<Items()> options, Action act, int bottomPadding) {
+                 std::function<Items()> options, Action act, Style style, HWND edit) {
     close(false);
     previous = restore;
+    anchorEdit = edit;
     dpi = scaleDpi;
-    padding = scale(bottomPadding);
+    compact = style == Style::Menu;
+    padding = scale(compact ? 4 : style == Style::Settings ? 7 : 0);
     font = mainFont;
     captionFont = smallFont;
     width = w;
@@ -48,9 +51,18 @@ void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT 
     // Suppress Windows 11's automatic contrast-colour border.
     const COLORREF none = 0xfffffffe;
     DwmSetWindowAttribute(window, 34, &none, sizeof(none));
+    if (anchorEdit) {
+        LOGFONTW spec{};
+        if (GetObjectW(font, sizeof(spec), &spec)) {
+            spec.lfWeight = FW_BOLD;
+            locationFont = CreateFontIndirectW(&spec);
+        }
+    }
     refresh();
-    ShowWindow(window, SW_SHOW);
-    SetFocus(window);
+    // An editable dropdown must leave both keyboard focus and the native
+    // mouse capture with the edit during text selection and double-clicks.
+    ShowWindow(window, anchorEdit ? SW_SHOWNOACTIVATE : SW_SHOW);
+    if (!anchorEdit) SetFocus(window);
     for (size_t i = 0; i < editors.size(); ++i) {
         if (editors[i] && items[i].kind == Option::Rename) {
             SetFocus(editors[i]);
@@ -60,12 +72,19 @@ void Popup::show(HWND owner, HWND restore, UINT scaleDpi, HFONT mainFont, HFONT 
     }
     UpdateWindow(window);
 }
+void Popup::focusFirst() {
+    if (!window || items.empty()) return;
+    SetFocus(window);
+    hot = -1; // Start at the first command even after mouse hover or scrolling.
+    move(1);
+}
 void Popup::close(bool focus, bool commit) {
     if (!window)
         return;
     if (commit)
         for (int i = 0; i < int(editors.size()); ++i)
             if (editors[i]) commitEditor(i);
+    cancelReorder();
     HWND hwnd = window;
     window = nullptr;
     editors.clear();
@@ -85,12 +104,15 @@ void Popup::refresh() {
     width = std::min(width, static_cast<int>(work.right - work.left));
     // Measure wrapped help in the active font. Painting, navigation and hit
     // testing all use the same offsets, including at fractional DPI scales.
-    rowOffsets.assign(1, 0);
+    rowOffsets.assign(1, compact ? padding : 0);
     HDC dc = GetDC(window);
     auto previousFont = SelectObject(dc, captionFont);
     bool paragraphs = false;
     for (const auto& item : items) {
         int h = rowHeight() * item.lines;
+        if (item.kind == Option::Separator) h = 2 * sectionGap();
+        if (item.kind == Option::Title && (anchorEdit || (!compact && rowOffsets.size() > 1)))
+            h = 2 * sectionGap() + scale(20);
         if (item.kind == Option::Hint) {
             RECT bounds{0, 0, width - 2 * scale(11), 0};
             int needed = DrawTextW(dc, item.label.c_str(), -1, &bounds,
@@ -107,7 +129,16 @@ void Popup::refresh() {
     height = std::min({content, limit, int(work.bottom - work.top) - scale(12)});
     int x = std::clamp<int>(anchor.x, work.left, work.right - width);
     int y = anchor.y;
-    if (y + height > work.bottom && y - height - scale(28) >= work.top)
+    if (anchorEdit) {
+        // Never let a long history cover the field or intercept the next click.
+        RECT field{};
+        GetWindowRect(anchorEdit, &field);
+        const int above = field.top - scale(7) - work.top;
+        const int below = work.bottom - y;
+        const bool flip = height > below && above > below;
+        height = std::min(height, std::max(1, flip ? above : below));
+        if (flip) y = work.top + above - height;
+    } else if (y + height > work.bottom && y - height - scale(28) >= work.top)
         y -= height + scale(28);
     y = std::clamp<int>(y, work.top, work.bottom - height);
     offset = std::clamp(offset, 0, content - height);
@@ -211,7 +242,7 @@ LRESULT CALLBACK Popup::editorProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT
     return DefSubclassProc(hwnd, msg, w, l);
 }
 int Popup::indexAt(int y) const {
-    if (y < 0 || y >= height)
+    if (y < 0 || y >= height || y + offset < rowTop(0))
         return -1;
     int i = 0;
     while (i < int(items.size()) && rowTop(i + 1) <= offset + y) ++i;
@@ -222,6 +253,84 @@ int Popup::indexAt(int y) const {
         return -1;
     return i;
 }
+Option::LocationAction Popup::locationAction(const Option& item, int x) const {
+    if (x >= trashLeft()) return Option::RemoveLocation;
+    if (item.kind == Option::RecentLocation && x >= starLeft()) return Option::SaveLocation;
+    return Option::OpenLocation;
+}
+
+POINT Popup::pointer() const {
+    POINT pt{};
+    GetCursorPos(&pt);
+    ScreenToClient(window, &pt);
+    return pt;
+}
+
+void Popup::hoverAt(POINT pt) {
+    mouseX = pt.x;
+    hot = pt.x >= 0 && pt.x < width ? indexAt(pt.y) : -1;
+    if (reorderFrom >= 0 && hot >= 0 && items[hot].kind != Option::SavedLocation) hot = -1;
+    if (anchorEdit && (reorderFrom >= 0 || (hot >= 0 && GetCapture() == nullptr))) {
+        const bool grip = hot >= 0 && items[hot].kind == Option::SavedLocation && GetKeyState(VK_SHIFT) < 0;
+        SetCursor(LoadCursorW(nullptr, grip ? IDC_SIZENS : reorderFrom >= 0 ? IDC_NO : IDC_ARROW));
+    }
+    InvalidateRect(window, nullptr, FALSE);
+}
+
+// Shift can change without any mouse movement, and the edit or the popup
+// can have focus. Observe the modifier without taking it away from the edit.
+bool Popup::locationKey(const MSG& msg) {
+    if (msg.message != WM_KEYDOWN && msg.message != WM_KEYUP) return false;
+    if (msg.wParam == VK_SHIFT) {
+        if (GetKeyState(VK_SHIFT) >= 0) cancelReorder();
+        if (mouseX >= 0 || reorderFrom >= 0) hoverAt(pointer());
+        return false;
+    }
+    if (reorderFrom < 0) return false;
+    if (msg.wParam == VK_ESCAPE) cancelReorder();
+    return true;
+}
+
+void Popup::cancelReorder() {
+    if (reorderFrom < 0) return;
+    reorderFrom = pressed = -1;
+    KillTimer(window, reorderTimer);
+    if (GetCapture() == window) ReleaseCapture();
+    hoverAt(pointer());
+}
+
+void Popup::dropSaved(POINT pt) {
+    hoverAt(pt);
+    const int from = reorderFrom, target = hot;
+    cancelReorder();
+    if (target < 0 || from == target || GetKeyState(VK_SHIFT) >= 0) return;
+    auto item = items[from];
+    item.value = items[target].id;
+    if (action(item, Option::MoveLocation) && window) {
+        refresh();
+        hoverAt(pointer());
+    }
+}
+
+void Popup::scrollDrag() {
+    const auto pt = pointer();
+    if (pt.x < 0 || pt.x >= width || pt.y < 0 || pt.y >= height) return;
+    if (std::abs(pt.y - dragStartY) < GetSystemMetrics(SM_CYDRAG)) return;
+    // Keep the first and last saved rows reachable. Holding at the bottom
+    // must not carry the insertion line on into Recent.
+    if (pt.y < rowHeight()) {
+        const int first = reorderFrom - items[reorderFrom].id;
+        if (offset <= rowTop(first)) return;
+        offset = std::max(rowTop(first), offset - rowHeight());
+    } else if (pt.y >= height - rowHeight()) {
+        int end = reorderFrom + 1;
+        while (end < int(items.size()) && items[end].kind == Option::SavedLocation) ++end;
+        if (offset + height >= rowTop(end)) return;
+        offset = std::min(rowTop(end) - height, offset + rowHeight());
+    } else return;
+    hoverAt(pt);
+}
+
 void Popup::choose(int x, bool keyboard, int direction) {
     if (hot < 0 || hot >= static_cast<int>(items.size()))
         return;
@@ -267,7 +376,7 @@ void Popup::choose(int x, bool keyboard, int direction) {
             value = chosen - 1;
         }
     } else if (item.kind == Option::Pair) {
-        const int bit = keyboard ? (direction > 0 ? 2 : 1) : (x >= width / 2 ? 2 : 1);
+        const int bit = keyboard ? (direction > 0 ? 2 : 1) : (x >= pairSplit() ? 2 : 1);
         value = item.value ^ bit;
     } else if (item.kind == Option::Choice) {
         int count = static_cast<int>(item.choices.size());
@@ -276,13 +385,15 @@ void Popup::choose(int x, bool keyboard, int direction) {
         const int w = std::max(1, width - scale(9) - start);
         value = keyboard ? (item.value + (direction ? direction : 1) + count) % count
                          : std::clamp((x - start) * count / w, 0, count - 1);
-    } else if (item.kind == Option::Location)
-        value = (!keyboard && x >= width - scale(30)) ? 1 : 0;
+    } else if (item.location()) {
+        value = keyboard ? Option::OpenLocation : locationAction(item, x);
+        if (value == Option::SaveLocation && item.value) return;
+    }
     if (action(item, value)) {
         if (window)
             refresh();
-        if (hot >= static_cast<int>(items.size()))
-            hot = -1;
+        if (window && anchorEdit && mouseX >= 0) hoverAt(pointer());
+        else if (hot >= static_cast<int>(items.size())) hot = -1;
     } else
         close();
 }
@@ -309,14 +420,24 @@ void Popup::paint(HDC dc) {
         if (top + h <= 0) continue;
         RECT row{0, top, width, top + h}, label{p, top, width - p, top + h};
         bool hover = i == hot;
-        COLORREF back = hover ? HOVER : SURFACE;
+        COLORREF back = i == reorderFrom ? SELECTED : hover ? HOVER : SURFACE;
         fill(dc, row, back);
         SelectObject(dc, font);
         auto ink = item.disabled ? MUTED : TEXT;
         switch (item.kind) {
+        case Option::Separator:
+            line(dc, p, top + sectionGap(), width - p, top + sectionGap(), LINE);
+            break;
+        case Option::RemoveCategory:
         case Option::RenameFile:
-            if (i) line(dc, p, top, width - p, top, LINE);
+        case Option::CopyFrame:
+        case Option::SaveFrame:
+        case Option::CopyMedia:
+        case Option::CopyFilename:
+        case Option::CopyPath:
             textDraw(dc, item.label, label, ink);
+            if (item.kind == Option::CopyMedia)
+                textDraw(dc, L"Ctrl+C", label, MUTED, DT_SINGLELINE | DT_VCENTER | DT_RIGHT);
             break;
         case Option::Command:
             icon(dc,
@@ -332,8 +453,11 @@ void Popup::paint(HDC dc) {
         case Option::Title:
         case Option::Hint:
             SelectObject(dc, captionFont);
-            if (i && item.kind == Option::Title)
-                line(dc, p, top, width - p, top, LINE);
+            if (i && item.kind == Option::Title) {
+                const int gap = anchorEdit || !compact ? sectionGap() : 0;
+                line(dc, p, top + gap, width - p, top + gap, LINE);
+                label.top += 2 * gap;
+            }
             if (item.kind == Option::Hint && (h > rowHeight() || measure(dc, item.label) > label.right - label.left))
                 textDraw(dc, item.label, label, MUTED, DT_LEFT | DT_TOP | DT_WORDBREAK | DT_NOPREFIX);
             else
@@ -363,13 +487,13 @@ void Popup::paint(HDC dc) {
         }
         case Option::Pair: {
             for (int j = 0; j < 2; ++j) {
-                int left = p + j * width / 2;
+                int left = j ? pairSplit() + scale(5) : p;
                 RECT box{left, top + scale(7), left + scale(14), top + scale(21)};
                 bool checked = (item.value & (1 << j)) != 0;
                 fill(dc, box, checked ? ACCENT : OUTLINE);
                 if (checked) icon(dc, box, Icon::Done, BG, scale(12));
                 else { InflateRect(&box, -scale(1), -scale(1)); fill(dc, box, back); }
-                RECT caption{left + scale(21), top, (j + 1) * width / 2 - scale(3), top + h};
+                RECT caption{left + scale(21), top, (j ? width - p : pairSplit() - scale(2)), top + h};
                 textDraw(dc, item.choices[j], caption, TEXT);
             }
             break;
@@ -403,7 +527,8 @@ void Popup::paint(HDC dc) {
                 fill(dc, {width - scale(79), top + scale(3), width - scale(29), top + scale(25)}, BG);
                 textDraw(dc, tr::seconds(), {width - scale(25), top, width - p, top + h}, MUTED);
             }
-            RECT box{p, top + scale(7), p + scale(14), top + scale(21)};
+            const int boxTop = top + (h - scale(14)) / 2;
+            RECT box{p, boxTop, p + scale(14), boxTop + scale(14)};
             fill(dc, box, checked ? (item.disabled ? MUTED : ACCENT) : OUTLINE);
             if (checked)
                 icon(dc, box, Icon::Done, BG, scale(12));
@@ -433,24 +558,52 @@ void Popup::paint(HDC dc) {
             break;
         case Option::Color:
             label.right -= scale(21);
-            swatch(dc, {p, top + scale(7), p + scale(14), top + scale(21)}, item.id);
+            swatch(dc, {p, top + (h - scale(14)) / 2, p + scale(14), top + (h - scale(14)) / 2 + scale(14)}, item.id);
             label.left += scale(23);
             textDraw(dc, item.label, label, ink);
             if (item.value)
                 icon(dc, {width - scale(32), top, width, top + h}, Icon::Done, ACCENT, scale(15));
             break;
-        case Option::Location: {
-            auto display =
-                abbreviate(item.label, label.right - label.left, [&](const auto& t) { return measure(dc, t); }, true);
-            textDraw(dc, display, label, ink);
-            if (hover) {
-                RECT remove{width - scale(30), top, width, top + h};
-                fill(dc, remove, back);
-                icon(dc, remove, Icon::Trash, mouseX >= remove.left ? COLORS[1] : TEXT, scale(16));
+        case Option::SavedLocation:
+        case Option::RecentLocation: {
+            // Lay out the entire path once. Hover controls paint over its tail.
+            const auto parts = locationLabel(item.label);
+            const int available = label.right - label.left;
+            const auto pixels = [dc](const auto& s) { return measure(dc, s); };
+            const std::wstring separator = L" - ";
+            const int gap = pixels(separator);
+            const int reserve = parts.parent.empty() ? 0 : gap + std::min(available / 3, pixels(parts.parent));
+            if (locationFont) SelectObject(dc, locationFont);
+            const auto name = abbreviate(parts.name, available - reserve, pixels);
+            textDraw(dc, name, label, LOCATION_NAME);
+            label.left += pixels(name);
+            SelectObject(dc, font);
+            if (!parts.parent.empty()) {
+                const auto parent = abbreviate(parts.parent, label.right - label.left - gap, pixels, true);
+                textDraw(dc, separator + parent, label, MUTED);
+            }
+            if ((hover && mouseX >= 0) || i == reorderFrom) {
+                const bool recent = item.kind == Option::RecentLocation;
+                const bool reorder = !recent && (reorderFrom >= 0 || GetKeyState(VK_SHIFT) < 0);
+                RECT last{trashLeft(), top, width, top + h};
+                fill(dc, last, back);
+                icon(dc, last, reorder ? Icon::Grip : Icon::Trash,
+                     reorder ? LOCATION_NAME : mouseX >= last.left ? COLORS[1] : TEXT, scale(16));
+                if (recent) {
+                    RECT star{starLeft(), top, last.left, top + h};
+                    fill(dc, star, back);
+                    const bool overStar = mouseX >= star.left && mouseX < star.right;
+                    icon(dc, star, item.value ? Icon::StarFilled : Icon::Star,
+                         item.value || overStar ? ACCENT : TEXT, scale(16));
+                }
             }
             break;
         }
         }
+    }
+    if (reorderFrom >= 0 && hot >= 0 && hot != reorderFrom) {
+        const int y = rowTop(hot + (hot > reorderFrom ? 1 : 0)) - offset;
+        fill(dc, {p, y - scale(1), width - p, y + scale(1)}, ACCENT);
     }
     const int content = contentHeight();
     if (content > height) {
@@ -469,8 +622,15 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         return DefWindowProcW(hwnd, msg, w, l);
     switch (msg) {
     case WM_NCDESTROY:
+        if (p->locationFont) {
+            DeleteObject(p->locationFont);
+            p->locationFont = nullptr;
+        }
         if (p->window == hwnd)
             p->window = nullptr;
+        break;
+    case WM_MOUSEACTIVATE:
+        if (p->anchorEdit) return MA_NOACTIVATE;
         break;
     case WM_ACTIVATE:
         if (LOWORD(w) == WA_INACTIVE)
@@ -502,13 +662,11 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         }
         TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, hwnd, 0};
         TrackMouseEvent(&track);
-        p->hot = p->indexAt(GET_Y_LPARAM(l));
-        p->mouseX = GET_X_LPARAM(l);
-        InvalidateRect(hwnd, nullptr, FALSE);
+        p->hoverAt({GET_X_LPARAM(l), GET_Y_LPARAM(l)});
         return 0;
     }
     case WM_MOUSELEAVE:
-        p->hot = -1;
+        p->mouseX = p->hot = -1;
         if (!p->dragging) p->pressed = -1;
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -523,6 +681,21 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             }
         }
         p->pressed = p->indexAt(GET_Y_LPARAM(l));
+        if (p->pressed >= 0 && p->items[p->pressed].location()) {
+            const auto& item = p->items[p->pressed];
+            if (item.kind == Option::SavedLocation && (w & MK_SHIFT)) {
+                // Capture the entire row, including the usual delete hit area.
+                // A cancelled drag must never fall through to a normal click.
+                p->reorderFrom = p->pressed;
+                p->dragStartY = GET_Y_LPARAM(l);
+                p->pressed = -1;
+                SetCapture(hwnd);
+                if (p->contentHeight() > p->height) SetTimer(hwnd, reorderTimer, 100, nullptr);
+                p->hoverAt({GET_X_LPARAM(l), GET_Y_LPARAM(l)});
+                return 0;
+            }
+            p->pressedAction = p->locationAction(item, GET_X_LPARAM(l));
+        }
         if (p->pressed >= 0 && p->items[p->pressed].kind == Option::Height &&
             GET_X_LPARAM(l) < p->width - p->scale(83)) {
             p->dragging = true;
@@ -530,10 +703,21 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             p->dragHeight(GET_X_LPARAM(l));
         }
         return 0;
+    case WM_TIMER:
+        if (w == reorderTimer && p->reorderFrom >= 0) p->scrollDrag();
+        return 0;
+    case WM_CANCELMODE:
+        p->cancelReorder();
+        break;
     case WM_CAPTURECHANGED:
+        p->cancelReorder();
         p->dragging = false;
         return 0;
-    case WM_LBUTTONUP:
+    case WM_LBUTTONUP: {
+        if (p->reorderFrom >= 0) {
+            p->dropSaved({GET_X_LPARAM(l), GET_Y_LPARAM(l)});
+            return 0;
+        }
         if (p->dragging) {
             p->dragHeight(GET_X_LPARAM(l));
             p->pressed = -1;
@@ -541,25 +725,37 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
             return 0;
         }
         p->hot = p->indexAt(GET_Y_LPARAM(l));
-        if (p->hot != p->pressed) {
-            p->pressed = -1;
-            return 0;
-        }
+        const int down = p->pressed;
         p->pressed = -1;
+        if (p->hot < 0 || p->hot != down) return 0;
+        const auto& item = p->items[p->hot];
+        if (item.location() && (p->locationAction(item, GET_X_LPARAM(l)) != p->pressedAction ||
+                               (item.kind == Option::SavedLocation && (w & MK_SHIFT)))) return 0;
         p->choose(GET_X_LPARAM(l));
         return 0;
+    }
     case WM_MOUSEWHEEL:
         p->offset = std::clamp(p->offset - MulDiv(GET_WHEEL_DELTA_WPARAM(w), p->rowHeight() * 3, WHEEL_DELTA),
                                0,
                                std::max(0, p->contentHeight() - p->height));
         p->hot = -1;
+        if (p->anchorEdit) p->hoverAt(p->pointer());
         p->layoutEditors();
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     case WM_KEYDOWN:
-        if (w == VK_ESCAPE || w == VK_TAB)
+        if (w == VK_ESCAPE || w == VK_TAB) {
+            if (p->anchorEdit) p->restoreTo(p->anchorEdit);
             p->close(true, w != VK_ESCAPE);
-        else if (w == VK_UP || w == VK_DOWN)
+        } else if (w == 'C' && GetKeyState(VK_CONTROL) < 0) {
+            for (int i = 0; i < int(p->items.size()); ++i) {
+                if (p->items[i].kind == Option::CopyMedia) {
+                    p->hot = i;
+                    p->choose(0, true);
+                    break;
+                }
+            }
+        } else if (w == VK_UP || w == VK_DOWN)
             p->move(w == VK_UP ? -1 : 1);
         else if (w == VK_RETURN || w == VK_SPACE)
             p->choose(0, true);
@@ -568,7 +764,7 @@ LRESULT CALLBACK Popup::proc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
                   p->items[p->hot].kind == Option::Dropdown || p->items[p->hot].kind == Option::Delay ||
                   p->items[p->hot].kind == Option::Pair))
             p->choose(0, true, w == VK_LEFT ? -1 : 1);
-        else if (w == VK_DELETE && p->hot >= 0 && p->items[p->hot].kind == Option::Location)
+        else if (w == VK_DELETE && p->hot >= 0 && p->items[p->hot].location())
             p->choose(p->width);
         return 0;
     }
