@@ -44,7 +44,7 @@ bool saveDuration(const Path& file, double seconds);
 PixelSize readPixels(const Path& file);
 bool savePixels(const Path& file, PixelSize size);
 bool save(const Path& file, HBITMAP image);
-void trim(const Path& folder, uintmax_t limit = 256ull << 20);
+void trim(const Path& folder, uintmax_t limit = 2ull << 30);
 struct CacheInfo {
     uintmax_t bytes = 0;
     bool ok = true;

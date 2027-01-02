@@ -73,6 +73,30 @@ int main() {
             if (auto h = restarted.image(request)) restored.insert(h);
         }
         if (restored.size() != 5) throw std::runtime_error("Disk cache lost animation frames");
+        // Scroll over more than the previous 32-video limit, with fresh
+        // decoding still forbidden. Returning to the first clip is a RAM hit.
+        const auto sheet = thumb::cacheFile(cache, request.path).replace_extension(L".frames");
+        const auto media = cache / "fixtures";
+        std::filesystem::create_directories(media);
+        std::vector<AnimationRequest> page;
+        for (int i = 1; i <= 36; ++i) {
+            const auto clip = media / (std::to_wstring(i) + L".mp4");
+            std::filesystem::copy_file(path, clip);
+            std::filesystem::copy_file(sheet, thumb::cacheFile(cache, clip.wstring()).replace_extension(L".frames"));
+            page.push_back({clip.wstring(), request.size, 1});
+            if (i % 12) continue;
+            const auto deadline = GetTickCount64() + 3000;
+            while (!restarted.image(page.back()) && GetTickCount64() < deadline) {
+                restarted.update(page, false, lookup + 3000 + i, false);
+                Sleep(10);
+            }
+            for (const auto& clipRequest : page)
+                if (!restarted.image(clipRequest)) throw std::runtime_error("Missed cached animation after a scroll");
+            page.clear();
+        }
+        if (!restarted.image(request)) throw std::runtime_error("Small animations still evicted after 32 clips");
+        if (thumb::clearCache(cache, media).bytes != std::filesystem::file_size(sheet))
+            throw std::runtime_error("Animation clear crossed a folder boundary");
         restarted.clear(path.parent_path());
         if (restarted.image(request) || !thumb::cacheSize(cache).bytes || thumb::clearCache(cache, path.parent_path()).bytes)
             throw std::runtime_error("Scoped clear failed to remove the animation");

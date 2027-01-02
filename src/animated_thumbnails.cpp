@@ -22,7 +22,19 @@ using Microsoft::WRL::ComPtr;
 using Frame = std::shared_ptr<std::remove_pointer_t<HBITMAP>>;
 using Frames = std::array<Frame, 5>;
 constexpr int maxSide = 256;
-constexpr size_t entryLimit = 32;
+// Budget the actual uncompressed bitmaps, plus a cap on handles and
+// negative lookups so very small or unsupported clips cannot grow forever.
+constexpr size_t memoryLimit = 64ull << 20;
+constexpr size_t entryLimit = 128;
+size_t bytesUsed(const Frames& frames) {
+    size_t bytes = 0;
+    for (const auto& frame : frames) {
+        BITMAP info{};
+        if (frame && GetObjectW(frame.get(), sizeof(info), &info))
+            bytes += size_t(info.bmWidthBytes) * info.bmHeight;
+    }
+    return bytes;
+}
 
 // Media Foundation is optional on Windows N. Resolve it only on the decoder
 // thread; the browser and ordinary Shell thumbnails work without these DLLs.
@@ -270,6 +282,7 @@ struct AnimatedThumbnails::Impl {
         AnimationRequest request;
         Frames frames;
         ULONGLONG start = 0, lastUse = 0;
+        size_t bytes = 0;
         unsigned phase = 0;
         bool any = false, complete = false;
     };
@@ -391,6 +404,7 @@ std::vector<std::wstring> AnimatedThumbnails::update(const std::vector<Animation
         }
         if (!cached.any) cached.start = now;
         cached.frames = std::move(item.frames);
+        cached.bytes = bytesUsed(cached.frames);
         cached.complete = item.complete;
         cached.lastUse = now;
         cached.any = std::any_of(cached.frames.begin(), cached.frames.end(), [](const auto& frame) { return bool(frame); });
@@ -429,9 +443,12 @@ std::vector<std::wstring> AnimatedThumbnails::update(const std::vector<Animation
         if (!p.worker.joinable()) p.worker = std::thread([&p] { p.run(); });
         p.wake.notify_one();
     }
-    while (p.cache.size() > entryLimit) {
+    size_t bytes = 0;
+    for (const auto& entry : p.cache) bytes += entry.second.bytes;
+    while (p.cache.size() > entryLimit || bytes > memoryLimit) {
         auto oldest = std::min_element(p.cache.begin(), p.cache.end(),
             [](const auto& l, const auto& r) { return l.second.lastUse < r.second.lastUse; });
+        bytes -= oldest->second.bytes;
         p.cache.erase(oldest);
     }
     return repaint;

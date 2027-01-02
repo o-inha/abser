@@ -1391,8 +1391,10 @@ struct App {
             swprintf(value, 48, L"%llu B", static_cast<unsigned long long>(cacheInfo.bytes));
         else if (cacheInfo.bytes < 1024 * 1024)
             swprintf(value, 48, L"%.1f KiB", double(cacheInfo.bytes) / 1024);
-        else
+        else if (cacheInfo.bytes < (1ull << 30))
             swprintf(value, 48, L"%.1f MiB", double(cacheInfo.bytes) / (1024 * 1024));
+        else
+            swprintf(value, 48, L"%.2f GiB", double(cacheInfo.bytes) / (1ull << 30));
         return label + value;
     }
     void clearCache(const std::wstring& scope) {

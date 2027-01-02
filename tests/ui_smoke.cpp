@@ -1884,16 +1884,19 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(30, 0) > 0; }, "Video duration missing in thumbnail mode", 6000);
     waitFor([&] { return query(48) == MAKELONG(160, 90); }, "Original video dimensions missing", 6000);
     focusControl(process.window, grid);
+    // Undo the simulated app deactivation from the earlier audio checks.
+    SendMessageW(process.window, WM_ACTIVATEAPP, TRUE, 0);
     POINT resPoint{LOWORD(query(49)), HIWORD(query(49))};
     const auto lower = resPoint.y;
     ClientToScreen(grid, &resPoint);
-    SetCursorPos(resPoint.x, resPoint.y);
+    captureWindow(process.window, L"ui-smoke-resolution.bmp");
+    require(SetCursorPos(resPoint.x, resPoint.y) && WindowFromPoint(resPoint) == grid,
+            "Resolution label not visible in active grid");
     pumpFor(80);
     require(!query(50), "Resolution tip appeared without a delay");
     waitFor([&] { return query(50); }, "Resolution hover did not show a tooltip");
     SetCursorPos(resPoint.x - 100, resPoint.y);
     waitFor([&] { return !query(50); }, "Resolution tooltip stayed over the list");
-    captureWindow(process.window, L"ui-smoke-resolution.bmp");
     button(111);
     settings = getPopup();
     menuClick(settings, 13, 75);
@@ -1905,7 +1908,6 @@ int run(const std::filesystem::path& executable) {
     menuClick(settings, 13, 75);
     dismiss(settings);
     focusControl(process.window, grid);
-    SendMessageW(process.window, WM_ACTIVATEAPP, TRUE, 0);
     key(grid, 'A');
     waitFor([&] { return query(31) && query(33, 0); }, "A did not start animated previews", 10000);
     SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
