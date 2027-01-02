@@ -207,6 +207,7 @@ constexpr std::pair<const char*, bool Settings::*> toggles[] = {
                                                                 {"clickToPause", &Settings::clickToPause},
                                                                 {"loopMedia", &Settings::loopMedia},
                                                                 {"showDate", &Settings::showDate},
+                                                                {"showResolution", &Settings::showResolution},
                                                                 {"truncate", &Settings::truncate}};
 
 void readSetting(std::istringstream& line, Settings& settings) {

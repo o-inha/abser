@@ -60,6 +60,7 @@ class Popup {
     bool compact = true;
     int rowHeight() const { return scale(compact ? 23 : 28); }
     int sectionGap() const { return scale(8); }
+    int pairSplit() const { return width * 61 / 100; }
     int trashLeft() const { return width - scale(30); }
     int starLeft() const { return trashLeft() - scale(26); }
     Option::LocationAction locationAction(const Option& item, int x) const;

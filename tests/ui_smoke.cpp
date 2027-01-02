@@ -1356,6 +1356,8 @@ int run(const std::filesystem::path& executable) {
         GetWindowRect(menu, &r);
         const int rowHeight = MulDiv(28, dpi, 96);
         int y = row * rowHeight + rowHeight / 2;
+        for (int section : {6, 12, 16, 22})
+            if (row > section) y += 2 * MulDiv(8, dpi, 96) + MulDiv(20, dpi, 96) - rowHeight;
         int wheels = 0;
         while (y >= r.bottom - r.top) {
             SendMessageW(menu, WM_MOUSEWHEEL, MAKEWPARAM(0, WORD(-WHEEL_DELTA)), 0);
@@ -1568,6 +1570,11 @@ int run(const std::filesystem::path& executable) {
     pumpFor(80);
     SendMessageW(settings, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA * 5), 0);
     require(!query(22) && !query(27) && query(26) == 0 && query(31), "Cloud or preview defaults changed");
+    require(query(47) == 3, "Date and resolution should default to visible");
+    menuClick(settings, 14, 78);
+    require(query(47) == 1 && query(31), "Resolution affected the animation setting");
+    menuClick(settings, 14, 78);
+    require(query(47) == 3, "Could not restore resolution");
     require(query(37) && !query(36) && !query(38) && !query(39), "Playback defaults changed");
     menuClick(settings, 21);
     require(query(40), "Loop setting did not enable");
@@ -1875,6 +1882,28 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return grid && IsWindowVisible(grid) && count() == 14; }, "Video grid did not load");
     testRefresh(109, videos / L"Example long video filename with a number 1.mp4");
     waitFor([&] { return query(30, 0) > 0; }, "Video duration missing in thumbnail mode", 6000);
+    waitFor([&] { return query(48) == MAKELONG(160, 90); }, "Original video dimensions missing", 6000);
+    focusControl(process.window, grid);
+    POINT resPoint{LOWORD(query(49)), HIWORD(query(49))};
+    const auto lower = resPoint.y;
+    ClientToScreen(grid, &resPoint);
+    SetCursorPos(resPoint.x, resPoint.y);
+    pumpFor(80);
+    require(!query(50), "Resolution tip appeared without a delay");
+    waitFor([&] { return query(50); }, "Resolution hover did not show a tooltip");
+    SetCursorPos(resPoint.x - 100, resPoint.y);
+    waitFor([&] { return !query(50); }, "Resolution tooltip stayed over the list");
+    captureWindow(process.window, L"ui-smoke-resolution.bmp");
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 13, 75);
+    require(query(47) == 2 && HIWORD(query(49)) < lower, "Resolution did not move to the filename row");
+    dismiss(settings);
+    captureWindow(process.window, L"ui-smoke-resolution-inline.bmp");
+    button(111);
+    settings = getPopup();
+    menuClick(settings, 13, 75);
+    dismiss(settings);
     focusControl(process.window, grid);
     SendMessageW(process.window, WM_ACTIVATEAPP, TRUE, 0);
     key(grid, 'A');
@@ -1898,8 +1927,7 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return query(35) && query(31); }, "Inactivity timeout did not expire", 2000);
     SendMessageW(process.window, WM_ACTIVATEAPP, TRUE, 0);
     require(!query(35) && query(33, 0), "Returning to app failed to restore cached animation");
-    // Both toggle paths must reuse the frames before the 700 ms idle delay
-    // would allow even the first fresh decode.
+    // Both toggle paths must immediately reuse the existing in-memory frames.
     button(111);
     settings = getPopup();
     menuClick(settings, 14);
@@ -1920,7 +1948,7 @@ int run(const std::filesystem::path& executable) {
     require(!query(31) && query(35), "Activation overrode a manual animation disable");
     button(111);
     settings = getPopup();
-    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(9*28+14,dpi,96)));
+    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(9*28+14+8,dpi,96)));
     key(settings, VK_RIGHT);
     waitFor([&] { return query(26) == 1; }, "Preview dimension dropdown keyboard selection failed");
     dismiss(settings);
@@ -2781,6 +2809,7 @@ int run(const std::filesystem::path& executable) {
     focusControl(process.window, grid);
     key(grid, VK_DOWN);
     waitFor([&] { return query(4, 0) && query(4, 5); }, "Image previews did not load");
+    waitFor([&] { return query(48) == MAKELONG(128, 80); }, "Original image dimensions missing");
     require(SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED) == 0 && !query(3) && audioState(process) != 3,
             "Image selection tried to play media");
     pumpFor(100);
@@ -2802,7 +2831,7 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return !query(23); }, "Clicking the enlarged image did not close it");
     button(111);
     settings = getPopup();
-    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(9*28+14,dpi,96)));
+    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(9*28+14+8,dpi,96)));
     key(settings, VK_LEFT);
     waitFor([&] { return query(26) == 0; }, "Could not return to longest-side limit");
     dismiss(settings);
@@ -2816,7 +2845,7 @@ int run(const std::filesystem::path& executable) {
     waitFor([&] { return !query(23); }, "Minus did not close image preview");
     button(111);
     settings = getPopup();
-    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(9*28+14,dpi,96)));
+    SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(9*28+14+8,dpi,96)));
     key(settings, VK_RIGHT);
     waitFor([&] { return query(26) == 1; }, "Could not restore height limit");
     RECT menu{};

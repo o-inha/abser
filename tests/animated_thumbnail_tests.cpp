@@ -1,5 +1,8 @@
 #include "animated_thumbnails.h"
 #include "clip.h"
+#include "temporary_thumbnails.h"
+#include <objidl.h>
+#include <gdiplus.h>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -12,9 +15,22 @@ int main() {
         std::filesystem::path path;
         ~Cleanup() { std::error_code error; std::filesystem::remove(path, error); }
     } cleanup{path};
+    Gdiplus::GdiplusStartupInput input;
+    ULONG_PTR token{};
+    if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok) return 1;
+    struct Graphics {
+        ULONG_PTR token;
+        ~Graphics() { Gdiplus::GdiplusShutdown(token); }
+    } graphics{token};
+    const auto cache = std::filesystem::path(path.wstring() + L".cache");
+    struct CacheCleanup {
+        std::filesystem::path path;
+        ~CacheCleanup() { std::error_code ec; std::filesystem::remove_all(path, ec); }
+    } removeCache{cache};
     try {
         makeVideo(path);
         AnimatedThumbnails tested;
+        tested.setCacheFolder(cache);
         AnimationRequest request{path.wstring(), std::filesystem::file_size(path), 1};
         const std::vector<AnimationRequest> wanted{request};
         auto start = GetTickCount64();
@@ -40,6 +56,26 @@ int main() {
             Sleep(25);
         }
         if (frames.size() != 5) throw std::runtime_error("Did not decode five animation frames");
+        // A fresh worker has no RAM frames. Deny video extraction and hold
+        // the animation clock fixed to prove a disk hit needs no idle delay.
+        AnimatedThumbnails restarted;
+        restarted.setCacheFolder(cache);
+        auto lookup = GetTickCount64();
+        while (!restarted.image(request) && GetTickCount64() - lookup < 4000) {
+            restarted.update(wanted, false, lookup, false);
+            Sleep(10);
+        }
+        if (!restarted.image(request)) throw std::runtime_error("Restart decoded instead of reusing the cached sheet");
+        std::cout << "Disk cache hit in " << GetTickCount64() - lookup << " ms without decoding video.\n";
+        std::set<HBITMAP> restored;
+        for (int i = 0; i < 5; ++i) {
+            restarted.update(wanted, false, lookup + i * 500, false);
+            if (auto h = restarted.image(request)) restored.insert(h);
+        }
+        if (restored.size() != 5) throw std::runtime_error("Disk cache lost animation frames");
+        restarted.clear(path.parent_path());
+        if (restarted.image(request) || !thumb::cacheSize(cache).bytes || thumb::clearCache(cache, path.parent_path()).bytes)
+            throw std::runtime_error("Scoped clear failed to remove the animation");
         const auto frozen = tested.image(request);
         auto now = GetTickCount64();
         tested.setPaused(true, now);

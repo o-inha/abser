@@ -111,7 +111,8 @@ void Popup::refresh() {
     for (const auto& item : items) {
         int h = rowHeight() * item.lines;
         if (item.kind == Option::Separator) h = 2 * sectionGap();
-        if (anchorEdit && item.kind == Option::Title) h = 2 * sectionGap() + scale(20);
+        if (item.kind == Option::Title && (anchorEdit || (!compact && rowOffsets.size() > 1)))
+            h = 2 * sectionGap() + scale(20);
         if (item.kind == Option::Hint) {
             RECT bounds{0, 0, width - 2 * scale(11), 0};
             int needed = DrawTextW(dc, item.label.c_str(), -1, &bounds,
@@ -375,7 +376,7 @@ void Popup::choose(int x, bool keyboard, int direction) {
             value = chosen - 1;
         }
     } else if (item.kind == Option::Pair) {
-        const int bit = keyboard ? (direction > 0 ? 2 : 1) : (x >= width / 2 ? 2 : 1);
+        const int bit = keyboard ? (direction > 0 ? 2 : 1) : (x >= pairSplit() ? 2 : 1);
         value = item.value ^ bit;
     } else if (item.kind == Option::Choice) {
         int count = static_cast<int>(item.choices.size());
@@ -453,7 +454,7 @@ void Popup::paint(HDC dc) {
         case Option::Hint:
             SelectObject(dc, captionFont);
             if (i && item.kind == Option::Title) {
-                const int gap = anchorEdit ? sectionGap() : 0;
+                const int gap = anchorEdit || !compact ? sectionGap() : 0;
                 line(dc, p, top + gap, width - p, top + gap, LINE);
                 label.top += 2 * gap;
             }
@@ -486,13 +487,13 @@ void Popup::paint(HDC dc) {
         }
         case Option::Pair: {
             for (int j = 0; j < 2; ++j) {
-                int left = p + j * width / 2;
+                int left = j ? pairSplit() + scale(5) : p;
                 RECT box{left, top + scale(7), left + scale(14), top + scale(21)};
                 bool checked = (item.value & (1 << j)) != 0;
                 fill(dc, box, checked ? ACCENT : OUTLINE);
                 if (checked) icon(dc, box, Icon::Done, BG, scale(12));
                 else { InflateRect(&box, -scale(1), -scale(1)); fill(dc, box, back); }
-                RECT caption{left + scale(21), top, (j + 1) * width / 2 - scale(3), top + h};
+                RECT caption{left + scale(21), top, (j ? width - p : pairSplit() - scale(2)), top + h};
                 textDraw(dc, item.choices[j], caption, TEXT);
             }
             break;

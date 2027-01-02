@@ -6,12 +6,12 @@
 
 namespace abser {
 struct ThumbnailCaption {
-    std::wstring duration;
-    int nameHeight = 0, height = 0, durationWidth = 0;
-    bool durationSecond = false;
+    std::wstring duration, resolution;
+    RECT name{}, date{}, durationBox{}, resolutionBox{};
+    int height = 0;
 };
 ThumbnailCaption thumbnailCaption(HDC dc, const FileEntry& file, const Settings& settings,
-                                  int width, UINT dpi, HFONT font, HFONT smallFont);
+                                  RECT label, UINT dpi, HFONT font, HFONT smallFont);
 class Grid {
   public:
     struct Tile {

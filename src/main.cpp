@@ -298,7 +298,7 @@ struct App {
     std::unordered_map<std::wstring, size_t> fileIndex;
     uint64_t generation = 0;
     bool suppressSelection = false, ready = false, loading = false, closing = false;
-    bool durationSortDirty = false, durationCaptionDirty = false;
+    bool durationSortDirty = false, captionLayoutDirty = false;
     HWND imagePopup{};
     std::wstring enlargedImage, activityTitle;
     std::wstring folder, notice;
@@ -566,7 +566,7 @@ struct App {
             if (auto file = entry(i); file && !file->directory)
                 requests.push_back({file->path, file->availability == Availability::OnlineOnly,
                                     enlargedImage == file->path ? 1536u : 448u,
-                                    file->availability == Availability::Synced});
+                                    file->availability == Availability::Synced, s.video()});
         };
         if (row >= 0)
             add(row);
@@ -751,6 +751,7 @@ struct App {
             ListView_EnsureVisible(list, 0, FALSE);
         suppressSelection = false;
         if (thumbnails()) {
+            hideResolution();
             grid.layout(view, dpi, font, smallFont, store.settings, static_cast<int>(visible.size()), cloud, reset, preserve);
             if (reset && !preserve && restore >= 0)
                 ensureRow(restore);
@@ -1397,6 +1398,7 @@ struct App {
     void clearCache(const std::wstring& scope) {
         if (clearingCache) return;
         clearingCache = true;
+        animations.clear(scope);
         cacheScope = scope;
         cacheGeneration = generation;
     }
@@ -1419,7 +1421,7 @@ struct App {
         }
         if (clearingCache) {
             // Let the active file finish its online-only cleanup first.
-            if (jobs.retrieving()) return;
+            if (jobs.retrieving() || animations.extracting()) return;
             measuringCache = false;
             cacheTask = std::async(std::launch::async, thumb::clearCache, cacheDirectory(),
                                    std::filesystem::path(cacheScope));
@@ -1473,7 +1475,8 @@ struct App {
                     {Option::Toggle, tr::alwaysOnTop(), 22, s.previewAlwaysOnTop},
                     {Option::Title, tr::thumbnailView()},
                     {Option::Pair, L"", 8, int(s.truncate) | (int(s.showDate) << 1), {tr::truncate(), tr::dateModified()}},
-                    {Option::Toggle, tr::animate(), 15, s.animatedThumbnails},
+                    {Option::Pair, L"", 15, int(s.animatedThumbnails) | (int(s.showResolution) << 1),
+                     {tr::animate(), tr::resolution()}},
                     {Option::Delay, tr::pauseAfter(), 16, s.thumbnailDelay, {}, false, 1, s.pauseThumbnails},
                     {Option::Title, tr::playback()},
                     {Option::Choice, tr::playerLocation(), 17, s.videoAtBottom, {tr::automatic(), tr::bottom()}, false, 2},
@@ -1538,8 +1541,12 @@ struct App {
                         load(folder);
                     return true;
                 case 15:
-                    setAnimatedThumbnails(value != 0);
-                    return true;
+                    if (s.animatedThumbnails != ((value & 1) != 0)) {
+                        setAnimatedThumbnails((value & 1) != 0);
+                        return true;
+                    }
+                    s.showResolution = (value & 2) != 0;
+                    break;
                 case 16:
                     if (value < 0) s.pauseThumbnails = !s.pauseThumbnails;
                     else s.thumbnailDelay = value;
@@ -2228,8 +2235,50 @@ struct App {
         if (seconds < 0 || !std::isfinite(seconds) || files[index].duration == seconds) return;
         files[index].duration = seconds;
         if (store.settings.sortColumn == SortColumn::Duration) durationSortDirty = true;
-        if (thumbnails()) durationCaptionDirty = true;
-        else InvalidateRect(list, nullptr, FALSE);
+        if (thumbnails() && !store.settings.truncate) captionLayoutDirty = true;
+        else InvalidateRect(browser(), nullptr, FALSE);
+    }
+    RECT resolutionHover{};
+    std::wstring resolutionText;
+    RECT resolutionRect(int row) const {
+        auto f = entry(row);
+        if (!f || f->directory || !f->pixels || !store.settings.showResolution) return {};
+        HDC dc = GetDC(grid.window);
+        const auto cap = thumbnailCaption(dc, *f, store.settings, grid.tile(row).label, dpi, font, smallFont);
+        ReleaseDC(grid.window, dc);
+        return cap.resolutionBox;
+    }
+    void hideResolution() {
+        if (resolutionText.empty()) return;
+        TOOLINFOW tool{sizeof(tool)};
+        tool.hwnd = grid.window;
+        tool.uId = 1;
+        SendMessageW(tooltip, TTM_TRACKACTIVATE, FALSE, reinterpret_cast<LPARAM>(&tool));
+        SendMessageW(tooltip, TTM_DELTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+        resolutionText.clear();
+    }
+    void showResolution(POINT pt) {
+        if (!store.settings.showResolution || !thumbnails() || grid.scrolling() || GetCapture() ||
+            !resolutionText.empty() || !appActive) return;
+        const auto [first, end] = grid.range();
+        for (int i = first; i < end; ++i) {
+            const auto tile = grid.tile(i);
+            if (!PtInRect(&tile.label, pt)) continue;
+            resolutionHover = resolutionRect(i);
+            if (!PtInRect(&resolutionHover, pt)) return;
+            resolutionText = entry(i)->pixels.exact();
+            TOOLINFOW tool{sizeof(tool)};
+            tool.hwnd = grid.window;
+            tool.uId = 1;
+            tool.uFlags = TTF_TRACK | TTF_ABSOLUTE | TTF_TRANSPARENT;
+            tool.lpszText = resolutionText.data();
+            SendMessageW(tooltip, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+            pt.y = resolutionHover.bottom + scale(4);
+            ClientToScreen(grid.window, &pt);
+            SendMessageW(tooltip, TTM_TRACKPOSITION, 0, MAKELPARAM(pt.x, pt.y));
+            SendMessageW(tooltip, TTM_TRACKACTIVATE, TRUE, reinterpret_cast<LPARAM>(&tool));
+            return;
+        }
     }
     void animationTick() {
         const auto now = GetTickCount64();
@@ -2249,19 +2298,19 @@ struct App {
         if (checkLoop) player.setActive(!hidden);
         const bool pause = !animate || hidden;
         animations.setPaused(pause, now);
-        if (pause) return;
+        if (pause || clearingCache) return;
         std::vector<AnimationRequest> wanted;
         const auto [first, last] = grid.range();
         for (int i = first; i < last && wanted.size() < 24; ++i) {
             const auto* file = entry(i);
             if (!file || file->directory || file->availability == Availability::OnlineOnly ||
-                jobs.retrieving(file->path) || (frame && playback.path == file->path) || !jobs.image(file->path)) continue;
+                jobs.retrieving(file->path) || (frame && playback.path == file->path)) continue;
             wanted.push_back({file->path, file->sizeBytes, file->modified});
         }
         const bool idle = !filePress.owner && !externalDrag && !scrubbing &&
-            playback.state != AudioState::Playing && playback.state != AudioState::Loading &&
-            jobs.foregroundIdle();
-        for (const auto& path : animations.update(wanted, idle, now)) {
+            playback.state != AudioState::Playing && playback.state != AudioState::Loading;
+        const bool startNew = !grid.scrolling() && jobs.foregroundIdle();
+        for (const auto& path : animations.update(wanted, idle, now, startNew)) {
             const auto found = fileIndex.find(path);
             if (found == fileIndex.end()) continue;
             const int row = sections.positions[found->second];
@@ -2273,12 +2322,21 @@ struct App {
     }
     void jobsTick() {
         std::vector<DownloadResult> results;
-        std::vector<DurationResult> durations;
-        bool repaint = jobs.collect(results, durations);
+        std::vector<PreviewMetadata> metadata;
+        bool repaint = jobs.collect(results, metadata);
         cacheTick();
-        for (const auto& result : durations) {
+        for (const auto& result : metadata) {
             auto it = fileIndex.find(result.path);
-            if (it != fileIndex.end()) setDuration(it->second, result.seconds);
+            if (it == fileIndex.end()) continue;
+            setDuration(it->second, result.seconds);
+            if (result.pixels) {
+                files[it->second].pixels = result.pixels;
+                const auto& s = store.settings;
+                if (thumbnails() && s.showResolution) {
+                    repaint = true;
+                    if (!s.showDate && !s.truncate) captionLayoutDirty = true;
+                }
+            }
         }
         auto warning = jobs.retrievalWarning();
         if (!warning.empty() && !closing) {
@@ -2671,6 +2729,19 @@ LRESULT CALLBACK HeaderProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l, UINT_PTR, D
     return DefSubclassProc(hwnd, msg, w, l);
 }
 LRESULT CALLBACK GridFileProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR) {
+    POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+    if (message == WM_MOUSEMOVE && !GetCapture()) {
+        if (!PtInRect(&app->resolutionHover, pt)) app->hideResolution();
+        if (app->resolutionText.empty() && app->store.settings.showResolution) {
+            TRACKMOUSEEVENT track{sizeof(track), TME_HOVER | TME_LEAVE, hwnd, 350};
+            TrackMouseEvent(&track);
+        }
+    } else if (message == WM_MOUSEHOVER) {
+        app->showResolution(pt);
+    } else if (message == WM_MOUSELEAVE || message == WM_MOUSEWHEEL || message == WM_LBUTTONDOWN ||
+               message == WM_RBUTTONDOWN || message == WM_SHOWWINDOW || message == WM_SIZE) {
+        app->hideResolution();
+    }
     if (app->fileMouse(hwnd, message, wParam, lParam)) return 0;
     return DefSubclassProc(hwnd, message, wParam, lParam);
 }
@@ -2924,33 +2995,20 @@ void drawTile(App& a, HDC dc, int index, const Grid::Tile& t) {
         badge(dc, t.status);
         drawStatus(a, dc, t.status, *e, action);
     }
-    auto label = t.label;
-    const auto cap = thumbnailCaption(dc, *e, s, label.right - label.left, a.dpi, a.font, a.smallFont);
-    RECT name = label;
-    name.bottom = name.top + cap.nameHeight;
-    if (!cap.duration.empty() && !cap.durationSecond)
-        name.right -= cap.durationWidth + a.scale(8);
+    const auto cap = thumbnailCaption(dc, *e, s, t.label, a.dpi, a.font, a.smallFont);
     SelectObject(dc, a.font);
     if (s.truncate) {
-        auto value = abbreviate(e->name, name.right - name.left, [&](const auto& text) { return measure(dc, text); });
-        textDraw(dc, value, name, nameInk, DT_TOP | DT_SINGLELINE);
+        auto value = abbreviate(e->name, cap.name.right - cap.name.left, [&](const auto& text) { return measure(dc, text); });
+        textDraw(dc, value, cap.name, nameInk, DT_TOP | DT_SINGLELINE);
     } else {
-        textDraw(dc, e->name, name, nameInk, DT_TOP | DT_WORDBREAK | DT_EDITCONTROL);
+        textDraw(dc, e->name, cap.name, nameInk, DT_TOP | DT_WORDBREAK | DT_EDITCONTROL);
     }
     SelectObject(dc, a.smallFont);
-    RECT second = label;
-    second.top += cap.nameHeight;
-    second.bottom = second.top + a.scale(16);
-    if (s.showDate) {
-        RECT date = second;
-        if (cap.durationSecond) date.right -= cap.durationWidth + a.scale(8);
-        textDraw(dc, modifiedText(e->modified), date, infoInk, DT_TOP | DT_SINGLELINE | DT_END_ELLIPSIS);
-    }
-    if (!cap.duration.empty()) {
-        RECT duration = cap.durationSecond ? second : label;
-        duration.bottom = duration.top + a.scale(cap.durationSecond ? 16 : 17);
-        textDraw(dc, cap.duration, duration, infoInk, DT_RIGHT | DT_SINGLELINE | DT_VCENTER);
-    }
+    if (s.showDate)
+        textDraw(dc, modifiedText(e->modified), cap.date, infoInk, DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    constexpr UINT right = DT_RIGHT | DT_SINGLELINE | DT_VCENTER;
+    if (!cap.resolution.empty()) textDraw(dc, cap.resolution, cap.resolutionBox, infoInk, right);
+    if (!cap.duration.empty()) textDraw(dc, cap.duration, cap.durationBox, infoInk, right);
 }
 void drawCell(App& a, HDC dc, int row, int sub, RECT r) {
     const auto* e = a.entry(row);
@@ -3055,6 +3113,7 @@ void setFonts(App& a) {
     ListView_SetImageList(a.list, a.rowImages, LVSIL_SMALL);
 }
 void layout(App& a) {
+    a.hideResolution();
     RECT r{};
     GetClientRect(a.window, &r);
     int w = r.right, h = r.bottom, p = a.scale(10), bh = a.scale(24);
@@ -3582,6 +3641,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         a->grid.create(hwnd, ID_GRID);
         SetWindowSubclass(a->grid.window, GridFileProc, 1, 0);
         a->grid.scrolled = [a] {
+            a->hideResolution();
             a->updatePins();
             if (a->frame)
                 a->positionVideo();
@@ -3740,6 +3800,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         break;
     }
     case WM_ACTIVATEAPP:
+        if (!wParam) a->hideResolution();
         if (!wParam && a->ready && !a->closing)
             a->videoView.setAlwaysOnTop(a->store.settings.previewAlwaysOnTop);
         if (a->appActive != (wParam != 0)) {
@@ -4160,6 +4221,16 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         if (wParam == 41) return a->viewportRows().first;
         if (wParam == 42) return a->viewportRows().second;
         if (wParam == 44) return a->store.settings.japanese;
+        if (wParam == 47) return int(a->store.settings.showDate) | (int(a->store.settings.showResolution) << 1);
+        if (wParam == 48) {
+            const auto* file = a->entry(int(lParam));
+            return file ? MAKELONG(file->pixels.width, file->pixels.height) : 0;
+        }
+        if (wParam == 49 && a->thumbnails()) {
+            const auto r = a->resolutionRect(int(lParam));
+            return MAKELONG((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+        }
+        if (wParam == 50) return !a->resolutionText.empty() && IsWindowVisible(a->tooltip);
         if (wParam == 45) return static_cast<LRESULT>(a->generation);
         if (wParam == 46) return static_cast<LRESULT>(a->cacheGeneration);
         if (wParam == 43) return LRESULT(std::lround(1000 * a->scrollbars.topRow()));
@@ -4258,9 +4329,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
             a->updateAudio();
             a->jobsTick();
             a->animationTick();
-            if ((a->durationSortDirty || a->durationCaptionDirty) && !a->filePress.owner && !a->externalDrag && !a->scrolling()) {
+            if ((a->durationSortDirty || a->captionLayoutDirty) && !a->filePress.owner && !a->externalDrag && !a->scrolling()) {
                 const bool sort = a->durationSortDirty;
-                a->durationSortDirty = a->durationCaptionDirty = false;
+                a->durationSortDirty = a->captionLayoutDirty = false;
                 const auto anchor = a->captureAnchor();
                 a->rebuild(sort, false, true, !sort);
                 a->restoreAnchor(anchor);
@@ -4369,6 +4440,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     if (!startupFolder.empty()) application.store.settings.notepadOpen = false;
     tr::japanese = application.store.settings.japanese;
     application.jobs.setCacheFolder(application.cacheDirectory());
+    application.animations.setCacheFolder(application.cacheDirectory());
     if (!error.empty())
         application.notice = error;
     WNDCLASSEXW wc{sizeof(wc)};

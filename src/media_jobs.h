@@ -10,9 +10,10 @@ struct MediaRequest {
     bool onlineOnly;
     unsigned pixels = 448;
     bool synced = false;
+    bool video = false;
 };
 
-struct DurationResult { std::wstring path; double seconds; };
+struct PreviewMetadata { std::wstring path; double seconds; PixelSize pixels; };
 
 struct DownloadResult {
     std::wstring path;
@@ -39,7 +40,7 @@ class MediaJobs {
     std::wstring retrievalWarning();
     void prioritize(const std::vector<MediaRequest>& viewport, const std::wstring& selected);
     HBITMAP image(const std::wstring& path);
-    bool collect(std::vector<DownloadResult>& results, std::vector<DurationResult>& durations);
+    bool collect(std::vector<DownloadResult>& results, std::vector<PreviewMetadata>& metadata);
     void download(const std::wstring& path, bool forPlayback = false);
     void cancelPreviewDownload();
     void inspectVisible(std::vector<MediaRequest> viewport);

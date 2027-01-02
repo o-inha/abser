@@ -6,6 +6,7 @@
 #include <unordered_set>
 #include <shobjidl.h>
 #include <thumbcache.h>
+#include <wincodec.h>
 #include <wrl/client.h>
 #include <array>
 #include <atomic>
@@ -47,6 +48,49 @@ Bitmap fetchImage(IThumbnailCache* cache, const MediaRequest& job) {
     if (FAILED(shared->Detach(&bitmap)))
         return {};
     return Bitmap(bitmap);
+}
+
+// Query original media properties on the thumbnail worker. The bitmap from
+// IThumbnailCache is scaled and may even have letterboxing or a filmstrip.
+PixelSize sourcePixels(const std::wstring& path, bool video) {
+    const auto flags = GetFileAttributesW(path.c_str());
+    if (flags == INVALID_FILE_ATTRIBUTES || recallRequired(flags)) return {};
+    static constexpr GUID videoFormat{0x64440491, 0x4c8b, 0x11d1, {0x8b,0x70,0x08,0x00,0x36,0xb1,0x1a,0x03}};
+    static constexpr GUID imageFormat{0x6444048f, 0x4c8b, 0x11d1, {0x8b,0x70,0x08,0x00,0x36,0xb1,0x1a,0x03}};
+    static constexpr PROPERTYKEY orientation{{0x14b81da1,0x0135,0x4d31,{0x96,0xd9,0x6c,0xbf,0xc9,0x67,0x1a,0x99}},274};
+    const auto& format = video ? videoFormat : imageFormat;
+    ComPtr<IShellItem2> item;
+    PixelSize result;
+    bool rotated = false;
+    if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&item)))) {
+        ULONG width = 0, height = 0;
+        if (SUCCEEDED(item->GetUInt32(PROPERTYKEY{format, 3}, &width)) &&
+            SUCCEEDED(item->GetUInt32(PROPERTYKEY{format, 4}, &height)))
+            result = {uint32_t(width), uint32_t(height)};
+        if (video) {
+            ULONG degrees = 0;
+            rotated = SUCCEEDED(item->GetUInt32(PROPERTYKEY{format, 99}, &degrees)) && degrees % 180 == 90;
+        } else {
+            PROPVARIANT value{};
+            if (SUCCEEDED(item->GetProperty(orientation, &value))) {
+                rotated = value.vt == VT_UI2 && value.uiVal >= 5 && value.uiVal <= 8;
+                PropVariantClear(&value);
+            }
+        }
+    }
+    if (!result && !video) {
+        // Some image codecs expose the header only through WIC. GetSize
+        // does not require decoding the full-resolution image.
+        ComPtr<IWICImagingFactory> factory;
+        ComPtr<IWICBitmapDecoder> decoder;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+            SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder)) &&
+            SUCCEEDED(decoder->GetFrame(0, &frame)))
+            frame->GetSize(&result.width, &result.height);
+    }
+    if (rotated) std::swap(result.width, result.height);
+    return result;
 }
 
 // Hydrate the file without permanently pinning it. A sequential read also
@@ -154,6 +198,7 @@ struct MediaJobs::Impl {
         uint64_t version;
         MediaRequest job;
         Bitmap bitmap;
+        PixelSize pixels;
     };
     using Cancel = std::shared_ptr<std::atomic<bool>>;
     struct Transfer {
@@ -190,7 +235,7 @@ struct MediaJobs::Impl {
     ULONGLONG nextAttempt = 0;
     std::atomic<bool> cancel{false}, keep{false};
     std::thread retrieval;
-    bool complete = false, temporaryDuration = false;
+    bool complete = false, temporaryDuration = false, temporaryVideo = false;
     thumb::Result result;
     uint64_t retrievalVersion = 0, availabilityEpoch = 0;
 
@@ -236,13 +281,19 @@ struct MediaJobs::Impl {
             auto fetch = [&] { return fetchImage(provider.Get(), job); };
             // Store ordinary synced previews and Windows cache hits too.
             // A large local image still needs its higher-resolution preview.
+            const auto key = job.onlineOnly || job.synced ? thumb::cacheFile(folder, job.path) : thumb::Path{};
             auto bitmap = job.onlineOnly || (job.synced && job.pixels <= 448)
-                ? thumb::loadPreview(thumb::cacheFile(folder, job.path), job.path, fetch)
-                : fetch();
+                ? thumb::loadPreview(key, job.path, fetch) : fetch();
+            auto pixels = thumb::readPixels(key);
+            if (!pixels && !job.onlineOnly && !quit) {
+                pixels = sourcePixels(job.path, job.video);
+                if (pixels && !key.empty() && thumb::cacheFile(folder, job.path) == key)
+                    thumb::savePixels(key, pixels);
+            }
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (token == version && active[lane] == job.path)
-                    ready.push_back({token, std::move(job), std::move(bitmap)});
+                    ready.push_back({token, std::move(job), std::move(bitmap), pixels});
                 active[lane].clear();
             }
         }
@@ -257,13 +308,14 @@ struct MediaJobs::Impl {
         CoCreateInstance(__uuidof(LocalThumbnailCache), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&provider));
         for (;;) {
             std::wstring path;
-            bool needDuration = false;
+            bool needDuration = false, video = false;
             {
                 std::unique_lock<std::mutex> lock(mutex);
                 wake.wait(lock, [&] { return quit || (!temporary.empty() && !complete); });
                 if (quit) break;
                 path = temporary;
                 needDuration = temporaryDuration;
+                video = temporaryVideo;
             }
             auto output = thumb::retrieve(folder, path, cancel, keep, [&] {
                 return fetchImage(provider.Get(), {path, false});
@@ -271,7 +323,8 @@ struct MediaJobs::Impl {
                 return fetchImage(provider.Get(), {path, true});
             }, [&] { fetching = true; }, needDuration
                     ? std::function<double()>([&] { return videoDuration(path); })
-                    : std::function<double()>{}, provider.Get() != nullptr);
+                    : std::function<double()>{}, provider.Get() != nullptr,
+                    [&] { return sourcePixels(path, video); });
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 result = std::move(output);
@@ -404,6 +457,7 @@ void MediaJobs::retrieveThumbnails(const std::vector<FileEntry>& files, const st
         ++p.availabilityEpoch;
         p.temporary = file->path;
         p.temporaryDuration = video && file->duration < 0;
+        p.temporaryVideo = video;
         p.retrievalVersion = p.version;
         p.cancel = false;
         p.keep = false;
@@ -479,7 +533,7 @@ void MediaJobs::retryImage(const std::wstring& path, bool keepPreview) {
         std::remove_if(p.ready.begin(), p.ready.end(), [&](const auto& done) { return done.job.path == path; }),
         p.ready.end());
 }
-bool MediaJobs::collect(std::vector<DownloadResult>& results, std::vector<DurationResult>& durations) {
+bool MediaJobs::collect(std::vector<DownloadResult>& results, std::vector<PreviewMetadata>& metadata) {
     auto& p = *impl_;
     std::vector<Impl::Done> ready;
     std::vector<Impl::Finished> completed;
@@ -491,8 +545,8 @@ bool MediaJobs::collect(std::vector<DownloadResult>& results, std::vector<Durati
         ready.swap(p.ready);
         if (p.complete) {
             if (p.retrievalVersion == p.version) {
-                if (p.result.duration && *p.result.duration >= 0)
-                    durations.push_back({p.temporary, *p.result.duration});
+                if (p.result.pixels || p.result.duration.value_or(-1) >= 0)
+                    metadata.push_back({p.temporary, p.result.duration.value_or(-1), p.result.pixels});
                 // Off-screen results belong on disk. They must not evict
                 // the visible thumbnails from the bounded bitmap cache.
                 if (p.result.image) {
@@ -526,6 +580,7 @@ bool MediaJobs::collect(std::vector<DownloadResult>& results, std::vector<Durati
     for (auto& done : ready) {
         if (done.version != p.version)
             continue;
+        if (done.pixels) metadata.push_back({done.job.path, -1, done.pixels});
         auto& item = p.cache[done.job.path];
         // A viewport cache miss can finish after the retrieval worker supplied an image.
         if (done.bitmap && (!item.image || done.job.pixels >= item.pixels))

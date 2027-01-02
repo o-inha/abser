@@ -1,4 +1,5 @@
 #pragma once
+#include "resolution.h"
 
 #include <array>
 #include <algorithm>
@@ -63,6 +64,7 @@ struct FileEntry {
     int64_t created = 0;
     uint64_t sizeBytes = 0;
     std::wstring searchName; // folded once, never rebuilt on each keystroke
+    PixelSize pixels; // Original dimensions, independent of preview size.
 };
 
 // A manual choice, independent of whether the current frame is visible.
@@ -138,7 +140,7 @@ struct Settings {
     bool animatedThumbnails = true;
     bool pauseThumbnails = true, videoAtBottom = false, clickToPause = false, loopMedia = false;
     int thumbnailDelay = 0; // Seconds after losing activation.
-    bool showDate = false, truncate = true;
+    bool showDate = true, showResolution = true, truncate = true;
     int perRow = 0, lastColor = -1;
     bool previewAlwaysOnTop = false;
     int previewMaxSize = 320; // logical pixels at 96 DPI

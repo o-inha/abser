@@ -165,6 +165,16 @@ void testMetadataRoundtrip(const fs::path& root) {
 #endif
 }
 
+void testResolution() {
+    require(PixelSize{}.label().empty() && PixelSize{1920, 0}.exact().empty(), "Unknown resolution");
+    require(PixelSize{1280,720}.label() == L"720p" && PixelSize{1080,1920}.label() == L"1080p" &&
+            PixelSize{2048,1080}.label() == L"2K" && PixelSize{2560,1440}.label() == L"1440p" &&
+            PixelSize{3840,2160}.label() == L"4K" && PixelSize{2160,4096}.label() == L"4K" &&
+            PixelSize{7680,4320}.label() == L"8K", "Standard video sizes");
+    require(PixelSize{960,960}.label() == L"~720p" && PixelSize{2160,3800}.label() == L"~4K" &&
+            PixelSize{2160,3800}.exact() == L"2160 × 3800", "Crop scale and orientation");
+}
+
 void testNoteLimit(const fs::path& root) {
     std::wstring sample;
     for (int i = 0; i < 462; ++i) sample += std::wstring(20, L'x') + L"\r\n";
@@ -548,7 +558,7 @@ void testBrowser(const fs::path& root) {
     auto scan = scanDirectory(asWide(dir), data, MediaMode::Video);
     require(scan.files.size() == 2 && scan.files[0].name == L"clip2.MP4" && scan.files[1].name == L"clip10.mov",
             "Video enumeration failed");
-    require(s.pauseOnBlur && !s.autoSyncFolder && !s.retrieveThumbnails && s.animatedThumbnails && s.previewLimit == PreviewLimit::LongestSide && s.grid && s.truncate && !s.showDate &&
+    require(s.pauseOnBlur && !s.autoSyncFolder && !s.retrieveThumbnails && s.animatedThumbnails && s.previewLimit == PreviewLimit::LongestSide && s.grid && s.truncate && s.showDate && s.showResolution &&
                 !s.perRow && s.previewMaxSize == 320 && s.pauseThumbnails && !s.thumbnailDelay &&
                 !s.previewAlwaysOnTop && !s.videoAtBottom && !s.clickToPause && !s.loopMedia && !s.japanese,
             "View defaults changed");
@@ -609,7 +619,8 @@ void testBrowser(const fs::path& root) {
     s.thumbnailDelay = 76;
     s.previewAlwaysOnTop = s.videoAtBottom = s.clickToPause = s.loopMedia = s.japanese = true;
     s.truncate = false;
-    s.showDate = true;
+    s.showDate = false;
+    s.showResolution = false;
     s.perRow = 3;
     s.previewMaxSize = 253;
     s.videoSize = {false, 315};
@@ -652,7 +663,7 @@ void testBrowser(const fs::path& root) {
     require(legacy.load() && !legacy.settings.videoSize.enlarged && !legacy.settings.videoSize.height,
             "Invalid player size was accepted");
     require(r.saved == s.saved && r.recent == s.recent && r.columns == s.columns && r.video() && !r.grid &&
-                r.previewLimit == PreviewLimit::Width && r.autoSyncFolder && r.retrieveThumbnails && !r.animatedThumbnails && !r.truncate && r.showDate && r.perRow == 3 &&
+                r.previewLimit == PreviewLimit::Width && r.autoSyncFolder && r.retrieveThumbnails && !r.animatedThumbnails && !r.truncate && !r.showDate && !r.showResolution && r.perRow == 3 &&
                 r.lastColor == 8 && r.alignNameRight && r.alignDateRight && !r.pauseOnBlur &&
                 !r.pauseThumbnails && r.thumbnailDelay == 76 && r.previewAlwaysOnTop && r.videoAtBottom && r.clickToPause && r.loopMedia && r.japanese,
             "View preferences not restored");
@@ -690,6 +701,7 @@ int main() {
         Fixture fixture;
         testEnumerationAndInput(fixture.root);
         testMetadataRoundtrip(fixture.root);
+        testResolution();
         testNoteLimit(fixture.root);
         testMultipleWindows(fixture.root);
         testSavedLocations(fixture.root);
