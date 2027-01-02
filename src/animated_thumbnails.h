@@ -26,6 +26,8 @@ class AnimatedThumbnails {
     AnimatedThumbnails& operator=(const AnimatedThumbnails&) = delete;
     void setCacheFolder(std::filesystem::path folder);
     void cancel();
+    bool setScrolling(bool moving);
+    bool hasResults() const;
     bool extracting() const;
     void setPaused(bool paused, ULONGLONG now);
     bool paused() const;

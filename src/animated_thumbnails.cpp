@@ -177,7 +177,7 @@ bool copyTile(HBITMAP sheet, HBITMAP tile, int i, int w, int h, bool pack) {
     DeleteDC(dst);
     return ok;
 }
-Frames readSheet(const thumb::Path& file) {
+Frames readSheet(const thumb::Path& file, const std::atomic<bool>& cancel) {
     auto sheet = thumb::read(file);
     BITMAP info{};
     if (!sheet || !GetObjectW(sheet.get(), sizeof(info), &info) || info.bmWidth % 3 || info.bmHeight % 2) return {};
@@ -185,6 +185,7 @@ Frames readSheet(const thumb::Path& file) {
     if (w <= 0 || h <= 0 || w > maxSide || h > maxSide) return {};
     Frames frames;
     for (int i = 0; i < int(frames.size()); ++i) {
+        if (cancel) return {};
         frames[i] = surface(w, h);
         if (!frames[i] || !copyTile(sheet.get(), frames[i].get(), i, w, h, false)) return {};
     }
@@ -294,7 +295,7 @@ struct AnimatedThumbnails::Impl {
     std::optional<Job> active;
     std::vector<Done> ready;
     thumb::Path folder;
-    bool stopping = false;
+    bool stopping = false, scrolling = false;
     std::thread worker;
     ~Impl() {
         {
@@ -325,7 +326,7 @@ struct AnimatedThumbnails::Impl {
                 const auto key = folder.empty() ? thumb::Path{} : sheetPath(folder, job.request);
                 Frames frames;
                 if (job.lookup) {
-                    if (!key.empty() && !*job.cancelled) frames = readSheet(key);
+                    if (!key.empty() && !*job.cancelled) frames = readSheet(key, *job.cancelled);
                 } else if (!*job.cancelled) {
                     if (!decoder) decoder.emplace();
                     frames = extract(*decoder, job.request, *job.cancelled, [&](const Frames& partial) {
@@ -370,6 +371,23 @@ void AnimatedThumbnails::setCacheFolder(std::filesystem::path folder) {
     // Configured during application startup before the lazy worker starts.
     if (!impl_->worker.joinable()) impl_->folder = std::move(folder);
 }
+bool AnimatedThumbnails::hasResults() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return !impl_->ready.empty();
+}
+bool AnimatedThumbnails::setScrolling(bool moving) {
+    auto& p = *impl_;
+    if (p.scrolling == moving) return false;
+    p.scrolling = moving;
+    if (moving) {
+        // Drop queued reads on the first wheel event or scrollbar press.
+        // Leave completed frames intact. The UI never waits for disk I/O.
+        std::lock_guard<std::mutex> lock(p.mutex);
+        p.queued.clear();
+        if (p.active && p.active->lookup) *p.active->cancelled = true;
+    }
+    return true;
+}
 void AnimatedThumbnails::cancel() {
     auto& p = *impl_;
     std::lock_guard<std::mutex> lock(p.mutex);
@@ -412,7 +430,7 @@ std::vector<std::wstring> AnimatedThumbnails::update(const std::vector<Animation
     }
     p.ready.clear();
     // Check *all* disk hits before opening the first uncached video. A warm
-    // cache never waits for the Shell queue, video playback or a scroll timer.
+    // cache can load as soon as scrolling stops, even during playback.
     p.queued.clear();
     std::vector<Impl::Job> decode;
     for (const auto& job : visible) {
@@ -432,7 +450,7 @@ std::vector<std::wstring> AnimatedThumbnails::update(const std::vector<Animation
             }
             if (item.complete) continue;
         }
-        if (p.active && p.active->request == job) continue;
+        if (p.scrolling || (p.active && p.active->request == job)) continue;
         if (it == p.cache.end() && !p.folder.empty())
             p.queued.push_back({job, true, std::make_shared<std::atomic<bool>>(false)});
         else if (allowExtraction && startNew)

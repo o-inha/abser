@@ -1499,6 +1499,8 @@ int run(const std::filesystem::path& executable) {
     std::filesystem::create_directories(cacheDir);
     const auto marker = cacheDir / L"0123456789abcdef0123456789abcdef.duration";
     std::ofstream(marker, std::ios::binary) << "12345678";
+    const auto otherFrames = cacheDir / (std::wstring(32, L'f') + L"-" + std::wstring(32, L'a') + L".frames");
+    std::ofstream(otherFrames, std::ios::binary) << "another folder's animation";
     const auto beforeClear = query(45);
     SendMessageW(childControl(process.window, 108), WM_RBUTTONUP, 0, MAKELPARAM(8, 9));
     HWND refreshMenu = getPopup();
@@ -1506,7 +1508,8 @@ int run(const std::filesystem::path& executable) {
     contextClick(refreshMenu, 0);
     waitFor([&] { return query(45) > beforeClear && !query(14) && count() == kFixtureCount; },
             "Folder cache refresh failed");
-    require(std::filesystem::exists(marker), "Folder clear deleted an unrelated preview");
+    require(std::filesystem::exists(marker) && std::filesystem::exists(otherFrames),
+            "Folder clear deleted an unrelated preview or animation");
     for (WORD modifier : {VK_CONTROL, VK_SHIFT}) {
         focusControl(process.window, list);
         const auto generation = query(45);
@@ -1566,7 +1569,8 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(settings, WM_MOUSELEAVE, 0, 0);
     SendMessageW(settings, WM_KEYDOWN, VK_UP, 0);
     SendMessageW(settings, WM_KEYDOWN, VK_RETURN, 0);
-    waitFor([&] { return !std::filesystem::exists(marker); }, "Global cache clear failed");
+    waitFor([&] { return !std::filesystem::exists(marker) && !std::filesystem::exists(otherFrames); },
+            "Global cache clear left a preview or animation on disk");
     pumpFor(80);
     SendMessageW(settings, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA * 5), 0);
     require(!query(22) && !query(27) && query(26) == 0 && query(31), "Cloud or preview defaults changed");
@@ -1910,6 +1914,12 @@ int run(const std::filesystem::path& executable) {
     focusControl(process.window, grid);
     key(grid, 'A');
     waitFor([&] { return query(31) && query(33, 0); }, "A did not start animated previews", 10000);
+    auto cachedAnimation = [&] {
+        for (const auto& file : std::filesystem::directory_iterator(cacheDir))
+            if (file.path().extension() == L".frames") return true;
+        return false;
+    };
+    waitFor(cachedAnimation, "Animation frames were not saved to the app cache", 6000);
     SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
     require(query(35) && query(31) && query(33, 0), "Default blur did not freeze the cached thumbnail");
     SendMessageW(process.window, WM_ACTIVATEAPP, TRUE, 0);
@@ -1948,6 +1958,11 @@ int run(const std::filesystem::path& executable) {
     SendMessageW(process.window, WM_ACTIVATEAPP, FALSE, 0);
     SendMessageW(process.window, WM_ACTIVATEAPP, TRUE, 0);
     require(!query(31) && query(35), "Activation overrode a manual animation disable");
+    const auto beforeFrameClear = query(45);
+    SendMessageW(childControl(process.window, 109), WM_RBUTTONUP, 0, MAKELPARAM(8, 9));
+    contextClick(getPopup(), 0);
+    waitFor([&] { return query(45) > beforeFrameClear && !query(14) && count() == 14 && !cachedAnimation(); },
+            "Clear cache and refresh left current video animations on disk");
     button(111);
     settings = getPopup();
     SendMessageW(settings, WM_MOUSEMOVE, 0, MAKELPARAM(MulDiv(50,dpi,96), MulDiv(9*28+14+8,dpi,96)));

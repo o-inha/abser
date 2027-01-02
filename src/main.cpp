@@ -1401,6 +1401,7 @@ struct App {
         if (clearingCache) return;
         clearingCache = true;
         animations.clear(scope);
+        if (thumbnails()) InvalidateRect(grid.window, nullptr, FALSE);
         cacheScope = scope;
         cacheGeneration = generation;
     }
@@ -2284,7 +2285,8 @@ struct App {
     }
     void animationTick() {
         const auto now = GetTickCount64();
-        if (now - lastAnimationTick < 100) return;
+        const bool changed = animations.setScrolling(grid.scrolling());
+        if (!changed && now - lastAnimationTick < 100 && !animations.hasResults()) return;
         lastAnimationTick = now;
         const auto& s = store.settings;
         const bool expired = !appActive && s.pauseThumbnails &&
@@ -2311,7 +2313,7 @@ struct App {
         }
         const bool idle = !filePress.owner && !externalDrag && !scrubbing &&
             playback.state != AudioState::Playing && playback.state != AudioState::Loading;
-        const bool startNew = !grid.scrolling() && jobs.foregroundIdle();
+        const bool startNew = !popup.hasCacheRow() && jobs.foregroundIdle();
         for (const auto& path : animations.update(wanted, idle, now, startNew)) {
             const auto found = fileIndex.find(path);
             if (found == fileIndex.end()) continue;
@@ -3642,6 +3644,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lPara
         SetWindowSubclass(a->pinned, PinnedProc, 1, 0);
         a->grid.create(hwnd, ID_GRID);
         SetWindowSubclass(a->grid.window, GridFileProc, 1, 0);
+        a->grid.motionStarted = [a] {
+            a->hideResolution();
+            a->animations.setScrolling(true);
+        };
         a->grid.scrolled = [a] {
             a->hideResolution();
             a->updatePins();

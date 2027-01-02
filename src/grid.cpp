@@ -228,6 +228,7 @@ void Grid::setViewportHeight(int pixels) {
 void Grid::scroll(int to, bool animate, bool notify) {
     goal = std::clamp(to, 0, maxOffset());
     if (animate && goal != offset) {
+        if (motionStarted) motionStarted();
         started = GetTickCount64();
         from = offset;
         SetTimer(window, 1, 15, nullptr);
@@ -328,6 +329,7 @@ LRESULT CALLBACK Grid::proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             auto bar = g->thumb();
             if (point.y >= bar.top && point.y < bar.bottom) {
                 g->drag = point.y - bar.top;
+                if (g->motionStarted) g->motionStarted();
                 SetCapture(hwnd);
             } else
                 g->scroll(g->offset + (point.y < bar.top ? -g->height : g->height), true);

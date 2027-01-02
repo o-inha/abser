@@ -60,6 +60,14 @@ int main() {
         // the animation clock fixed to prove a disk hit needs no idle delay.
         AnimatedThumbnails restarted;
         restarted.setCacheFolder(cache);
+        restarted.setScrolling(true);
+        for (int i = 0; i < 10; ++i) {
+            restarted.update(wanted, true, GetTickCount64());
+            if (restarted.extracting() || restarted.hasResults() || restarted.image(request))
+                throw std::runtime_error("Started new work before scrolling stopped");
+            Sleep(10);
+        }
+        restarted.setScrolling(false);
         auto lookup = GetTickCount64();
         while (!restarted.image(request) && GetTickCount64() - lookup < 4000) {
             restarted.update(wanted, false, lookup, false);
@@ -94,7 +102,9 @@ int main() {
                 if (!restarted.image(clipRequest)) throw std::runtime_error("Missed cached animation after a scroll");
             page.clear();
         }
+        restarted.setScrolling(true);
         if (!restarted.image(request)) throw std::runtime_error("Small animations still evicted after 32 clips");
+        restarted.setScrolling(false);
         if (thumb::clearCache(cache, media).bytes != std::filesystem::file_size(sheet))
             throw std::runtime_error("Animation clear crossed a folder boundary");
         restarted.clear(path.parent_path());

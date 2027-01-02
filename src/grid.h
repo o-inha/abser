@@ -25,7 +25,7 @@ class Grid {
     std::function<void(HDC, int, const Tile&)> render;
     std::function<void(int, Hit, POINT)> click;
     std::function<void(HDC, RECT)> empty;
-    std::function<void()> scrolled;
+    std::function<void()> scrolled, motionStarted;
     void create(HWND owner, int id);
     void layout(RECT area, int dpi, HFONT font, HFONT smallFont, const Settings& settings, int count, bool cloud, bool reset = false,
                 bool preserve = false);
